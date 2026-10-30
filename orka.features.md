@@ -2,4 +2,4 @@
 
 ## General
 - Keep in mind:
-  - npm test takes over 600s in this worktree and hits the gate timeout with 142 failures unrelated to docs edits
+  - run tests through `npm test` (it preloads scripts/hermetic-env.mjs); plain `node --test` in an orka pane inherits GIT_CONFIG_*/ORKA_* and fails with "not an orka repo"

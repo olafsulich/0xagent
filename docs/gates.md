@@ -24,9 +24,11 @@ Limits: `"gateTimeout"` per gate (default `10m`) and `"gateBudget"` per round (d
 
 Recorded:
 - `results/gates/round-N.json`: every gate's command, status, exit, time, tail and base result;
-- `job.gates {rounds, verdict, history: [{round, verdict, failing, warnings, accept, evidence}]}`;
+- `job.gates {rounds, verdict, history: [{round, verdict, failing, warnings, accept, evidence, skipped}]}`;
 - a `gate` row in `decisions.tsv`;
 - `gates: round N fail blocking=test; no verifier started ...` plus each blocking gate's tail in `orka digest`, and `gates: round N <verdict>` in `orka status`.
+
+A gate step (acceptance included) that did not run, e.g. because the round budget was spent, has status `skipped`. Each one goes into that round's history entry as `skipped: [{gate, why}]` (omitted when none). Gates run before the verifier, so the verifier cannot see what they skipped; orka adds the latest round's skipped steps to `job.verifier.notRun` (`source: "gate"`). The verdict line then reads `verified by verifier: pass, 1 check NOT run (npm test), round 3`, and the digest's gate line adds `skipped: npm test`. A skipped gate never blocks or turns a pass into a fail.
 
 Gate rounds are counted apart from verifier rounds: a red gate does not use up a `--max-rounds` round and does not count toward a stall.
 

@@ -19,6 +19,7 @@ It must not edit product code. For every failing check it tests whether the fail
   "verdict": "pass",
   "checks": [{ "name": "npm test", "outcome": "pass", "scope": "job", "notes": "..." }],
   "failures": [],
+  "notRun": [{ "check": "npm run check", "reason": "no check script in package.json" }],
   "warnings": [
     { "check": "editor #scrub on /clips/flowchart/", "evidence": "#scrub not visible", "base": "<sha>", "proof": "fails on base via orka verify --base" }
   ],
@@ -27,6 +28,8 @@ It must not edit product code. For every failing check it tests whether the fail
 ```
 
 `verdict` is `pass` or `fail`. `outcome` is `pass`, `fail`, or `skipped`. `scope` is `job` or `preexisting`.
+
+`notRun` lists every check the verifier did not run, each `{check, reason}`. A skipped check is never left out: it stays in `checks` with outcome `skipped`, and orka counts it as not run too (its reason is its `notes`, else `skipped`). Not run is not a failure: a pass stays a pass and nothing blocks, but the verdict line names what was not run.
 
 `failures` are blocking: they cover what this job changed. Each is `{check, evidence}` with a stable check name and the exact error, step, url, or command output. A failure is a `warnings` entry only if it is shown mechanically to fail on the base commit too (`orka verify --base`, or the same command at the base). Otherwise it blocks. `verdict` is `pass` when `failures` is empty, even with warnings. Plain string failures are still accepted (the string is the check name).
 
@@ -58,11 +61,21 @@ The job record carries the outcome:
             {"round":3,"verdict":"pass","failing":[],"warnings":["editor #scrub"],"at":"<iso>"}],
  "stall":{"kind":"checks","checks":["npm test"],"rounds":[1,2]},
  "strategyChanges":[{"round":2,"change":"fresh worker with verifier evidence","at":"<iso>"}],
+ "notRun":[{"check":"orka verify","reason":"no orka.verify.json","source":"verifier"},
+           {"check":"npm run check","reason":"round budget spent","source":"gate"}],
  "stopReason":"<only when given up>"}}
 ```
 
 `stall` holds `kind` and the rounds involved. Kind `checks` is set when the failing sets of two consecutive rounds intersect and lists the shared checks. Kind `rounds` is set after N consecutive fail rounds (`--stall-after`, default 3) and lists those rounds. orka records a round as soon as it can: when the next verifier round starts, on `orka status`, and in `orka done`.
 
-`orka done` records the verdict and history for the latest round. A final `fail` marks the job `failed` (`verifier failed after N rounds: <blocking checks>`); otherwise `done`. With no verifier run, behaviour is unchanged. The finish wake line and `orka status` report `verified by verifier: pass, round 2` (or `verifier: fail, round 3`), and nothing when no verifier ran. The same text is the `verifier` field of the finish wake payload, alongside the `verification` object.
+`notRun` merges the verifier's `notRun`, its `skipped` checks, and the gate steps the latest gate round skipped (`source: "gate"`, see [gates.md](gates.md)), one entry per check. It is omitted or `[]` when everything ran.
+
+`orka done` records the verdict and history for the latest round. A final `fail` marks the job `failed` (`verifier failed after N rounds: <blocking checks>`); otherwise `done`. With no verifier run, behaviour is unchanged. The finish wake line, `orka status` and `orka review` report `verified by verifier: pass, round 2` (or `verifier: fail, round 3`), and nothing when no verifier ran. A pass with checks not run names them:
+
+```
+verified by verifier: pass, 2 checks NOT run (orka verify, npm run check), round 3
+```
+
+One check reads `1 check NOT run`; `verified by gate` works the same way. The STALE line is unchanged. The verdict line is the `verifier` field of the finish wake payload, alongside the `verification` object. `orka digest` shows `verifier: verdict=pass (2 checks NOT run) rounds=3` and one `not run: <check> (<reason>)` line per entry, and the verifier's result wake says `verdict pass, 2 checks NOT run: orka verify, npm run check`.
 
 **Patch-id guard.** When orka first reads a round's `results/verifier.json` it records `head` (SHA) and `patchId` on `job.verifier`: `git diff <baseCommit>` of the worktree (dirty tree and untracked files included, `orka.verify.json` excluded) through `git patch-id --stable`. orka computes both itself; a value in the agent's file is ignored. Every later `status`/`done` compares the current patch id with the stored one. If a `pass` no longer matches, `orka status` shows `verifier: pass (STALE, code changed since round N)`, and `orka done` refuses: it prints a message telling the orchestrator to re-run the verifier, exits non-zero, leaves the job running and sends no wake or webhook. `orka done --give-up` is unaffected. A pass with no later edit, and results from before this check (or a job with no `baseCommit`/worktree), behave as before. The baseline is taken when orka first reads the result, so run `orka status` right after the verifier reports.

@@ -1512,6 +1512,9 @@ function parseMaxRounds(args) {
   return Number(raw);
 }
 
+// "1 check NOT run" / "2 checks NOT run". A pass with checks not run is still a pass, never a clean one.
+const notRunLabel = (n) => `${n} check${n === 1 ? "" : "s"} NOT run`;
+
 function verifierLine(job) {
   const v = job.verifier;
   if (!v || !v.verdict) return "";
@@ -1519,7 +1522,11 @@ function verifierLine(job) {
   if (v.verdict === "blocked") return `verifier: blocked by the environment, round ${round} (not a code failure; see orka doctor)`;
   if (v.verdict === "pass" && v.stale) return `verifier: pass (STALE, code changed since round ${round})`;
   const byGate = (v.history || []).some((h) => h.round === round && h.by === "gate");
-  if (v.verdict === "pass") return `verified by ${byGate ? "gate" : "verifier"}: pass, round ${round}`;
+  if (v.verdict === "pass") {
+    const notRun = (Array.isArray(v.notRun) ? v.notRun : []).map((n) => n?.check).filter(Boolean);
+    const skipped = notRun.length ? `, ${notRunLabel(notRun.length)} (${notRun.join(", ")})` : "";
+    return `verified by ${byGate ? "gate" : "verifier"}: pass${skipped}, round ${round}`;
+  }
   return `verifier: ${v.verdict}, round ${round}`;
 }
 
@@ -1619,13 +1626,48 @@ function normaliseResult(result) {
   const failures = entryList(result.failures, false);
   const warnings = entryList(result.warnings, true);
   // blocked: the environment stopped the verifier, not the code. No failures to route, no stall.
-  if (result.verdict === "blocked") return { verdict: "blocked", failures: [], warnings };
+  const notRun = notRunOf(result);
+  if (result.verdict === "blocked") return { verdict: "blocked", failures: [], warnings, notRun };
   let verdict = result.verdict;
   if (Array.isArray(result.failures)) {
     if (failures.length) verdict = "fail";
     else if (warnings.length || verdict === "pass") verdict = "pass";
   }
-  return { verdict, failures, warnings };
+  return { verdict, failures, warnings, notRun };
+}
+
+// Checks the result did not run: every check with outcome "skipped" (reason = its notes) and every
+// "notRun" entry, deduped by check name. Information only: it never changes the verdict.
+function notRunOf(result) {
+  const out = [];
+  const add = (check, reason) => {
+    const name = String(check ?? "").trim();
+    if (!name || out.some((n) => n.check === name)) return;
+    out.push({ check: name, reason: String(reason ?? "").trim() || "skipped" });
+  };
+  for (const c of Array.isArray(result?.checks) ? result.checks : []) {
+    if (c && typeof c === "object" && c.outcome === "skipped") add(c.name ?? c.check, c.notes ?? c.reason);
+  }
+  for (const n of Array.isArray(result?.notRun) ? result.notRun : []) {
+    if (typeof n === "string") add(n, "");
+    else if (n && typeof n === "object") add(n.check ?? n.name, n.reason ?? n.why ?? n.notes);
+  }
+  return out;
+}
+
+// job.verifier.notRun: the verifier's own not-run checks, then the latest gate round's skipped steps.
+// A name both lists share keeps its place and takes source "gate".
+function mergeNotRun(norm, gateRound) {
+  const out = norm.notRun.map((n) => ({ ...n, source: "verifier" }));
+  for (const g of Array.isArray(gateRound?.skipped) ? gateRound.skipped : []) {
+    const check = String(g?.gate ?? "").trim();
+    if (!check) continue;
+    const reason = String(g.why ?? "").trim() || "skipped";
+    const at = out.findIndex((n) => n.check === check);
+    if (at === -1) out.push({ check, reason, source: "gate" });
+    else out[at] = { ...out[at], source: "gate" };
+  }
+  return out;
 }
 
 const DEFAULT_STALL_AFTER = 3;
@@ -1702,6 +1744,9 @@ function computeVerifier(repo, job) {
   });
   history.sort((a, b) => a.round - b.round);
   const next = { ...job.verifier, rounds: round, verdict: norm.verdict, history, stall: stallOf(history, round, { stallAfter: job.stallAfter }) };
+  const notRun = mergeNotRun(norm, job.gates?.history?.at(-1));
+  if (notRun.length) next.notRun = notRun;
+  else delete next.notRun;
   if (!Array.isArray(next.strategyChanges)) next.strategyChanges = [];
   // The first time orka reads this round's result it records the code snapshot; later reads compare.
   const snap = codeSnapshot(job);
@@ -1753,6 +1798,8 @@ function verificationOf(repo, job) {
     blocking: detail.blocking,
     warnings: detail.warnings,
   };
+  const notRun = (Array.isArray(v.notRun) ? v.notRun : []).filter((n) => n?.check).map(({ check, reason, source }) => ({ check, reason, source }));
+  if (notRun.length) out.notRun = notRun;
   if (v.stopReason) out.stopReason = v.stopReason;
   return out;
 }
@@ -1857,8 +1904,9 @@ function verifierPrompt(job, name, task, alias, round) {
     ...(job.jobType === "ui" ? browserVerifierLines(session, dir) : []),
     ``,
     `When finished, write ${result} as JSON:`,
-    `{"name":"${name}","role":"verifier","round":${round},"verdict":"pass"|"fail"|"blocked","blocked":{"reason":"...","evidence":"..."} (only with blocked),"checks":[{"name":"...","outcome":"pass"|"fail"|"skipped","scope":"job"|"preexisting","notes":"..."}],"failures":[{"check":"<stable check name>","evidence":"<exact error, step, url, command output>"}],"warnings":[{"check":"...","evidence":"...","base":"<sha>","proof":"<how it was shown pre-existing, e.g. fails on base via orka verify --base>"}],"summary":"..."}`,
+    `{"name":"${name}","role":"verifier","round":${round},"verdict":"pass"|"fail"|"blocked","blocked":{"reason":"...","evidence":"..."} (only with blocked),"checks":[{"name":"...","outcome":"pass"|"fail"|"skipped","scope":"job"|"preexisting","notes":"..."}],"notRun":[{"check":"<check name>","reason":"<why it did not run>"}],"failures":[{"check":"<stable check name>","evidence":"<exact error, step, url, command output>"}],"warnings":[{"check":"...","evidence":"...","base":"<sha>","proof":"<how it was shown pre-existing, e.g. fails on base via orka verify --base>"}],"summary":"..."}`,
     `If you cannot test at all because of the environment (a missing tool, a broken install, a port in use, a browser that will not start, a dialog), do not report a code failure. Example: a tool the acceptance needs prints "command not found" (exit 127) or "not on PATH", and it is not something this job was meant to build. Then write "verdict":"blocked" with "blocked":{"reason":"<one line>","evidence":"<exact error or command output>"} and failures empty. orka then runs orka doctor; nothing goes back to the builders.`,
+    `notRun: list every check you did not run (a skipped check, one the budget or the environment stopped, one you left out), each with why. Never omit a skip: a pass with checks not run is shown as "pass, N checks NOT run" with their names, never as a clean pass. notRun never turns a pass into a fail.`,
     `verdict is "pass" when failures is empty, even if warnings are present. failures are blocking and cover what this job changed; warnings are pre-existing or unrelated failures proven on the base commit. Use the same check name for the same check every round. Evidence must be concrete: the exact error, step, url or command output.`,
     `Also write one line at ${note}.`,
     `Do not message the orchestrator. When your turn ends with the result file written, orka sends it a short wake with your verdict.`,
@@ -2627,7 +2675,11 @@ function runGateRound(repo, job, { task, accept: flag }) {
   }
   const verdict = blocking.length ? "fail" : "pass";
   const summary = { round, at: new Date().toISOString(), verdict, source: found.source, results, ...(acceptResult ? { accept: acceptResult } : {}) };
+  // A round whose every step was skipped ran no gate, so nothing has made the directory yet.
+  mkdirSync(dirname(dir), { recursive: true });
   writeFileSync(join(dirname(dir), `round-${round}.json`), `${JSON.stringify(summary, null, 2)}\n`);
+  // Every gate step (acceptance included) the round did not run. Shown, never blocking.
+  const skipped = [...results, ...(acceptResult ? [acceptResult] : [])].filter((r) => r.status === "skipped").map((r) => ({ gate: r.name, why: r.why || "skipped" }));
   const entry = {
     round,
     at: summary.at,
@@ -2635,12 +2687,13 @@ function runGateRound(repo, job, { task, accept: flag }) {
     failing: blocking.map((r) => r.name),
     warnings: results.filter((r) => r.status === "preexisting").map((r) => r.name),
     ...(acceptResult ? { accept: { command: accept, status: acceptResult.status } } : {}),
+    ...(skipped.length ? { skipped } : {}),
     evidence: blocking.map((r) => ({ gate: r.name, command: r.command, exit: r.exit, tail: clip(r.tail || "") })),
   };
   job.gates = { rounds: round, verdict, history: [...(Array.isArray(job.gates?.history) ? job.gates.history : []), entry].slice(-20) };
   save(repo, job);
   const names = (list) => list.map((r) => `${r.name}${r.exit != null ? ` exit ${r.exit}` : ""}`).join(", ");
-  appendDecision(repo, job.id, ["gate", `gate round ${round}: ${verdict}`, blocking.length ? `blocking: ${names(blocking)}` : `${results.length} gate(s) green${entry.warnings.length ? `; pre-existing: ${entry.warnings.join(", ")}` : ""}${acceptResult ? `; acceptance ${acceptResult.status}` : ""}`, join(dirname(dir), `round-${round}.json`), verdict === "fail" ? "no verifier started" : acceptResult?.status === "pass" ? "verifier skipped: pass by gate" : "verifier starts"]);
+  appendDecision(repo, job.id, ["gate", `gate round ${round}: ${verdict}`, blocking.length ? `blocking: ${names(blocking)}` : `${results.length - results.filter((r) => r.status === "skipped").length} gate(s) green${skipped.length ? `; NOT run: ${skipped.map((x) => `${x.gate} (${x.why})`).join(", ")}` : ""}${entry.warnings.length ? `; pre-existing: ${entry.warnings.join(", ")}` : ""}${acceptResult ? `; acceptance ${acceptResult.status}` : ""}`, join(dirname(dir), `round-${round}.json`), verdict === "fail" ? "no verifier started" : acceptResult?.status === "pass" ? "verifier skipped: pass by gate" : "verifier starts"]);
   if (blocking.length) {
     console.error(`gates round ${round}: FAIL; no verifier started.`);
     for (const r of blocking) {
@@ -2660,8 +2713,9 @@ function passByGate(repo, job, round, gated) {
   const warnings = gated.results
     .filter((r) => r.status === "preexisting")
     .map((r) => ({ check: r.name, evidence: (r.tail || "").split("\n").slice(-3).join(" | "), base: r.base.commit, proof: `\`${r.command}\` exits ${r.base.exit} on the base commit too` }));
-  const checks = [...gated.results, gated.accept].map((r) => ({ name: r.name, outcome: r.status === "pass" ? "pass" : r.status === "preexisting" ? "fail" : "skipped", scope: r.status === "preexisting" ? "preexisting" : "job", notes: r.command }));
-  const result = { name: "gate", role: "verifier", by: "gate", round, verdict: "pass", checks, failures: [], warnings, summary: `acceptance \`${gated.accept.command}\` passed and the gates are green; orka started no verifier pane` };
+  const checks = [...gated.results, gated.accept].map((r) => ({ name: r.name, outcome: r.status === "pass" ? "pass" : r.status === "preexisting" ? "fail" : "skipped", scope: r.status === "preexisting" ? "preexisting" : "job", notes: r.status === "skipped" && r.why ? `${r.why}: ${r.command}` : r.command }));
+  const notRun = [...gated.results, gated.accept].filter((r) => r.status !== "pass" && r.status !== "preexisting").map((r) => ({ check: r.name, reason: r.why || r.status }));
+  const result = { name: "gate", role: "verifier", by: "gate", round, verdict: "pass", checks, ...(notRun.length ? { notRun } : {}), failures: [], warnings, summary: `acceptance \`${gated.accept.command}\` passed and the gates are green; orka started no verifier pane` };
   writeFileSync(path, `${JSON.stringify(result, null, 2)}\n`);
   const state = verifierState(job);
   const { head, patchId, patchRound, stale, ...rest } = job.verifier || {};
@@ -3537,7 +3591,7 @@ function cmdStatus(args) {
     if (job.status === "running") recordBrowserPids(repo, job);
     if (verifierLine(job)) console.log(`  ${verifierLine(job)}`);
     const lastGate = job.gates?.history?.at(-1);
-    if (lastGate) console.log(`  gates: round ${lastGate.round} ${lastGate.verdict}${lastGate.failing.length ? ` (blocking: ${lastGate.failing.join(", ")})` : ""}${lastGate.warnings.length ? ` (pre-existing: ${lastGate.warnings.join(", ")})` : ""}${lastGate.accept ? `, acceptance ${lastGate.accept.status}` : ""}`);
+    if (lastGate) console.log(`  gates: round ${lastGate.round} ${lastGate.verdict}${lastGate.failing.length ? ` (blocking: ${lastGate.failing.join(", ")})` : ""}${lastGate.warnings.length ? ` (pre-existing: ${lastGate.warnings.join(", ")})` : ""}${lastGate.accept ? `, acceptance ${lastGate.accept.status}` : ""}${lastGate.skipped?.length ? `, NOT run: ${lastGate.skipped.map((x) => `${x.gate} (${x.why})`).join(", ")}` : ""}`);
     printVerifierDetail(job);
     printHost(repo, job.id);
     return;
@@ -6055,6 +6109,9 @@ Verifier (both kinds)
   orka done reads results/verifier.json, records job.verifier {rounds,verdict,history,stall,strategyChanges},
   and marks the job failed ("verifier failed after N rounds: <checks>") on a final fail. done and status print
   "verified by verifier: pass, round N" (or "verifier: fail, round N"). No verifier run: nothing changes.
+  Checks not run (verifier "notRun", checks with outcome skipped, and gate steps the latest gate round skipped, e.g.
+  "round budget spent") go in job.verifier.notRun [{check,reason,source:"verifier"|"gate"}] and the line says
+  "verified by verifier: pass, 2 checks NOT run (<names>), round N". A pass stays a pass; notRun never blocks.
   verify --base runs the same checks file in a temporary detached worktree at job.baseCommit (older jobs:
   git merge-base <branch> main) and writes results/verify-base.json {"base","steps":[{"index","name","outcome"}]}.
   It does not change job.verify.
@@ -6073,7 +6130,8 @@ A failed run marks failed after the worktree or pane exists. Idle is not termina
 
 Finish wake is automatic from this CLI when it marks a job done, failed, or stopped.
 It POSTs {"job","status","branch"} once (plus "verifier": "verified by verifier: pass, round N" and a "verification" object
-{"verdict","rounds","strategyChanges","blocking":[{"check","evidence"}],"warnings":[...],"stopReason"?} when a verifier ran), using <repo>/.orka/secrets/finish-webhook.env (mode 600).
+{"verdict","rounds","strategyChanges","blocking":[{"check","evidence"}],"warnings":[...],"notRun"?:[{"check","reason","source"}],"stopReason"?}
+when a verifier ran; "notRun" only when checks were not run, and then "verifier" reads "pass, N checks NOT run (<names>)"), using <repo>/.orka/secrets/finish-webhook.env (mode 600).
 Keys are WEBHOOK_URL and WEBHOOK_KEY, the same pair as herdr-finish-wake.env. Off if that file is missing.
 A job can have its own destination, fixed at orka new: --wake <bot> (~/.config/<bot>-finish-wake.env), --wake-file <path>, or ORKA_WAKE.
 It then never uses the repo file: orka new refuses a missing file, and a file missing at send time is recorded as a failed attempt.

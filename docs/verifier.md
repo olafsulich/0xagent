@@ -8,8 +8,7 @@ The verifier gets a fresh context in the same worktree. It runs:
 - the project's own checks (`npm test`, `npm run check`, when present in `package.json`);
 - targeted `agent-browser` checks against the goal's acceptance criteria, in one session named `<prefix>-verifier`, closed at the end.
 
-It must not edit product code. For every failing check it tests whether the failure is pre-existing: `orka verify <id> --base`, or the same project command at the base commit. It may author or extend `orka.verify.json` only to cover the goal's acceptance criteria. It never weakens or deletes a check to make it pass. It writes `results/verifier.json` and `notes/verifier.txt` and does not message the orchestrator: when its turn ends, orka sends the orchestrator one bounded wake with the verdict ([workers.md](workers.md)).
-It must not edit product code. For every failing check it tests whether the failure is pre-existing: `orka verify <id> --base`, or the same project command at the base commit. It may author or extend `orka.verify.json` only to cover the goal's acceptance criteria. It never weakens or deletes a check to make it pass. When it cannot test at all because of the environment it writes `"verdict": "blocked"` with the evidence instead: not a code failure, not a round, and orka runs `orka doctor` ([doctor.md](doctor.md)). It writes `results/verifier.json` and `notes/verifier.txt`, then prompts the orchestrator like any worker.
+It must not edit product code. For every failing check it tests whether the failure is pre-existing: `orka verify <id> --base`, or the same project command at the base commit. It may author or extend `orka.verify.json` only to cover the goal's acceptance criteria. It never weakens or deletes a check to make it pass. Both rules are enforced in code, see [Locked in code](#locked-in-code). When it cannot test at all because of the environment it writes `"verdict": "blocked"` with the evidence instead: not a code failure, not a round, and orka runs `orka doctor` ([doctor.md](doctor.md)). It writes `results/verifier.json` and `notes/verifier.txt` and does not message the orchestrator: when its turn ends, orka sends the orchestrator one bounded wake with the verdict ([workers.md](workers.md)).
 
 ```json
 {
@@ -79,3 +78,34 @@ verified by verifier: pass, 2 checks NOT run (orka verify, npm run check), round
 One check reads `1 check NOT run`; `verified by gate` works the same way. The STALE line is unchanged. The verdict line is the `verifier` field of the finish wake payload, alongside the `verification` object. `orka digest` shows `verifier: verdict=pass (2 checks NOT run) rounds=3` and one `not run: <check> (<reason>)` line per entry, and the verifier's result wake says `verdict pass, 2 checks NOT run: orka verify, npm run check`.
 
 **Patch-id guard.** When orka first reads a round's `results/verifier.json` it records `head` (SHA) and `patchId` on `job.verifier`: `git diff <baseCommit>` of the worktree (dirty tree and untracked files included, `orka.verify.json` excluded) through `git patch-id --stable`. orka computes both itself; a value in the agent's file is ignored. Every later `status`/`done` compares the current patch id with the stored one. If a `pass` no longer matches, `orka status` shows `verifier: pass (STALE, code changed since round N)`, and `orka done` refuses: it prints a message telling the orchestrator to re-run the verifier, exits non-zero, leaves the job running and sends no wake or webhook. `orka done --give-up` is unaffected. A pass with no later edit, and results from before this check (or a job with no `baseCommit`/worktree), behave as before. The baseline is taken when orka first reads the result, so run `orka status` right after the verifier reports.
+
+## Locked in code
+
+The prompt rules above are backed by two mechanisms, so a verifier that ignores them is stopped or caught.
+
+**Write guard.** The verifier pane starts with its own settings file, `context/claude-settings-verifier.json` (pi: `context/pi-verifier.mjs`), which runs `lib/orchestrator-guard.mjs ... --verifier` as a PreToolUse hook on `Edit`, `Write`, `MultiEdit` and `NotebookEdit` (pi: `piGuardExtension({ jobDir, worktree, verifier: true })` on `edit` and `write`). It allows only:
+
+- files under the job's `results/` and `notes/` dirs (`.orka/jobs/<id>/`);
+- `orka.verify.json` and `orka.features.md` at the worktree root, and the legacy `orca.verify.json` / `orca.features.md`.
+
+Everything else, inside or outside the worktree, is refused, and each refusal appends a row to `.orka/jobs/<id>/decisions.tsv` (phase `guard`, decision `refused <Tool>`, result `refused`). A checks file moved elsewhere with `"verify"` in config is not on that list. Builders have no guard; the lead has its own ([autonomy.md](autonomy.md#orchestrator-guard)).
+
+**Checks ratchet.** When a verifier round starts (`orka worker --role verifier`, before its pane), orka resolves the checks file the way `orka verify` does (the `"verify"` path, else `orka.verify.json`) and saves its content, or its absence, to `.orka/jobs/<id>/verify-snapshot.round-<N>.json`. When orka folds that round's result (`status`, `done`, `digest`, the next round), `lib/checks-ratchet.mjs` compares the file now with the snapshot:
+
+- no file at the start: anything is fine (the verifier may author it);
+- file deleted, emptied, or no longer a parseable steps file: blocked;
+- JSON: every step from the start must still be there, in the same order. Added steps are fine. A changed object step counts as kept only when it is strictly tighter: same keys, same non-string values, the same selectors and urls, and each `includes` / `titleIncludes` / `urlIncludes` value containing the old one (`"Ready"` to `"Ready now"` is kept; `"Ready now"` to `"Ready"` is blocked). Fewer steps is blocked with both counts;
+- script checks file (not JSON): any change to its content is blocked, added lines included. No line rule is sound for a script: one added `exit 0` or `true` anywhere can turn every check into a pass. A verifier may author a new script checks file but never edit an existing one; new checks go in a JSON checks file.
+
+A block makes the round `fail`, whatever the verifier wrote, with a blocking failure
+
+```json
+{ "check": "checks-ratchet", "evidence": "orka.verify.json weakened during verifier round 2: step 3 dropped or loosened: {\"text\":\"h1\",\"includes\":\"Ready now\"}" }
+```
+
+that `status`, `done`, `digest`, the webhook payload, stall detection and the orchestrator wake (`verdict fail, 1 blocking failure(s)`, with the ratchet evidence first in the result text) treat like any other failure. Pass-by-gate rounds (no verifier pane) and `"verify": false` take no snapshot and skip the ratchet. There is no override: a check that is really wrong is changed by a builder or by Olaf between rounds, not by the verifier during one.
+
+**Known gap: Bash.** The guard matches only the four edit tools; `Bash` is not guarded, so a verifier can still write any file through the shell (`sed -i`, `cat >`, `git checkout`). How far that is covered:
+
+- Checks: covered. The ratchet compares file content, not tool calls. In a JSON checks file, a step removed or loosened by any tool, Bash included, fails the round. In a script checks file, any change by any tool fails the round. The ratchet does not see a checks file that was absent at the start: a new file is accepted as written.
+- Product code: not blocked and not flagged by orka. A verifier edit through Bash lands in the job's diff like a builder's would; what shows it is the diff a human reads at `orka review` and merge. The STALE marker only notices code that changes after orka first folded the round's result, not edits made during the round.

@@ -37,8 +37,9 @@ Limits: a hook is a guard, not a sandbox. `git push --no-verify`, another `-c co
 
 The orchestrator is thin: it only communicates, delegates and tracks. It never edits product files or implements the goal. Every fix, even a failing gate, goes to a worker (`orka worker` or `orka steer`). There is no solo mode.
 
-- **Claude lead.** The pane starts with a separate settings file, `context/claude-settings-lead.json`, with a PreToolUse hook that runs `lib/orchestrator-guard.mjs`. The hook refuses `Edit`, `Write`, `MultiEdit` and `NotebookEdit` on any path inside the worktree. Worker and verifier panes keep their normal settings.
+- **Claude lead.** The pane starts with a separate settings file, `context/claude-settings-lead.json`, with a PreToolUse hook that runs `lib/orchestrator-guard.mjs`. The hook refuses `Edit`, `Write`, `MultiEdit` and `NotebookEdit` on any path inside the worktree. Builder panes keep their normal settings.
 - **Pi lead.** `context/pi-lead.mjs` loads the handoff extension plus `piGuardExtension`, which refuses the same tools. The pi path relies on pi's `tool_call` event.
+- **Verifier pane.** It has its own guard in verifier mode (`context/claude-settings-verifier.json`, `context/pi-verifier.mjs`): it may write only the job's `results/` and `notes/` and the checks file / feature map. See [verifier.md](verifier.md#locked-in-code).
 - **Allowed.** `orka worker`, `steer`, `status`, `digest`, `strategy`, `log`, `propose`, `review`, `done` and `reap`; read-only inspection; and `git commit` before `orka review`. The only file the lead writes is `<jobDir>/summary.txt`, which is outside the worktree.
 - **Logged.** Each refusal appends a row to `.orka/jobs/<id>/decisions.tsv`: phase `guard`, decision `refused <Tool>`, result `refused`.
 

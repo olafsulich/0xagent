@@ -2,8 +2,9 @@
 
 ## General
 - Keep in mind:
+  - gateBudget "0s" in .orka/config.json skips every gate step deterministically (useful for tests); such a round runs no gate, so runGateRound must create results/gates/ itself
+  - test/zz-no-leaked-watchers.test.mjs can fail transiently when a concurrent test leaves an orka watch process with --cwd /tmp/orka-*; rerun npm test before treating it as real
   - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" to another path is refused by the verifier guard (documented in docs/verifier.md).
-  - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" elsewhere is refused by the verifier guard (documented in docs/verifier.md).
   - herdr stubs in tests that drive orka wake must flip the lead's status to working on 'agent prompt', or promptWithRetry waits PROMPT_WAIT_MS (60s) per try.
   - test/rebrand.test.mjs greps bin/orka.mjs for 'function jobEnvArgs': keep that helper name
   - bin/orka.mjs must not build herdr argv or call term.call: test/backend-herdr.test.mjs fails on a ["pane|agent|workspace", ...] array there

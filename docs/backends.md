@@ -19,6 +19,10 @@ The hc backend runs Claude Code and Pi agents (see [Pi on hc](#pi-on-hc)). orka 
 
 orka never starts herdr-core itself. Any hc command, even `hc server status` or `hc connect`, starts a core when none runs, so before every hc call orka checks for the core's socket (`$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION or default>.sock`). Without it `orka run` fails at once ("herdr-core is not running ...") and later calls report hc as unavailable. `orka doctor` checks the socket and the `herdr-core serve` process the same read-only way.
 
+## Layers: lib/backend/ over lib/term.mjs
+
+orka's commands and the watcher never build backend argv themselves. They call the backend interface in `lib/backend/index.mjs` (`reachable`, `openGroup`, `start`, `prompt`, `interrupt`, `status`, `wait`, `question`, `tail`, `session`, `rename`, `list`, `close`, `closeGroup`, `pids`, plus `caps`). `select(name)` picks the adapter for a job's backend; `useBackend` / `assignBackend` in `bin/orka.mjs` call it. `lib/backend/herdr.mjs` is the adapter for both hc and herdr: it builds the herdr argv (with `split`, `keys`, `submit`, `panes` and `pane` for verbs the interface does not name) and hands it to `lib/term.mjs`, which runs it on herdr or translates it for hc as described below. Its methods return term's raw `{ code, text, json }`.
+
 ## How hc maps onto orka (lib/term.mjs)
 
 `lib/term.mjs` keeps herdr's verb set as orka's interface (so `herdr agent prompt`, `herdr pane close` and similar in the other docs mean that verb on the job's backend): on herdr each call runs as it always did; on hc each verb is translated to herdr-core's JSON-RPC API (`hc connect`).

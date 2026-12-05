@@ -30,7 +30,11 @@ import * as autonomy from "../lib/autonomy.mjs";
 import * as ports from "../lib/ports.mjs";
 import * as specs from "../lib/spec.mjs";
 import * as term from "../lib/term.mjs";
+import * as backends from "../lib/backend/index.mjs";
 import * as watch from "../lib/watch.mjs";
+
+// The job's backend adapter (lib/backend/); useBackend / assignBackend select it.
+let bk = backends.adapter({ env: paneEnv });
 
 const ORKA = fileURLToPath(import.meta.url);
 // Defaults only. A claude job stores the aliases it will actually run.
@@ -455,19 +459,21 @@ function load(repo, id) {
 // A job keeps the backend it started on (job.backend); jobs from before backends existed ran on herdr.
 // A queued job takes ORKA_BACKEND when orka run starts it.
 function useBackend(job) {
-  term.use(job?.backend || (job?.status === "queued" ? term.defaultBackend() : "herdr"));
+  bk = backends.select(job?.backend || (job?.status === "queued" ? backends.defaultBackend() : "herdr"), { env: paneEnv });
 }
 
 function assignBackend(job) {
-  const name = term.defaultBackend();
-  if (!term.BACKENDS.includes(name)) fail(`ORKA_BACKEND must be one of ${term.BACKENDS.join(", ")}, got ${name}`);
+  const name = backends.defaultBackend();
+  if (!backends.BACKENDS.includes(name)) fail(`ORKA_BACKEND must be one of ${backends.BACKENDS.join(", ")}, got ${name}`);
   if (name === "hc" && job.kind === "pi") {
     const version = term.piVersion({ ...process.env, PATH: pathPrefix() });
     if (!term.piReportsStatus(version)) fail(term.piTooOld(version, job.id));
   }
-  if (name === "hc" && !term.hcReachable()) fail(term.hcUnreachable().replace("<id>", job.id));
+  const selected = backends.select(name, { env: paneEnv });
+  const reach = selected.reachable();
+  if (!reach.ok) fail(reach.why.replace("<id>", job.id));
   job.backend = name;
-  term.use(name);
+  bk = selected;
 }
 
 function loadAllJobs(repo) {
@@ -922,7 +928,7 @@ function releaseJob(repo, job, opts = {}) {
       console.log(`cleanup: would close ${what} pane ${w.pane} (${w.name})`);
       continue;
     }
-    const got = herdr(["pane", "close", w.pane]);
+    const got = bk.close(w.pane);
     if (got.code === 0 && !got.json?.error) {
       console.log(`cleanup: closed ${what} pane ${w.pane} (${w.name})`);
       w.closed = closed.at;
@@ -1037,10 +1043,10 @@ async function markTerminal(repo, job, status, reason) {
   }
 }
 
-// A herdr verb, run by the job's terminal backend: herdr itself, or hc (herdr-core) through
-// lib/term.mjs. load() picks the backend of the job it reads.
-function herdr(args, timeoutMs = 30000) {
-  return term.call(args, { timeoutMs, env: { ...process.env, PATH: pathPrefix() } });
+// The job's backend (lib/backend/): herdr verbs run by herdr itself, or by hc (herdr-core) through
+// lib/term.mjs. load() selects the backend of the job it reads. Every call gets orka's PATH.
+function paneEnv() {
+  return { ...process.env, PATH: pathPrefix() };
 }
 
 function herdrFail(got, what) {
@@ -1063,12 +1069,19 @@ function assertAgentName(name) {
 // the right file when it measures context; every pane of a job shares one transcript folder.
 // resume (orka resume): claude reopens the session with --resume <id>; pi's --session-id already
 // continues an existing session of that id.
-function startArgs(name, pane, kind, alias, sessionId, job = null, { resume = false, lead = false, verifier = false } = {}) {
-  const args = ["agent", "start", name, "--kind", kind, "--pane", pane, "--timeout", "60000"];
+function startSpec(name, pane, kind, alias, sessionId, job = null, { resume = false, lead = false, verifier = false } = {}) {
   const session = sessionId ? [resume && kind === "claude" ? "--resume" : "--session-id", sessionId] : [];
   const extra = [...(kind === "claude" ? ["--model", alias] : []), ...session, ...(job ? paneExtras(job, kind, { lead, verifier }) : [])];
-  if (extra.length) args.push("--", ...extra);
-  return args;
+  return { name, kind, pane, extra };
+}
+
+// The start command line, for dry runs.
+function startArgs(...a) {
+  return bk.startArgv(startSpec(...a));
+}
+
+function startAgent(...a) {
+  return bk.start(startSpec(...a), { timeoutMs: 90000 });
 }
 
 // orka's skills (plugin/: the handoff skill) for every pane, and the handoff hook
@@ -1124,7 +1137,7 @@ function paneCommand(alias) {
 }
 
 function agentStatus(name) {
-  const got = herdr(["agent", "get", name]);
+  const got = bk.status(name);
   return got.json?.result?.agent?.agent_status || "unknown";
 }
 
@@ -1132,7 +1145,7 @@ const PROMPT_WAIT_MS = Number(brand.env("PROMPT_WAIT_MS")) || 60000;
 const PROMPT_POLL_MS = Number(brand.env("PROMPT_POLL_MS")) || 1000;
 
 function agentPane(name) {
-  const got = herdr(["agent", "get", name]);
+  const got = bk.status(name);
   return got.json?.result?.agent?.pane_id || "";
 }
 
@@ -1158,7 +1171,7 @@ const PROMPT_ATTEMPTS = Number(brand.env("PROMPT_ATTEMPTS")) || 3;
 const PROMPT_BACKOFF_MS = Number(brand.env("PROMPT_BACKOFF_MS")) || 5000;
 
 function agentInfo(name) {
-  const got = herdr(["agent", "get", name]);
+  const got = bk.status(name);
   return got.json?.result?.agent || {};
 }
 
@@ -1191,10 +1204,10 @@ function waitAgentReady(name, statuses) {
 // box), then wait for the agent to start working. Enter is nudged with backoff while it does not.
 function sendAndWatch(name, text, attempt) {
   let pane = agentPane(name);
-  const readPane = () => (pane ? herdr(["pane", "read", pane, "--source", "recent"]).text : "");
-  if (attempt > 1 && unsubmittedInput(readPane())) herdr(["agent", "send-keys", name, "Enter"]);
+  const readPane = () => (pane ? bk.tail(pane).text : "");
+  if (attempt > 1 && unsubmittedInput(readPane())) bk.submit(name);
   else {
-    const prompted = herdr(["agent", "prompt", name, text], 60000);
+    const prompted = bk.prompt(name, text);
     if (prompted.code !== 0 || prompted.json?.error) herdrFail(prompted, "prompt");
     pane = pane || prompted.json?.result?.agent?.pane_id || "";
   }
@@ -1206,7 +1219,7 @@ function sendAndWatch(name, text, attempt) {
     if (isDelivered(status, true)) return true;
     if (Date.now() >= nextCheck) {
       if (unsubmittedInput(readPane())) {
-        herdr(["agent", "send-keys", name, "Enter"]);
+        bk.submit(name);
         backoff = Math.min(backoff * 2, 15000);
       }
       nextCheck = Date.now() + backoff;
@@ -1302,9 +1315,10 @@ function portPromptLines(job) {
 }
 
 // ORKA_JOB / ORKA_WORKER (plus the ORCA_* twins) tag every process a pane starts, browsers included.
+// The *EnvArgs helpers return K=V pairs; the backend adapter turns them into its own flags.
 function jobEnvArgs(job, worker) {
   const env = { ...brand.envPair("JOB", job.id), ...(worker ? brand.envPair("WORKER", worker) : {}) };
-  return Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  return Object.entries(env).map(([k, v]) => `${k}=${v}`);
 }
 
 // Kills the browser processes of one job (or of some of its workers): those
@@ -1359,8 +1373,8 @@ function recordBrowserPids(repo, job, procs = null) {
 function livePaneIds(jobs = []) {
   const ids = new Set();
   for (const name of new Set(jobs.map((j) => j.backend || "herdr"))) {
-    term.use(name);
-    const got = herdr(["pane", "list"], 10000);
+    bk = backends.select(name, { env: paneEnv });
+    const got = bk.panes({ timeoutMs: 10000 });
     const panes = got.json?.result?.panes;
     if (got.code !== 0 || !Array.isArray(panes)) return null;
     for (const p of panes) if (p?.pane_id) ids.add(p.pane_id);
@@ -1405,7 +1419,7 @@ function installHooks(repo) {
 
 function guardEnvArgs(repo) {
   const dir = installHooks(repo);
-  return ["--env", "GIT_CONFIG_COUNT=1", "--env", "GIT_CONFIG_KEY_0=core.hooksPath", "--env", `GIT_CONFIG_VALUE_0=${dir}`];
+  return ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", `GIT_CONFIG_VALUE_0=${dir}`];
 }
 
 // Refuses an action above the repo's level: logs it to the job's decisions.tsv (when there is a job) and fails.
@@ -1418,7 +1432,7 @@ function requireLevel(repo, action, { jobId = "", evidence = "" } = {}) {
 }
 
 function portEnvArgs(job) {
-  return Object.entries(ports.portEnv(job)).flatMap(([k, v]) => ["--env", `${k}=${v}`]);
+  return Object.entries(ports.portEnv(job)).map(([k, v]) => `${k}=${v}`);
 }
 
 function startWatcher(repo, job) {
@@ -1547,14 +1561,14 @@ const isVerifierName = (name) => name === VERIFIER_NAME || /^verifier-[0-9]+$/.t
 // Names are never reused: a finished pane keeps its name until orka frees it on done/stop.
 // herdr agent names are global across workspaces and jobs, so ask for every agent, not just ours.
 function herdrAgentNames() {
-  const got = herdr(["agent", "list"]);
+  const got = bk.list();
   const agents = got.json?.result?.agents;
   return new Set(Array.isArray(agents) ? agents.map((a) => a?.name).filter(Boolean) : []);
 }
 
 function herdrAgentExists(name, names) {
   if (names.has(name)) return true;
-  const got = herdr(["agent", "get", name]);
+  const got = bk.status(name);
   return got.code === 0 && !got.json?.error && Boolean(got.json?.result?.agent);
 }
 
@@ -2158,7 +2172,7 @@ function printDryRun(repo, job) {
   console.log(`worktree: ${wt}`);
   console.log(`layout: shared worktree (workers do not get sibling checkouts)`);
   console.log(`git: git -C ${q(repo)} worktree add -b ${q(branch)} ${q(wt)} HEAD`);
-  console.log(`workspace: herdr workspace create --cwd ${q(wt)} --label ${q(brand.workspaceLabel(job.id))} --no-focus --env PATH=<orka-bins>:$PATH${job.port != null ? ` ${portEnvArgs(job).map(q).join(" ")}` : " (+ ORKA_PORT/ORCA_PORT env, allocated at run)"}`);
+  console.log(`workspace: herdr workspace create --cwd ${q(wt)} --label ${q(brand.workspaceLabel(job.id))} --no-focus --env PATH=<orka-bins>:$PATH${job.port != null ? ` ${bk.envFlags(portEnvArgs(job)).map(q).join(" ")}` : " (+ ORKA_PORT/ORCA_PORT env, allocated at run)"}`);
   console.log(`port: ${job.port != null ? (job.ports || [job.port]).join(",") : "allocated at run"} (ORKA_PORT in the panes and orka verify scripts; urls and commands in ${verifyFile(job.worktree)} expand \${ORKA_PORT})`);
   console.log(`lead: herdr ${sh(startArgs(name, "<pane>", kind, orchestratorModel, "<session-id>"))}`);
   if (kind === "claude") {
@@ -2446,20 +2460,7 @@ function depLinkLines(job) {
 
 function createWorkspace(job) {
   const label = brand.workspaceLabel(job.id);
-  const got = herdr([
-    "workspace",
-    "create",
-    "--cwd",
-    job.worktree,
-    "--label",
-    label,
-    "--no-focus",
-    "--env",
-    `PATH=${pathPrefix()}`,
-    ...portEnvArgs(job),
-    ...jobEnvArgs(job, "orchestrator"),
-    ...guardEnvArgs(job.repo),
-  ]);
+  const got = bk.openGroup({ cwd: job.worktree, label, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, "orchestrator"), ...guardEnvArgs(job.repo)] });
   const pane = got.json?.result?.root_pane?.pane_id;
   const workspace = got.json?.result?.workspace?.workspace_id;
   if (!pane) herdrFail(got, "workspace create");
@@ -2474,7 +2475,7 @@ const TRUST_DIALOG = /Quick safety check: Is this a project you created or one y
 
 function trustDialogShown(pane) {
   if (!pane) return false;
-  const got = herdr(["pane", "read", pane, "--source", "recent"], 10000);
+  const got = bk.tail(pane, { timeoutMs: 10000 });
   return got.code === 0 && TRUST_DIALOG.test(got.text);
 }
 
@@ -2501,7 +2502,7 @@ function startLead(job) {
   let last = null;
   job.sessionId = randomUUID();
   for (let attempt = 1; attempt <= 2; attempt++) {
-    last = herdr(startArgs(name, job.pane, kind, alias, job.sessionId, job, { lead: true }), 90000);
+    last = startAgent(name, job.pane, kind, alias, job.sessionId, job, { lead: true });
     if (last.code === 0 && !last.json?.error) {
       assertNotTrustBlocked(job.repo, kind, job.pane, "the orchestrator");
       return name;
@@ -2579,7 +2580,7 @@ async function cmdRun(args) {
 }
 
 function splitPane(fromPane, cwd, job, worker) {
-  const split = herdr(["pane", "split", "--pane", fromPane, "--direction", "right", "--cwd", cwd, "--no-focus", "--env", `PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker), ...guardEnvArgs(job.repo)]);
+  const split = bk.split({ pane: fromPane, direction: "right", cwd, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker), ...guardEnvArgs(job.repo)] });
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) herdrFail(split, "pane split");
   return pane;
@@ -2616,10 +2617,10 @@ function provablyUnused(repo, job, worker) {
   const dir = jobDir(repo, job.id);
   const resultFile = worker.role === "verifier" ? verifierResultPath(repo, job.id) : join(dir, "results", `${worker.name}.json`);
   if (existsSync(resultFile) || existsSync(join(dir, "notes", `${worker.name}.txt`))) return false;
-  const got = herdr(["agent", "get", worker.name]);
+  const got = bk.status(worker.name);
   const info = got.code === 0 && !got.json?.error ? got.json?.result?.agent : null;
   if (!info || info.agent_status !== "idle" || info.interactive_ready === false) return false;
-  const read = herdr(["pane", "read", worker.pane, "--source", "recent"]);
+  const read = bk.tail(worker.pane);
   if (read.code !== 0 || read.json?.error || typeof read.text !== "string") return false;
   if (paneShowsActivity(read.text) || unsubmittedInput(read.text)) return false;
   return !promptSeenInPane(read.text, worker.task);
@@ -2632,7 +2633,7 @@ function closeUnusedDuplicates(repo, job, name, requested, task, role) {
     if (worker.name === name || worker.role !== role) continue;
     if (worker.task !== task && baseName(worker.name) !== baseName(requested)) continue;
     if (!provablyUnused(repo, job, worker)) continue;
-    const got = herdr(["pane", "close", worker.pane]);
+    const got = bk.close(worker.pane);
     if (got.code !== 0 || got.json?.error) {
       console.error(`warning: could not close unused duplicate pane ${worker.pane} (${worker.name})`);
       continue;
@@ -2873,10 +2874,10 @@ function cmdWorker(args) {
   let started;
   const sessionId = randomUUID();
   for (;;) {
-    started = herdr(startArgs(name, pane, kind, alias, sessionId, job, { verifier: role === "verifier" }), 90000);
+    started = startAgent(name, pane, kind, alias, sessionId, job, { verifier: role === "verifier" });
     const failed = started.code !== 0 || started.json?.error;
     if (kind === "claude" && trustDialogShown(pane)) {
-      if (ownPane) herdr(["pane", "close", pane]);
+      if (ownPane) bk.close(pane);
       fail(trustMessage(repo, pane, `worker ${name}`));
     }
     if (!failed) break;
@@ -2886,7 +2887,7 @@ function cmdWorker(args) {
   }
   if (started.code !== 0 || started.json?.error) {
     // The pane was split just now and never held an agent: close only that one.
-    if (ownPane) herdr(["pane", "close", pane]);
+    if (ownPane) bk.close(pane);
     console.error(doctorOnStartFailure(repo, job, `worker ${name}`));
     herdrFail(started, "worker start");
   }
@@ -3100,11 +3101,11 @@ const contextRecord = (ctx) => ({ tokens: ctx.tokens, window: ctx.window, source
 // A message typed while the agent works: Claude and Pi queue it and hand it to the model after the
 // current tool call. Never waits for idle and never interrupts the turn.
 function queuePrompt(name, text) {
-  const sent = herdr(["agent", "prompt", name, text], 60000);
+  const sent = bk.prompt(name, text);
   if (!herdrOk(sent)) return { ok: false, reason: herdrDetail(sent) };
   sleep(PROMPT_POLL_MS * 2);
   const pane = agentPane(name);
-  if (pane && unsubmittedInput(herdr(["pane", "read", pane, "--source", "recent"]).text)) herdr(["agent", "send-keys", name, "Enter"]);
+  if (pane && unsubmittedInput(bk.tail(pane).text)) bk.submit(name);
   return { ok: true };
 }
 
@@ -3148,7 +3149,7 @@ function startSuccessor(repo, id, slot, log) {
   const from = context.retiredName(name, h.n);
   // The old agent's context once the note is written: how far it went past the cap.
   const end = measurePane(repo, job, slot, settings);
-  const renamed = herdr(["agent", "rename", name, from]);
+  const renamed = bk.rename(name, from);
   if (!herdrOk(renamed)) return handoffFailed(repo, id, slot, `herdr agent rename ${name} ${from}: ${herdrDetail(renamed)}`, log);
   const at = new Date().toISOString();
   const lead = slot.role === "orchestrator";
@@ -3162,7 +3163,7 @@ function startSuccessor(repo, id, slot, log) {
     }
   });
   const rollback = (why) => {
-    herdr(["agent", "rename", from, name]);
+    bk.rename(from, name);
     updateJob(repo, id, (j) => {
       const r = slotRecord(j, slot);
       if (!lead) {
@@ -3173,15 +3174,15 @@ function startSuccessor(repo, id, slot, log) {
     handoffFailed(repo, id, slot, why, log);
   };
   const env = lead ? jobEnvArgs(job, "orchestrator") : jobEnvArgs(job, name);
-  const split = herdr(["pane", "split", "--pane", slot.pane, "--direction", "down", "--cwd", job.worktree, "--no-focus", "--env", `PATH=${pathPrefix()}`, ...portEnvArgs(job), ...env]);
+  const split = bk.split({ pane: slot.pane, direction: "down", cwd: job.worktree, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...env] });
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) return rollback(`pane split: ${herdrDetail(split)}`);
   const nextSession = randomUUID();
-  const started = herdr(startArgs(name, pane, slot.kind, slot.alias, nextSession, job, { lead, verifier: !lead && rec?.role === "verifier" }), 90000);
+  const started = startAgent(name, pane, slot.kind, slot.alias, nextSession, job, { lead, verifier: !lead && rec?.role === "verifier" });
   const trust = slot.kind === "claude" && trustDialogShown(pane);
   if (!herdrOk(started) || trust) {
     // The pane was split just now and never held an agent: close only that one.
-    herdr(["pane", "close", pane]);
+    bk.close(pane);
     return rollback(trust ? trustMessage(repo, pane, `successor ${name}`).replace(/\n/g, " ") : `agent start ${name}: ${herdrDetail(started)}`);
   }
   const record = { n: h.n, from, pane: slot.pane, sessionId: slot.sessionId, tokens: h.tokens, window: h.window, source: h.source, pct: h.pct, pctEnd: end ? pctOf(end.pct) : null, mode: h.mode, at, note: h.note };
@@ -3360,7 +3361,7 @@ function handoffBusy(repo, id) {
     if (PENDING.has(w.handoff?.state) || context.handoffCandidate(w, { resultExists })) names.add(w.name);
   }
   if (!names.size) return false;
-  const agents = herdr(["agent", "list"]).json?.result?.agents || [];
+  const agents = bk.list().json?.result?.agents || [];
   return agents.some((a) => names.has(a.name) && a.agent_status === "working");
 }
 
@@ -3441,7 +3442,7 @@ function endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, lead
     seen.push({ kind: "wake", worker: w.name, state: `held: orchestrator ${lead}` });
     return;
   }
-  const tail = w.pane ? String(herdr(["pane", "read", w.pane, "--source", "recent"]).text || "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-ENDED_PANE_LINES) : [];
+  const tail = w.pane ? String(bk.tail(w.pane).text || "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-ENDED_PANE_LINES) : [];
   const text = [`orka wake: worker ${w.name} ended its turn without a result (no ${w.result}).`, `Last pane lines:`, ...(tail.length ? tail : ["(pane unreadable)"]), `Nudge it with orka steer, or run orka digest ${id}.`].join("\n");
   seen.push({ kind: "wake", worker: w.name, state: `ended-without-result wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
   if (dry) return;
@@ -3989,14 +3990,14 @@ function cmdSteer(args) {
 }
 
 function agentExists(name) {
-  const got = herdr(["agent", "get", name]);
+  const got = bk.status(name);
   return got.code === 0 && !got.json?.error && Boolean(got.json?.result?.agent);
 }
 
 function interrupt(name) {
-  const first = herdr(["agent", "send-keys", name, "ctrl+c"]);
+  const first = bk.interrupt(name);
   sleep(200);
-  const second = herdr(["agent", "send-keys", name, "ctrl+c"]);
+  const second = bk.interrupt(name);
   return first.code === 0 && second.code === 0 && !first.json?.error && !second.json?.error;
 }
 
@@ -4944,7 +4945,7 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
     j.workspaceClosed = new Date().toISOString();
     save(repo, j);
     useBackend(j);
-    herdr(["workspace", "close", j.workspace]);
+    bk.closeGroup(j.workspace);
   }
   // A fresh look: a pane's own processes may have been reparented while its workspace closed.
   killLeftovers(findLeftovers(reapIds), false, log);
@@ -5964,7 +5965,7 @@ const paneGone = (id, what) => `${id}: the orchestrator pane is gone (herdr rest
 
 function paneAlive(pane) {
   if (!pane) return false;
-  const got = herdr(["pane", "get", pane], 10000);
+  const got = bk.pane(pane, { timeoutMs: 10000 });
   return got.code === 0 && !got.json?.error;
 }
 
@@ -6048,7 +6049,7 @@ function cmdResume(args) {
     delete job.workspaceClosed;
   }
   const sessionId = mode === "resume" ? job.sessionId : randomUUID();
-  const started = herdr(startArgs(name, pane, kind, alias, sessionId, job, { resume: mode === "resume", lead: true }), 90000);
+  const started = startAgent(name, pane, kind, alias, sessionId, job, { resume: mode === "resume", lead: true });
   assertNotTrustBlocked(repo, kind, pane, "the resumed orchestrator");
   if (!herdrOk(started)) herdrFail(started, `agent start (resume; the new pane ${pane} stays open)`);
   const at = new Date().toISOString();

@@ -24,6 +24,7 @@ import * as handoffHook from "../lib/handoff-hook.mjs";
 import * as inbox from "../lib/inbox.mjs";
 import * as wake from "../lib/wake.mjs";
 import * as featureMap from "../lib/featuremap.mjs";
+import { ratchet as checksRatchet } from "../lib/checks-ratchet.mjs";
 import * as lifecycle from "../lib/lifecycle.mjs";
 import * as autonomy from "../lib/autonomy.mjs";
 import * as ports from "../lib/ports.mjs";
@@ -1062,10 +1063,10 @@ function assertAgentName(name) {
 // the right file when it measures context; every pane of a job shares one transcript folder.
 // resume (orka resume): claude reopens the session with --resume <id>; pi's --session-id already
 // continues an existing session of that id.
-function startArgs(name, pane, kind, alias, sessionId, job = null, { resume = false, lead = false } = {}) {
+function startArgs(name, pane, kind, alias, sessionId, job = null, { resume = false, lead = false, verifier = false } = {}) {
   const args = ["agent", "start", name, "--kind", kind, "--pane", pane, "--timeout", "60000"];
   const session = sessionId ? [resume && kind === "claude" ? "--resume" : "--session-id", sessionId] : [];
-  const extra = [...(kind === "claude" ? ["--model", alias] : []), ...session, ...(job ? paneExtras(job, kind, { lead }) : [])];
+  const extra = [...(kind === "claude" ? ["--model", alias] : []), ...session, ...(job ? paneExtras(job, kind, { lead, verifier }) : [])];
   if (extra.length) args.push("--", ...extra);
   return args;
 }
@@ -1087,27 +1088,31 @@ function captureDir(repo, id) {
 // lead: the orchestrator pane. It gets the write guard (lib/orchestrator-guard.mjs) on top of the
 // handoff hook, in its own settings file / extension file: every pane of a job shares captureDir,
 // so a shared file would be overwritten by the next worker.
-function paneExtras(job, kind, { lead = false } = {}) {
+// verifier: the verifier pane gets the same guard in verifier mode (--verifier: it may write only the
+// job's results/ and notes/ and the checks file / feature map), in its own file too. Builders: none.
+function paneExtras(job, kind, { lead = false, verifier = false } = {}) {
+  const guarded = lead || verifier;
+  const guardMode = verifier && !lead ? { verifier: true } : {};
   const dir = captureDir(job.repo, job.id);
   mkdirSync(dir, { recursive: true });
   const paths = { jobFile: jobPath(job.repo, job.id), jobDir: jobDir(job.repo, job.id), configFile: configPath(job.repo) };
   if (kind === "pi") {
-    const ext = join(dir, lead ? "pi-lead.mjs" : "pi-handoff.mjs");
+    const ext = join(dir, lead ? "pi-lead.mjs" : verifier ? "pi-verifier.mjs" : "pi-handoff.mjs");
     const hookUrl = JSON.stringify(pathToFileURL(HANDOFF_HOOK).href);
     writeFileSync(
       ext,
-      lead
-        ? `import { piExtension } from ${hookUrl};\nimport { piGuardExtension } from ${JSON.stringify(pathToFileURL(ORCHESTRATOR_GUARD).href)};\nconst handoff = piExtension(${JSON.stringify(paths)});\nconst guard = piGuardExtension(${JSON.stringify({ jobDir: paths.jobDir, worktree: job.worktree })});\nexport default function (pi) {\n  handoff(pi);\n  guard(pi);\n}\n`
+      guarded
+        ? `import { piExtension } from ${hookUrl};\nimport { piGuardExtension } from ${JSON.stringify(pathToFileURL(ORCHESTRATOR_GUARD).href)};\nconst handoff = piExtension(${JSON.stringify(paths)});\nconst guard = piGuardExtension(${JSON.stringify({ jobDir: paths.jobDir, worktree: job.worktree, ...guardMode })});\nexport default function (pi) {\n  handoff(pi);\n  guard(pi);\n}\n`
         : `import { piExtension } from ${hookUrl};\nexport default piExtension(${JSON.stringify(paths)});\n`,
     );
     return ["--skill", dirname(HANDOFF_SKILL), "-e", ext];
   }
-  const file = join(dir, lead ? "claude-settings-lead.json" : "claude-settings.json");
+  const file = join(dir, lead ? "claude-settings-lead.json" : verifier ? "claude-settings-verifier.json" : "claude-settings.json");
   const command = sh([process.execPath, join(dirname(ORKA), "..", "lib", "statusline.mjs"), dir]);
   const hook = sh([process.execPath, HANDOFF_HOOK, "claude", paths.jobFile, paths.jobDir, paths.configFile]);
   const settings = { statusLine: { type: "command", command, padding: 0 }, hooks: { PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hook, timeout: 10 }] }] } };
-  if (lead) {
-    const guard = sh([process.execPath, ORCHESTRATOR_GUARD, "claude", paths.jobDir, job.worktree]);
+  if (guarded) {
+    const guard = sh([process.execPath, ORCHESTRATOR_GUARD, "claude", paths.jobDir, job.worktree, ...(guardMode.verifier ? ["--verifier"] : [])]);
     settings.hooks.PreToolUse = [{ matcher: "Edit|Write|MultiEdit|NotebookEdit", hooks: [{ type: "command", command: guard, timeout: 10 }] }];
   }
   writeFileSync(file, `${JSON.stringify(settings, null, 2)}\n`);
@@ -1621,6 +1626,74 @@ function entryList(list, withExtra) {
   return out;
 }
 
+// The checks file a verifier round may extend, resolved the way orka verify does: the "verify"
+// path in config, else orka.verify.json (or a legacy orca.verify.json) at the worktree root.
+// null when verify is disabled ("verify": false) or the config is unusable.
+function checksFileOf(repo, worktree) {
+  let cfg = {};
+  try {
+    cfg = JSON.parse(readFileSync(configPath(repo), "utf8")) || {};
+  } catch {}
+  if (cfg.verify === false) return null;
+  if (cfg.verify != null && cfg.verify !== "" && typeof cfg.verify !== "string") return null;
+  return typeof cfg.verify === "string" && cfg.verify ? resolve(worktree, cfg.verify) : join(worktree, verifyFile(worktree));
+}
+
+const checksSnapshotPath = (repo, id, round) => join(jobDir(repo, id), `verify-snapshot.round-${round}.json`);
+
+function readText(path) {
+  try {
+    return statSync(path).isFile() ? readFileSync(path, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+// When a verifier round starts (before its pane): the checks file content, or its absence (null).
+function snapshotChecks(repo, job, round) {
+  if (!job.worktree) return;
+  const path = checksFileOf(repo, job.worktree);
+  if (!path) return;
+  const snap = { round, path, content: readText(path), at: new Date().toISOString() };
+  writeFileSync(checksSnapshotPath(repo, job.id, round), `${JSON.stringify(snap, null, 2)}\n`);
+}
+
+// The checks ratchet (lib/checks-ratchet.mjs) for one verifier round: compares the file now with
+// the snapshot taken when the round started. On a block the result gets verdict fail and a blocking
+// failure "checks-ratchet". No snapshot (pass-by-gate rounds, verify disabled, older jobs): unchanged.
+function withChecksRatchet(repo, job, result, round) {
+  if (!result || typeof result !== "object" || result.by === "gate" || !(round > 0)) return result;
+  let snap;
+  try {
+    snap = JSON.parse(readFileSync(checksSnapshotPath(repo, job.id, round), "utf8"));
+  } catch {
+    return result;
+  }
+  if (!snap?.path) return result;
+  const got = checksRatchet(snap.content ?? null, readText(snap.path), { format: snap.path.endsWith(".json") ? "json" : "script" });
+  if (got.ok) return result;
+  const failures = (Array.isArray(result.failures) ? result.failures : []).filter((f) => (typeof f === "string" ? f : f?.check) !== "checks-ratchet");
+  const evidence = `${relTo(job.worktree || "", snap.path)} weakened during verifier round ${round}: ${got.problems.join("; ")}`;
+  return { ...result, verdict: "fail", failures: [...failures, { check: "checks-ratchet", evidence }] };
+}
+
+// The wake path reads results/verifier.json as text: the same ratchet fold, with the ratchet
+// evidence put first in the summary so the wake names it. Unparseable text is passed through.
+function ratchetedRaw(repo, job, raw) {
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+  if (!data || typeof data !== "object" || !("verdict" in data)) return raw;
+  const round = data.round !== undefined ? Number(data.round) : Number(job.verifier?.rounds) || 0;
+  const folded = withChecksRatchet(repo, job, data, round);
+  if (folded === data) return raw;
+  const hit = folded.failures.find((f) => f?.check === "checks-ratchet");
+  return JSON.stringify({ ...folded, summary: `checks-ratchet: ${hit.evidence}${data.summary ? `\n${data.summary}` : ""}` });
+}
+
 // failures block the job; warnings (pre-existing, shown on the base commit) never do.
 function normaliseResult(result) {
   const failures = entryList(result.failures, false);
@@ -1732,7 +1805,7 @@ function computeVerifier(repo, job) {
   if (!result) return null;
   const round = state.rounds;
   if (result.round !== undefined && Number(result.round) !== round) return null;
-  const norm = normaliseResult(result);
+  const norm = normaliseResult(withChecksRatchet(repo, job, result, round));
   const history = state.history.filter((h) => h.round !== round);
   history.push({
     round,
@@ -1782,7 +1855,7 @@ function verificationDetail(repo, job) {
   if (!result) return { blocking: [], warnings: [] };
   const round = Number(job.verifier?.rounds) || 0;
   if (result.round !== undefined && Number(result.round) !== round) return { blocking: [], warnings: [] };
-  const norm = normaliseResult(result);
+  const norm = normaliseResult(withChecksRatchet(repo, job, result, round));
   const slim = ({ check, evidence }) => ({ check, evidence });
   return { blocking: norm.failures.map(slim), warnings: norm.warnings.map(slim) };
 }
@@ -1897,6 +1970,7 @@ function verifierPrompt(job, name, task, alias, round) {
     `A failure that also fails on the base commit is a warning (non-blocking), with the proof. Anything else, including anything you could not test on the base, is a blocking failure. Never edit product code. Never weaken or remove a check.`,
     `You may author or extend ${verifyFile(job.worktree)} (at the worktree root, or the path in ${configPath(job.repo)} "verify") only to cover the acceptance criteria.`,
     `Never weaken, loosen or delete a check to make it pass. Never skip a failing check.`,
+    `This is enforced in code: a write guard on your pane refuses Edit/Write outside the job's results/ and notes/ and the checks file / feature map, and a checks ratchet compares the checks file with its state at the start of this round: a removed or loosened JSON check, or any change to a script checks file, fails the round (check "checks-ratchet"); adding JSON checks is fine.`,
     `Shape: {"steps":[["open","http://HOST:PORT/"],{"visible":"SELECTOR"},{"text":"SELECTOR","includes":"EXPECTED"}]}`,
     `Use this project's URL. Do not copy a host or port from another repo.`,
     ...portPromptLines(job),
@@ -2789,6 +2863,7 @@ function cmdWorker(args) {
   recordBrowserPids(repo, job);
   if (role === "verifier") {
     archiveVerifierResult(repo, job, round - 1);
+    snapshotChecks(repo, job, round);
     reapPreviousVerifier(job);
   }
   const ownPane = !args.pane;
@@ -2798,7 +2873,7 @@ function cmdWorker(args) {
   let started;
   const sessionId = randomUUID();
   for (;;) {
-    started = herdr(startArgs(name, pane, kind, alias, sessionId, job), 90000);
+    started = herdr(startArgs(name, pane, kind, alias, sessionId, job, { verifier: role === "verifier" }), 90000);
     const failed = started.code !== 0 || started.json?.error;
     if (kind === "claude" && trustDialogShown(pane)) {
       if (ownPane) herdr(["pane", "close", pane]);
@@ -3102,7 +3177,7 @@ function startSuccessor(repo, id, slot, log) {
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) return rollback(`pane split: ${herdrDetail(split)}`);
   const nextSession = randomUUID();
-  const started = herdr(startArgs(name, pane, slot.kind, slot.alias, nextSession, job, { lead }), 90000);
+  const started = herdr(startArgs(name, pane, slot.kind, slot.alias, nextSession, job, { lead, verifier: !lead && rec?.role === "verifier" }), 90000);
   const trust = slot.kind === "claude" && trustDialogShown(pane);
   if (!herdrOk(started) || trust) {
     // The pane was split just now and never held an agent: close only that one.
@@ -3449,7 +3524,7 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
     } catch {
       continue;
     }
-    const got = wake.readResult(raw);
+    const got = wake.readResult(w.role === "verifier" ? ratchetedRaw(repo, job, raw) : raw);
     const commits = w.startedAt && job.worktree && existsSync(job.worktree) ? git(job.worktree, ["log", "--oneline", `-${wake.COMMIT_LINES}`, `--since=${w.startedAt}`]) : null;
     const text = wake.wakeText({ jobId: id, worker: w.name, role: w.role, state: got.state, text: got.text, path: w.result, commits: commits && commits.code === 0 ? commits.out.split("\n").filter(Boolean) : null, undelivered: inbox.pendingTotal(dir) }) + (mapNote || job.featureMap?.[key]?.note ? `\n${mapNote || job.featureMap[key].note}` : "");
     seen.push({ kind: "wake", worker: w.name, state: `wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
@@ -3759,7 +3834,7 @@ function collectDigestFiles(repo, job) {
     try {
       const size = statSync(verifierPath).size;
       if (size > VERIFIER_JSON_MAX) files.verifierSkipped = size;
-      else files.verifier = JSON.parse(readCapped(verifierPath, size).text);
+      else files.verifier = withChecksRatchet(repo, job, JSON.parse(readCapped(verifierPath, size).text), Number(job.verifier?.rounds) || 0);
     } catch {
       if (files.verifierSkipped == null) files.verifier = null;
     }
@@ -6093,6 +6168,10 @@ Verifier (both kinds)
   red gate starts no verifier (docs/gates.md). Fresh context, same worktree, the job's worker model. It runs
   orka verify and targeted agent-browser checks in one session (<prefix>-verifier). It does not
   edit product code. It may extend orka.verify.json only to cover the acceptance criteria, never weaken a check.
+  Enforced: a write guard on the verifier pane (Edit/Write only in results/, notes/, the checks file and feature
+  map; Bash is not guarded) and a checks ratchet: orka snapshots the checks file when the round starts; a
+  removed or loosened JSON check, or any change to a script checks file, fails the round with failure
+  "checks-ratchet" (docs/verifier.md).
   It writes results/verifier.json {"verdict","failures":[{"check","evidence"}],"warnings":[{"check","evidence","base","proof"}],...}
   and notes/verifier.txt. failures block; warnings (shown to fail on the base commit too, via orka verify <id> --base)
   never do: the verdict is "pass" when failures is empty.

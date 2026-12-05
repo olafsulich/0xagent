@@ -2,11 +2,11 @@
 
 ## General
 - Keep in mind:
-  - workspace worktreeSetup reruns at every orka worker until the worktree has a real root node_modules; a hook that installs nothing at the root reruns each time
-  - package dir discovery for doctor handles literal dirs and one-level dir/* (dir/** treated as one level); deeper globs are not expanded
-  - a pnpm workspace worktree with a real root node_modules is reinstalled in place at every orka worker while any package with deps lacks node_modules
   - gateBudget "0s" in .orka/config.json skips every gate step deterministically (useful for tests); such a round runs no gate, so runGateRound must create results/gates/ itself
   - test/zz-no-leaked-watchers.test.mjs can fail transiently when a concurrent test leaves an orka watch process with --cwd /tmp/orka-*; rerun npm test before treating it as real
+  - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" to another path is refused by the verifier guard (documented in docs/verifier.md).
+  - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" elsewhere is refused by the verifier guard (documented in docs/verifier.md).
+  - herdr stubs in tests that drive orka wake must flip the lead's status to working on 'agent prompt', or promptWithRetry waits PROMPT_WAIT_MS (60s) per try.
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall")
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -24,10 +24,23 @@
 - Reach: `node lib/orchestrator-guard.mjs claude <jobDir> <worktree>` with a PreToolUse JSON on stdin (no URL; CLI hook, run by Claude Code from `context/claude-settings-lead.json`)
 - Drive: pipe `{"tool_name":"Edit","tool_input":{"file_path":"<worktree>/README.md"},"cwd":"<worktree>"}` into the command with a scratch jobDir
 - Prove: `npm test -- test/orchestrator-guard.test.mjs` (10 pass); by hand: Edit in worktree -> exit 2 + stderr "orka: the orchestrator pane may not Edit ..." + one `guard` / `refused Edit` / `refused` row in `<jobDir>/decisions.tsv`; Write to `<jobDir>/summary.txt` -> exit 0, no row
-- Last verified: 2026-11-22 at commit `32b0b4f4ca1e9189bf293c78f5df1b6cf800e218`
+- Last verified: 2026-12-05 at b8aaeef207f4a982218abf4e9b34ee116ce2decb (verifier 20261205223133523-verifier-write-guard-and, round 2; the job's changes are uncommitted in that tree). Verifier mode by hand: 11 probes exit as expected (product 2, results/notes/orka.verify.json/orka.features.md 0, job.json/decisions.tsv/tmp/../traversal/symlink-escape 2), 7 refusal rows; results/verifier-5-guard-probes.txt. Lead mode: test/orchestrator-guard.test.mjs 10/10, diff vs b8aaeef empty
 - Keep in mind:
   - it matches only Edit, Write, MultiEdit and NotebookEdit; Bash is not watched (the prompt and docs/autonomy.md say so)
   - the guard log header is written once; a refusal row needs `decisions.tsv` inside the job dir
+  - --verifier flips the guard to an allowlist: only <jobDir>/results/, <jobDir>/notes/ and <worktree>/orka.verify.json|orka.features.md (+ legacy orca.*); prove with node --test test/verifier-guard.test.mjs (12 pass)
+  - verifier mode resolves a dangling leaf symlink before checking; Bash is not guarded in either mode
+
+## Checks ratchet (verifier round, lib/checks-ratchet.mjs)
+- Reach: no URL; CLI: `orka worker <id> --role verifier` snapshots the checks file to `<jobDir>/verify-snapshot.round-<N>.json`, and the fold runs in `orka status` / `orka done` / `orka digest` (bin/orka.mjs withChecksRatchet)
+- Drive: `node --import ./scripts/hermetic-env.mjs --test test/checks-ratchet.test.mjs test/verifier-lock.test.mjs`; or import `ratchet` from lib/checks-ratchet.mjs with two strings
+- Prove: `node --import ./scripts/hermetic-env.mjs --test test/checks-ratchet.test.mjs` 14/14 and `test/verifier-lock.test.mjs` 11/11 (results/verifier-5-verifier-lock-hermetic.txt); 11 independent probes of `ratchet()` in results/verifier-5-ratchet-probes.txt (reorder blocks, equals change blocks, weaker step + added step blocks, stronger step + added step ok, includes lengthened ok, emptied/unparseable blocks, script edit blocks)
+- Last verified: 2026-12-05 at b8aaeef207f4a982218abf4e9b34ee116ce2decb (verifier 20261205223133523-verifier-write-guard-and, round 2; uncommitted). Plain `node --test` of verifier-lock fails in an orka pane (leaked GIT_CONFIG hooks, see General); use the preload
+- Keep in mind:
+  - script (non-JSON) checks: any content change blocks, added lines included (a new script file is accepted as written)
+  - the fold covers every reader of results/verifier.json: wake (ratchetedRaw, the wake says `verdict fail` and names checks-ratchet), status, digest, done, review, the next round (withChecksRatchet)
+  - JSON steps: a reordered step is blocked (over-strict, not a silent weakening); a changed `note` key on a step also blocks (the key set must match)
+  - the snapshot sits at the job dir root (verify-snapshot.round-N.json), which the verifier guard refuses, so the verifier cannot rewrite its own baseline
 
 ## Thin orchestrator prompt and lead settings
 - Reach: `npm test -- test/thin-orchestrator.test.mjs` (the lead pane wiring is built by `paneExtras` in `bin/orka.mjs`; `grep -n "solo" bin/orka.mjs` prints nothing)

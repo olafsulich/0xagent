@@ -17,7 +17,7 @@ It prints one line per check (`ok`, `warn` or `FAIL`), with the fix under every 
 | pi status | with `pi` on PATH: `pi --version` is older than 1.1.0 (no OSC 7501 status, so pi jobs on hc are refused): warn | `npm i -g @earendil-works/pi-coding-agent@latest`; `ORKA_BACKEND=herdr` meanwhile |
 | herdr-core | with `hc` on PATH: the socket `$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION or default>.sock` exists and a `herdr-core serve` process of this user runs; else warn | open the Herdr app or `hc server start`. Read-only: doctor never runs an hc command, since any of them (even `hc server status`) starts a core |
 | node | older than 22, or not on PATH | `nvm install 22` |
-| node_modules | the main checkout lacks it (when package.json has dependencies), or the job worktree's link is missing or broken, or its lockfile differs | `orka doctor --job <id> --fix` relinks; a differing lockfile names the install command |
+| node_modules | the main checkout lacks it (when package.json has dependencies), or the job worktree's link is missing or broken, or its lockfile differs. In a workspace repo ([cleanup.md](cleanup.md#workspace-repos)): FAIL when the worktree has no install of its own (the root `node_modules` is missing or a link, or, for pnpm, a workspace package with dependencies has no `node_modules`), naming what is missing; FAIL, or warn once installed, when the last `worktreeSetup` run failed | `orka doctor --job <id> --fix` relinks; a differing lockfile names the install command; a workspace names its install (`pnpm install --frozen-lockfile --prefer-offline`) or `worktreeSetup` command, and `--fix` runs it |
 | ports (`--job`) | one of the job's ports is held (`ss -ltnp`) | stop the stale server, or use another job port |
 | disk | under 2 GB free: FAIL; over 90% used: warn | `timeout 120 orka cleanup --dry-run` |
 | memory | MemAvailable under the memory guard's minimum: warn | names the finished jobs that still hold memory, with the `orka cleanup --dry-run` that shows what closing them frees; else wait, or close idle panes of finished jobs |
@@ -26,7 +26,7 @@ It prints one line per check (`ok`, `warn` or `FAIL`), with the fix under every 
 | claude trust | the repo root is not trusted in `~/.claude.json` (`projects[<repo>].hasTrustDialogAccepted`); skipped for pi jobs | once, by hand: `cd <repo> && claude`, "Yes, I trust this folder", `/exit`. Claude offers no supported way to pre-trust from the command line, so orka only reports it and never accepts the dialog |
 | chrome | orphan agent-browser Chrome roots (no running job, older than 2h): warn | `timeout 120 orka cleanup` |
 
-`--fix` needs `--job` and does only safe, repo-local repairs: it relinks the job worktree's `node_modules` to the main checkout (the same repair `orka worker` does). Anything outside the repo is reported, never changed.
+`--fix` needs `--job` and does only safe, repo-local repairs: it relinks the job worktree's `node_modules` to the main checkout, or in a workspace repo runs the worktree's install or `worktreeSetup` (the same repair `orka worker` does). Anything outside the repo is reported, never changed.
 
 With `--job` the result is recorded on the job (`job.doctor {at, why, ok, failed, warnings, fixes}`), adds a `doctor` row to decisions.tsv, and appears in `orka digest`.
 

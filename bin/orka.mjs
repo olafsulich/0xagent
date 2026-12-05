@@ -2280,21 +2280,23 @@ const DEPS_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 // Links node_modules (lib/deps.mjs DEP_DIRS) to the main checkout, or runs a real
 // install when the worktree's lockfile differs from main's; repairs a missing or
 // broken link. Runs at orka run, at every orka worker and on a restored worktree.
+// A workspace repo gets a real install, or "worktreeSetup" from .orka/config.json (docs/cleanup.md).
 // Lines go to stderr. Never fatal: a job without shared deps still runs.
 function setupDeps(repo, job) {
   if (!job.worktree || !existsSync(job.worktree)) return;
   try {
-    const plan = deps.planDeps(repo, job.worktree);
+    const plan = deps.planDeps(repo, job.worktree, deps.DEP_DIRS, { setup: readRepoConfig(repo).worktreeSetup });
     const done = deps.applyDeps(repo, job.worktree, plan, { run: runInstall, log: (msg) => console.error(msg) });
-    for (const d of done) if (d.action !== "install") ensureIgnored(job.worktree, d.dir);
+    for (const d of done) if (d.action === "link" || d.action === "relink") ensureIgnored(job.worktree, d.dir);
     if (done.length) job.deps = [...(job.deps || []), ...done.map((d) => ({ ...d, at: new Date().toISOString() }))].slice(-10);
   } catch (err) {
     console.error(`deps: skipped (${err?.message || err})`);
   }
 }
 
+// CI=true and no stdin: pnpm never waits on its "remove and reinstall?" prompt.
 function runInstall(cmd, cwd) {
-  const r = spawnSync(cmd[0], cmd.slice(1), { cwd, encoding: "utf8", timeout: DEPS_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL", env: { ...process.env, PATH: pathPrefix() } });
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: DEPS_INSTALL_TIMEOUT_MS, killSignal: "SIGKILL", env: { ...process.env, CI: "true", PATH: pathPrefix() } });
   if (r.error) return { ok: false, detail: r.error.code === "ENOENT" ? `${cmd[0]} is not on PATH` : r.error.message };
   if (r.status === 0) return { ok: true, detail: "" };
   return { ok: false, detail: `exit ${r.status}: ${String(r.stderr || r.stdout || "").trim().split("\n").at(-1) || "no output"}` };
@@ -4900,7 +4902,8 @@ function doctorChecks(repo, job = null) {
   if (which("pi")) checks.push(doctor.piStatusCheck(term.piVersion(env), term.PI_MIN_VERSION, term.piReportsStatus));
   if (which("hc")) checks.push(doctor.hcServeCheck({ socket: term.hcSocket(), socketExists: term.hcReachable(), serving: hcServing(browsers.procRootOf()) }));
   const wt = job?.worktree && existsSync(job.worktree) ? job.worktree : null;
-  checks.push(doctor.depsCheck({ repo, worktree: wt, plan: wt ? deps.planDeps(repo, wt) : null, jobId: job?.id }));
+  const depsPlan = wt ? deps.planDeps(repo, wt, deps.DEP_DIRS, { setup: readRepoConfig(repo).worktreeSetup }) : null;
+  checks.push(doctor.depsCheck({ repo, worktree: wt, plan: depsPlan, jobId: job?.id, workspace: wt ? deps.workspaceMissing(wt) : null, last: job?.deps?.at(-1) }));
   if (job && (Array.isArray(job.ports) ? job.ports.length : job.port != null)) checks.push(...doctor.portChecks(portUsers(job)));
   let disk = null;
   try {

@@ -52,6 +52,18 @@ A new job worktree does not install its own `node_modules`. When the main checko
 
 This runs at `orka run` and again at every `orka worker`, so a link that went missing is relinked, a link that points nowhere is relinked (or, when the main checkout has no `node_modules` any more, replaced by a real install), and a worker that changed the lockfile gets a real install on the next worker start. A worktree `node_modules` that is a real directory is never touched. A symlink is not matched by `node_modules/` in `.gitignore`, so orka adds `/node_modules` to the repo's local `.git/info/exclude` (never committed) when needed. Workers are told the dir is shared and to replace the link before changing dependencies. Removing a worktree unlinks the link first; the main checkout's `node_modules` is never deleted.
 
+### Workspace repos
+
+A workspace repo, one with `pnpm-workspace.yaml` at the root or `"workspaces"` in the root `package.json` (an array, or `{ "packages": [...] }`), never gets the link. Its packages need `node_modules` of their own (`apps/web/node_modules` and the like), and a root link alone leaves them missing or, worse, resolves a workspace package to the main checkout's code. So a workspace worktree whose root `node_modules` is not a real directory gets a real install, even when the lockfile matches main's. So does one whose root `node_modules` is real but incomplete (for pnpm: a workspace package with dependencies has no `node_modules`); the install then runs in place, and the real directory is never deleted. The install is `pnpm install --frozen-lockfile --prefer-offline` for `pnpm-workspace.yaml`, else the lockfile's command above (`npm ci`, `yarn install --frozen-lockfile`, `bun install --frozen-lockfile`; `npm install` with no lockfile). A link left from before (to main or anywhere) is removed first: an install run through it would rewrite the main checkout's `node_modules`. Installs run with `CI=true` and no stdin, so pnpm never waits on a prompt. Single-package repos keep the link.
+
+To set a workspace worktree up your own way, put a shell command in `"worktreeSetup"` in `.orka/config.json`. orka runs it with `sh -c` in the worktree root instead of the install (same 10 minute limit, same `CI=true`):
+
+```json
+{ "worktreeSetup": "pnpm install --frozen-lockfile --prefer-offline && pnpm -r build" }
+```
+
+It runs when the worktree has no real root `node_modules`, or (pnpm) a package still lacks its own, so it should leave both in place; otherwise it runs again at the next `orka worker`. A failing hook is logged (`deps: worktreeSetup failed (...)`), recorded in `job.deps`, and never fatal; `orka doctor --job <id>` reports it. `worktreeSetup` is ignored in single-package repos.
+
 ## Verifier Chrome
 
 orka records the browser processes it sees for a job (pid, start time, worker, session) in `.orka/jobs/<id>/browser-pids.json`: at every `orka worker`, `orka status <id>`, `orka digest` and `orka reap`, and on every watcher poll. The needs-input watcher of a running job does the same on every poll (at most 30 seconds apart), and when the verifier writes a new `results/verifier.json` it kills that verifier's Chrome right away: the round is over. The verifier also ends each round with `orka reap <id> --worker <name>`, which records and kills every Chrome of its round (its pane stays open); the orchestrator reaps finished workers the same way, a new verifier round reaps the previous one, and `done`, `stop` and `failed` reap the whole job.

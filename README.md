@@ -110,7 +110,7 @@ Docs: [cleanup.md](docs/cleanup.md), [webhooks.md](docs/webhooks.md), [autonomy.
 
 | Config | Purpose |
 | --- | --- |
-| `.orka/config.json` | per repo: `gates`, `verify`, `verifierModel`, `staleAfter`, `memoryGuard`, `handoff` |
+| `.orka/config.json` | per repo: `gates`, `verify`, `verifierModel`, `staleAfter`, `memoryGuard`, `handoff`, `worktreeSetup` |
 | `~/.config/orka/config.json` | autonomy level per repo (default L1) |
 | `.orka/secrets/finish-webhook.env` | `WEBHOOK_URL`, `WEBHOOK_KEY`; the default for jobs with no wake; no file, no webhooks |
 | `~/.config/<bot>-finish-wake.env` | same keys; one job's webhooks with `orka new --wake <bot>`, `--wake-file <path>` or `ORKA_WAKE` ([webhooks.md](docs/webhooks.md)) |

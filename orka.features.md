@@ -2,11 +2,11 @@
 
 ## General
 - Keep in mind:
-  - pnpm workspace worktree: a root node_modules link is never enough (apps/*/node_modules missing, or root-level workspace dep resolves to main code); pnpm install with the link still present rewrites main node_modules/.modules.yaml, so remove the link first and run with CI=true
-  - orka pane hooks refuse commits in a non-orka temp repo; run orka init in a test fixture before committing
   - workspace worktreeSetup reruns at every orka worker until the worktree has a real root node_modules; a hook that installs nothing at the root reruns each time
   - package dir discovery for doctor handles literal dirs and one-level dir/* (dir/** treated as one level); deeper globs are not expanded
   - a pnpm workspace worktree with a real root node_modules is reinstalled in place at every orka worker while any package with deps lacks node_modules
+  - gateBudget "0s" in .orka/config.json skips every gate step deterministically (useful for tests); such a round runs no gate, so runGateRound must create results/gates/ itself
+  - test/zz-no-leaked-watchers.test.mjs can fail transiently when a concurrent test leaves an orka watch process with --cwd /tmp/orka-*; rerun npm test before treating it as real
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall")
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -75,3 +75,13 @@
   - round 1 OPEN case (real but incomplete root node_modules) is fixed and proven at round 2: planDeps plans the install in place for a real root dir with a missing package node_modules
   - a failing worktreeSetup leaves node_modules absent, so doctor reports FAIL with the hook's fix line; a succeeding hook that installs nothing at the root keeps doctor failing too (by design, it reruns at each worker)
   - the proof script checks main by node_modules mtime: a hash of `find` output with absolute paths gave a false "CHANGED" (observation error, not a product change)
+
+## Checks not run (verifier notRun, "pass, N checks NOT run", gate skipped steps)
+- Reach: `orka status <id>` or `orka done <id>` on a job whose results/verifier.json is a pass with a skipped check or a `notRun` list (CLI, no URL); `orka digest <id>` shows the verifier and gate lines
+- Drive: `node --import ./scripts/hermetic-env.mjs --test test/not-run.test.mjs test/wake-not-run.test.mjs` (the first file runs the real bin/orka.mjs with a herdr stub; the second calls renderDigest and readResult). By hand: a scratch repo, `orka init`, `orka new --no-gate`, set job.verifier.notRun, then `orka digest <id> --cwd <repo>`
+- Prove: round 1 of verifier 20261205221037065-skipped-checks-shown-in- (uncommitted): npm test 541/541 including the 11 new tests; the real `orka digest` output is in results/verifier-4-digest-cli.txt and matches the spec lines
+- Last verified: 2026-12-05 at 775d0083148de02a9a85ec005092e6d0be712398 (job 20261205221037065-skipped-checks-shown-in-, uncommitted; verifier round 1)
+- Keep in mind:
+  - a stale pass prints `verifier: pass (STALE, ...)` with no notRun names: verifierLine returns before the notRun part (not a clean-pass line, but the names are missing)
+  - gate skips come from the latest gate round only (job.gates.history.at(-1)); an earlier round skip does not carry into a later verifier round
+  - orka verify has no check here: the job has no orka.verify.json, and that file is browser steps, so the CLI acceptance is proven by npm test

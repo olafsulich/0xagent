@@ -2,11 +2,11 @@
 
 ## General
 - Keep in mind:
-  - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" to another path is refused by the verifier guard (documented in docs/verifier.md).
   - herdr stubs in tests that drive orka wake must flip the lead's status to working on 'agent prompt', or promptWithRetry waits PROMPT_WAIT_MS (60s) per try.
   - test/rebrand.test.mjs greps bin/orka.mjs for 'function jobEnvArgs': keep that helper name
   - bin/orka.mjs must not build herdr argv or call term.call: test/backend-herdr.test.mjs fails on a ["pane|agent|workspace", ...] array there
   - Core must reach screen/keys behaviour via backends.terminal(bk) (caps-gated), never bk.tail/keys/submit directly; test/backend-herdr.test.mjs enforces it statically
+  - Job worktrees carry core.hooksPath in config.worktree. git commands in them run orka's guard even without ORKA_JOB, and the job is found from the cwd
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall"). 2026-12-05 at 26a0fa8 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 1): `npm test` 586 pass, 0 fail, including test/backend-herdr.test.mjs, whose argv guard (no herdr argv or term.call in bin/orka.mjs or lib/watch.mjs) passes. 2026-12-05 at c6405c9 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 2): `npm test` 586 pass, 0 fail (results/verifier-5-npm-test.txt); greps for herdr argv and term.call outside lib/backend/ empty, lib/term.mjs unchanged since 7da7c10 (results/verifier-5-checks.txt). 2026-12-06 at 2d71c5a (verifier-4, job 20261206000100284-backend-choice-pick-hc-t, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/hc-backend.test.mjs, test/readme-docs.test.mjs, test/workspace-deps.test.mjs: 58 pass, 0 fail (results/verifier-4-regression.txt); the bin/orka.mjs herdr-argv and jobEnvArgs guards hold. 2026-12-06 at 636463468691217b568f26f44bf7fd554018a640 (verifier-4, job 20261206001740910-screen-caps-terminal-onl, round 1): test/backend-herdr.test.mjs, test/needs-input.test.mjs, test/ended-without-result.test.mjs, test/backend-choice.test.mjs, test/hc-backend.test.mjs: 70 pass, 0 fail in one run (results/verifier-4-targeted-tests.txt); the screen/keys grep guards in bin/orka.mjs and lib/watch.mjs hold (results/verifier-4-checks.txt)
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -111,3 +111,8 @@
   - the t3 section of docs/backends.md describes the permission model of the unbuilt backend in the present tense (approval-required threads, allow-all hook); read it as design, not behaviour
   - an orka run that would start on herdr or hc is not exercised by hand here (it would start real panes); the stored-choice and config/env order is proven with the fake hc and failing herdr stubs in test/backend-choice.test.mjs
   - on this machine orka doctor exits 1 from unrelated tools (rg, jq, file, ImageMagick, claude trust); the backend line itself is ok or warn as set
+
+## agent-identity
+- Keep in mind:
+  - The guard's mode follows the map role only for a T3CODE_THREAD_ID identity; with ORKA_WORKER set (hc), the argv (--verifier or lead) decides, as before
+  - recordSession is first-wins: a successor needs a new agents.json key (a new thread or pane), not a reused one, or its session is never recorded

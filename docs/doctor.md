@@ -29,7 +29,7 @@ It prints one line per check (`ok`, `warn` or `FAIL`), with the fix under every 
 
 ### The t3 section
 
-`orka doctor` adds a `t3` section when the `t3` binary is on PATH or the backend resolves to t3 (with `--job`, the job's backend). Automatic doctor runs (a pane that did not start, a blocked verifier) leave it out unless that job's backend is t3. With no `t3` binary and another backend it prints no t3 lines. The probes are async with a 5 s timeout, so a dead server cannot hang doctor. They are read-only: orka never starts, restarts or installs the t3 server, and no token appears in the output (the minted token is only used for `tools/list`).
+`orka doctor` adds a `t3` section when the `t3` binary is on PATH or the backend resolves to t3 (with `--job`, the job's backend). Automatic doctor runs (a pane that did not start, a blocked verifier) never include it (the t3 backend is not built yet); only the `orka doctor` command adds it. With no `t3` binary and another backend it prints no t3 lines. The probes are async with a 5 s timeout, so a dead server cannot hang doctor. They are read-only: orka never starts, restarts or installs the t3 server, and no token appears in the output (the minted token is only used for `tools/list`).
 
 | line | what it checks | status |
 | --- | --- | --- |

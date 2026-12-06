@@ -86,6 +86,10 @@ test("t3 doctor: credential absent is ok (approval-required); expiring in 2 days
     const soon = by(await run(envWith(Date.now() + 2 * DAY), srv.url))["t3 credential"];
     assert.equal(soon.status, "warn");
     assert.match(soon.detail, /ceiling full-access/);
+    assert.match(soon.detail, /\(in 2 days\)/, "2 days out shows 2 days, not 1 day");
+    assert.match(by(await run(envWith(Date.now() + 30 * 3600000 - 60000), srv.url))["t3 credential"].detail, /\(in 30 hours\)/);
+    const week = by(await run(envWith(Date.now() + 5 * DAY - 60000), srv.url))["t3 credential"];
+    assert.match(week.detail, /\(in 5 days\)/);
     assert.match(soon.fix, /within 3 days/);
     const gone = by(await run(envWith(Date.now() - DAY), srv.url))["t3 credential"];
     assert.equal(gone.status, "warn");

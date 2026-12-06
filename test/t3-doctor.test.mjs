@@ -93,9 +93,11 @@ test("t3 doctor: credential absent is ok (approval-required); expiring in 2 days
     const week = by(await run(envWith(Date.now() + 5 * DAY - 60000), srv.url))["t3 credential"];
     assert.match(week.detail, /\(in 5 days\)/);
     assert.match(soon.fix, /within 3 days/);
+    assert.equal(by(await run(envWith(Date.now() + 10 * DAY), srv.url))["t3 credential"].status, "ok");
     const gone = by(await run(envWith(Date.now() - DAY), srv.url))["t3 credential"];
     assert.equal(gone.status, "warn");
     assert.match(gone.detail, /expired at .*ceiling approval-required/);
+    assert.match(gone.fix, /falls back to approval-required/);
     const all = JSON.stringify([absent, soon, gone]);
     assert.ok(!all.includes(CRED_TOKEN));
   } finally {

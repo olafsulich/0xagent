@@ -2,12 +2,11 @@
 
 ## General
 - Keep in mind:
-  - gateBudget "0s" in .orka/config.json skips every gate step deterministically (useful for tests); such a round runs no gate, so runGateRound must create results/gates/ itself
-  - test/zz-no-leaked-watchers.test.mjs can fail transiently when a concurrent test leaves an orka watch process with --cwd /tmp/orka-*; rerun npm test before treating it as real
   - The guard allowlist covers only the checks file at the worktree root; a checks file moved with config "verify" to another path is refused by the verifier guard (documented in docs/verifier.md).
   - herdr stubs in tests that drive orka wake must flip the lead's status to working on 'agent prompt', or promptWithRetry waits PROMPT_WAIT_MS (60s) per try.
   - test/rebrand.test.mjs greps bin/orka.mjs for 'function jobEnvArgs': keep that helper name
   - bin/orka.mjs must not build herdr argv or call term.call: test/backend-herdr.test.mjs fails on a ["pane|agent|workspace", ...] array there
+  - Core must reach screen/keys behaviour via backends.terminal(bk) (caps-gated), never bk.tail/keys/submit directly; test/backend-herdr.test.mjs enforces it statically
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall"). 2026-12-05 at 26a0fa8 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 1): `npm test` 586 pass, 0 fail, including test/backend-herdr.test.mjs, whose argv guard (no herdr argv or term.call in bin/orka.mjs or lib/watch.mjs) passes. 2026-12-05 at c6405c9 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 2): `npm test` 586 pass, 0 fail (results/verifier-5-npm-test.txt); greps for herdr argv and term.call outside lib/backend/ empty, lib/term.mjs unchanged since 7da7c10 (results/verifier-5-checks.txt). 2026-12-06 at 2d71c5a (verifier-4, job 20261206000100284-backend-choice-pick-hc-t, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/hc-backend.test.mjs, test/readme-docs.test.mjs, test/workspace-deps.test.mjs: 58 pass, 0 fail (results/verifier-4-regression.txt); the bin/orka.mjs herdr-argv and jobEnvArgs guards hold
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -70,6 +69,7 @@
   - `deps.workersLive` absent = legacy path; production always supplies it, so a question-less idle lead posts `stuck`
   - Mismatch, open: docs/webhooks.md says a throwing `workersLive` keeps the legacy needs-input post, but lib/watch.mjs treats a throw as not live, so a question-less pane posts `stuck`. The throw test only uses a pane with a question, so it does not catch this
   - Verified with the watchJob harness only; no live herdr watcher run (the live `orka watch` path was not exercised in rounds 1 or 2)
+  - watchJob deps are question(pane) -> {question, shown, popup} and dismiss(agent, popup); readPane/sendKeys are gone. HOUSEKEEPING_POPUPS now lives in lib/backend/herdr.mjs
 
 ## Ended-without-result wake
 - Reach: `orka wake <id>` (one pass of the watcher's wake tick, bin/orka.mjs wakeTick) and `orka wake <id> --live` (prints `workers live: true|false`). Direct CLI reach on the live job was NOT run in round 2: the permission classifier denied the call, so this entry is proven through the spawnSync harness only

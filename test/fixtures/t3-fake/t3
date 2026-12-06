@@ -1,0 +1,14 @@
+#!/usr/bin/env node
+// Fake t3 binary for tests: appends its argv as a JSON line to $T3_FAKE_LOG and prints canned output.
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (process.env.T3_FAKE_LOG) appendFileSync(process.env.T3_FAKE_LOG, JSON.stringify(args) + "\n");
+const [a, b] = args;
+if (a === "--version") console.log("0.0.0-fake");
+else if (a === "auth" && b === "session") console.log(`${process.env.T3_FAKE_TOKEN || "fake-token"}-${process.env.T3_FAKE_N || "1"}`);
+else if (a === "project" && b === "add") {
+  const title = args[args.indexOf("--title") + 1] || "untitled";
+  console.log(`Added project 11111111-2222-3333-4444-555555555555 (${title}) at ${args[2]}.`);
+} else if (a === "project" && b === "remove") console.log("Removed project.");
+else if (a === "service" && b === "status") console.log("running");
+else { console.error("fake t3: unsupported"); process.exit(2); }

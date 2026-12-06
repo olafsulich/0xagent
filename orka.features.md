@@ -2,6 +2,11 @@
 
 ## General
 - Keep in mind:
+  - getToken must cache the refreshed token itself: the client calls getToken({refresh:true}) on each request that gets a 401, so a stateless getToken costs a refresh per request.
+  - npm test takes about 3 minutes; run it in the background.
+  - orka doctor t3 section mints a real 1h mcp-client session token each run (never printed)
+  - npm run lint only scans top-level bin/lib/test/scripts, so lib/t3/*.mjs is not syntax-checked by it
+  - fake t3 in test/fixtures/t3-fake/t3 logs argv to $T3_FAKE_LOG; tests pass bin and env explicitly
   - test/rebrand.test.mjs greps bin/orka.mjs for 'function jobEnvArgs': keep that helper name
   - bin/orka.mjs must not build herdr argv or call term.call: test/backend-herdr.test.mjs fails on a ["pane|agent|workspace", ...] array there
   - Core must reach screen/keys behaviour via backends.terminal(bk) (caps-gated), never bk.tail/keys/submit directly; test/backend-herdr.test.mjs enforces it statically
@@ -120,3 +125,18 @@
 - Keep in mind:
   - The guard's mode follows the map role only for a T3CODE_THREAD_ID identity; with ORKA_WORKER set (hc), the argv (--verifier or lead) decides, as before
   - recordSession is first-wins: a successor needs a new agents.json key (a new thread or pane), not a reused one, or its session is never recorded
+
+## t3 client (lib/t3: MCP client, CLI wrappers, credential picker, doctor t3 section)
+- Reach: no URL for the modules (nothing outside lib/doctor.mjs imports lib/t3 yet). CLI: `node bin/orka.mjs doctor --cwd <repo>` prints the `t3 ...` lines when `t3` is on PATH or the backend is t3. Live server: `http://127.0.0.1:3773/mcp` (systemd user unit t3-code; GET answers 401)
+- Drive: `node --import ./scripts/hermetic-env.mjs --test test/t3-mcp.test.mjs test/t3-cli.test.mjs test/t3-doctor.test.mjs` (fake HTTP server, fake t3 at test/fixtures/t3-fake/t3). By hand: `XDG_STATE_HOME=<scratch> node bin/orka.mjs doctor --cwd <repo>` with a scratch `orka-t3/full-access.json` (token + expiresAt); a bad-token `createClient` call against 3773 (expects T3McpError status 401, two getToken calls)
+- Prove: at 704e784 (verifier-4, job 20261206032925040-t3-client-mcp-client-and, round 1): t3-mcp 9/9, t3-cli 12/12, t3-doctor 5/5 (results/verifier-4-t3mcp.txt, verifier-4-t3cli.txt, verifier-4-t3doctor.txt). Live `orka doctor`: t3 version v0.1.14, service status, mcp reachable (HTTP 401), token mint works, all 8 required tools present (62 listed), credential absent = ok (results/verifier-4-live-doctor.txt). Scratch credential expiring in 20 days: ok, ceiling full-access; in 2 days: warn, the token value absent from output (results/verifier-4-live-doctor-fa-20-days.txt, verifier-4-live-doctor-fa-2-days.txt). Live 401 probe: T3McpError, status 401, no token in the message (results/verifier-4-live-401-probe.txt)
+- Last verified: 2026-12-06 at 704e784 (verifier-4, job 20261206032925040-t3-client-mcp-client-and, round 1). `npm test` 640 pass, 0 fail (results/verifier-4-npm-test.txt); `npm run lint` 0 problems (results/verifier-4-npm-lint.txt)
+- Keep in mind:
+  - getToken must cache the refreshed token itself: callers pass getToken({refresh:true}) on a 401 and a stateless getToken costs a mint per request
+  - pickCredential reads `$XDG_STATE_HOME/orka-t3/full-access.json`; job 10 (`orka t3 login`) does not exist yet, so only a hand-written file reaches the full-access branch
+  - tokenPath falls back to tmpdir (`orka-t3-<uid>/token`) when XDG_RUNTIME_DIR is unset; the spec names only XDG_RUNTIME_DIR
+  - the doctor's days-left is floored: a credential 2 days from expiry prints "in 1 day" (the warn is still right)
+  - pathPrefix puts ~/bin and orka's own dir on PATH, so the t3 section always runs on this machine (`/home/olaf/bin/t3`); a manual `orka doctor` therefore mints a real 1h token each run. Automatic runDoctor calls never pass `extra`, so the section stays out of them
+  - docs/doctor.md says automatic doctor runs include the t3 section for a t3 job; the code never does that (only cmdDoctor passes it)
+  - t3-doctor's "all green" test feeds doctor.T3_REQUIRED_TOOLS back as the fake server's tool list, so it cannot catch a wrong tool name; the live run (8 of 8 present) is the evidence for the names
+  - the fake t3 logs argv to $T3_FAKE_LOG; tests pass bin and env explicitly

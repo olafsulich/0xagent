@@ -139,3 +139,10 @@
   - round 2: days-left is now a ceiling: a credential 2 days + 1 h from expiry prints "in 3 days" (2 days - 1 min and 47.5 h print "in 2 days"; all warn). Overstates by up to a day; the 2-day case itself is right. Round 3 (6e1dbba): the live 2-day credential prints "in 2 days" and warns
   - a manual `orka doctor` sends one unauthenticated GET /mcp (reachability); t3-code logs it as `missing_authorization_header`. That is expected, not a test leak: a test leak shows as a journal entry inside the npm test window
   - the doctor section mints with mintToken directly, so the doctor run writes no token file; only tokenGetter (the client's cache) writes $XDG_RUNTIME_DIR/orka-t3/token
+
+## t3 core
+- Keep in mind:
+  - orka approve (direction gate and review) is pane-only on t3: approvePlan fails 'pane is gone'; approveResult records signoff then crashes in t3 status(job.agent) with thread_not_found
+  - t3 thread ids are literally 'mcp:launch:<hash>'; `t3 thread list` hides archived threads, `t3 thread show <id> --json` still reads them
+  - the t3 lead runs the plan, stops at awaiting-direction and starts no workers; scratch run needs ORKA_*/GIT_CONFIG_*/HC_*/HERDR_FINISH_WAKE_ENV unset so the pane env does not leak
+  - t3 thread worktreePath reads null for lead and worker; the lead 'branch' is set, so workspace default was not proven to run in the project root

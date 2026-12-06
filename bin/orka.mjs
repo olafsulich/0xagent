@@ -3847,7 +3847,8 @@ function cmdStatus(args) {
     if (job.kind === "claude") console.log(`  models: orchestrator=${job.orchestratorModel || job.model || "-"} worker=${job.workerModel || "-"} ${verifierLabel(job)}`);
     if (job.agent || job.pane) console.log(`  agent: ${job.agent || "-"} pane=${job.pane || "-"} workspace=${job.workspace || "-"} model=${job.orchestratorModel || job.model || "-"}${job.leadDelivery === "failed" ? ` delivery=failed${job.stopReason ? ` [${job.stopReason}]` : ""}` : ""}${handoffLabel(job.lead)}`);
     for (const r of job.retiredLeads || []) console.log(`  orchestrator: ${r.name} pane=${r.pane} handed-off->${job.agent} (h${r.n}, pane open)`);
-    for (const worker of job.workers || []) console.log(`  worker: ${worker.name} pane=${worker.pane} ${worker.model ? `model=${worker.model}` : "kind=pi"}${worker.role === "verifier" ? " role=verifier" : ""}${worker.delivery ? ` delivery=${worker.delivery}` : ""}${worker.closedUnused ? ` closed-unused (${worker.closedUnused.reason})` : ""}${worker.delivery === "failed" && worker.deliveryReason ? ` [${worker.deliveryReason}]` : ""}${handoffLabel(worker)}`);
+    if (job.backend === "t3") console.log(`  t3: project=${job.t3?.projectId || "-"} lead thread=${job.lead?.threadId || "-"}`);
+    for (const worker of job.workers || []) console.log(`  worker: ${worker.name} ${worker.threadId ? `thread=${worker.threadId}` : `pane=${worker.pane}`} ${worker.model ? `model=${worker.model}` : "kind=pi"}${worker.role === "verifier" ? " role=verifier" : ""}${worker.delivery ? ` delivery=${worker.delivery}` : ""}${worker.closedUnused ? ` closed-unused (${worker.closedUnused.reason})` : ""}${worker.delivery === "failed" && worker.deliveryReason ? ` [${worker.deliveryReason}]` : ""}${handoffLabel(worker)}`);
     for (const steer of (job.steers || []).filter((x) => x?.delivery === "failed")) console.log(`  steer: ${String(steer.message ?? "").slice(0, 200).replace(/[\r\n]+/g, " ")} delivery=failed${steer.deliveryReason ? ` [${steer.deliveryReason}]` : ""}`);
     const queued = inbox.pendingCounts(jobDir(repo, job.id));
     if (Object.keys(queued).length) console.log(`  steer inbox: ${Object.entries(queued).map(([t, n]) => `${t} ${n}`).join(", ")} undelivered`);
@@ -4141,6 +4142,39 @@ async function steerT3(repo, job, target, message) {
   console.log(`steered ${id}${lead ? "" : ` (${target})`}`);
 }
 
+// The lead of a job, by the handle its backend uses: on t3 the thread id (never the agent name, which T3 does
+// not know), elsewhere the agent name. Selects the job's adapter first, so a command that loaded another
+// job in between (orka chain) still talks to the right backend.
+function leadHandle(job) {
+  if (job.backend === "t3") {
+    if (!bkIsT3) useBackend(job);
+    needT3();
+    return job.lead?.threadId ? String(job.lead.threadId) : "";
+  }
+  return job.agent || "";
+}
+
+// Is the orchestrator there to be prompted? t3: its thread answers a status read. Elsewhere: the agent exists.
+async function leadAlive(job) {
+  const handle = leadHandle(job);
+  if (!handle) return false;
+  if (job.backend !== "t3") return agentExists(handle);
+  try {
+    await bk.status(handle);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A prompt to the orchestrator: { ok, reason }. t3: one bk.prompt by thread id with the given delivery (the
+// lead waits idle at the gates, so "now" starts its next turn); elsewhere promptWithRetry by agent name.
+async function promptLead(job, text, { readyStatuses, delivery = "now" } = {}) {
+  const handle = leadHandle(job);
+  if (job.backend === "t3") return handle ? t3Prompt(handle, text, delivery) : { ok: false, reason: "no t3 orchestrator thread recorded" };
+  return promptWithRetry(handle, text, readyStatuses ? { readyStatuses } : {});
+}
+
 // bk.prompt on t3: { ok, reason }. delivered false is a refusal; true and null (T3 took it) both count.
 async function t3Prompt(threadId, text, delivery) {
   try {
@@ -4190,7 +4224,7 @@ async function cmdSteer(args) {
     : inReview
       ? `Review: Olaf asks for changes before he signs off. No sign-off yet; do not run orka done.\n${message}\nMake the changes (workers, then the verifier again), rewrite summary.txt, run orka review ${id} again, and wait.`
       : message;
-  const sent = bkIsT3 ? await t3Prompt(job.lead.threadId, steerText(digest, text), "steer") : promptWithRetry(job.agent, steerText(digest, text), awaiting || inReview ? { readyStatuses: GATE_READY } : {});
+  const sent = bkIsT3 ? await t3Prompt(job.lead.threadId, steerText(digest, text), awaiting || inReview ? "now" : "steer") : promptWithRetry(job.agent, steerText(digest, text), awaiting || inReview ? { readyStatuses: GATE_READY } : {});
   const now = new Date().toISOString();
   if (!sent.ok) {
     job.steers = job.steers || [];
@@ -6035,7 +6069,7 @@ async function cmdChain(args) {
       await stop(`task ${nn}: ${branch} not merged (${err.message.split("\n")[0]}); job ${job.id} stays in review for Olaf (orka approve ${job.id}, or orka steer ${job.id} "...")`);
     }
     if (job.status === REVIEW) {
-      const sent = approveResult(repo, job, "verifier passed; merged into main by orka chain", { by: "auto" });
+      const sent = await approveResult(repo, job, "verifier passed; merged into main by orka chain", { by: "auto" });
       if (!sent.ok) await stop(`task ${nn}: signed off ${job.id} automatically but the orchestrator was not prompted (${sent.reason}); run orka done ${job.id}`);
       const after = await waitSettled(job.id, { review: false });
       if (after?.status !== "done") await stop(`task ${nn}: job ${job.id} ended ${after?.status || "missing"} after the auto sign-off`);
@@ -6257,7 +6291,7 @@ async function cmdReview(args) {
 
 // Olaf's verb for a job waiting on him, dispatched on status: at the direction gate it approves the plan
 // (the orchestrator builds), in review it signs off the result (the orchestrator runs orka done).
-function cmdApprove(args) {
+async function cmdApprove(args) {
   allowFlags(args, ["cwd"]);
   const id = args._[1];
   if (!id) fail('need: orka approve <id> ["note"]');
@@ -6270,16 +6304,16 @@ function cmdApprove(args) {
   fail(`orka approve needs a job waiting for Olaf: ${AWAITING} (approves the plan) or ${REVIEW} (signs off the result); ${id} is ${job.status}${job.gate?.on || job.status !== "queued" ? "" : ` (gate ${job.gate ? `off: ${job.gate.reason}` : "not used"})`}`);
 }
 
-function approvePlan(repo, job, note) {
+async function approvePlan(repo, job, note) {
   const id = job.id;
-  if (!job.agent || !agentExists(job.agent)) fail(paneGone(id, `the job stays ${AWAITING}`));
+  if (!job.agent || !(await leadAlive(job))) fail(paneGone(id, `the job stays ${AWAITING}`));
   const approachFile = join(jobDir(repo, id), "approach.md");
   const { proof } = parseApproach(existsSync(approachFile) ? readCapped(approachFile, FILE_READ_MAX).text : job.gate?.approach);
   const proofLines = proof.length
     ? [`Proof (from approach.md; orka copied it into the job as job.proof and pastes it into the verifier brief): put each line into the verifier --task as an acceptance criterion, with its proof as written:`, ...proof.map((l) => `- ${l}`)]
     : [`approach.md has no Proof lines: build the verifier --task from the builders' ACCEPTANCE lines as usual.`];
   const text = [`Direction approved by Olaf${note ? `: ${note}` : "."}`, `Build it now, following ${approachFile}${note ? " and the note above" : ""}: split into worker tasks and continue with the flow in your first prompt.`, ...proofLines].join("\n");
-  const sent = promptWithRetry(job.agent, text, { readyStatuses: GATE_READY });
+  const sent = await promptLead(job, text, { readyStatuses: GATE_READY });
   if (!sent.ok) fail(`approve not delivered: ${sent.reason}; the job stays ${AWAITING}`);
   const now = new Date().toISOString();
   job.status = "running";
@@ -6294,7 +6328,7 @@ function approvePlan(repo, job, note) {
 
 // The sign-off is recorded first, so it stands even when the prompt fails: then Olaf runs orka done himself.
 // by "auto": orka chain --signoff auto signs off itself (the CLI's decision, never the orchestrator's).
-function approveResult(repo, job, note, { by = "olaf" } = {}) {
+async function approveResult(repo, job, note, { by = "olaf" } = {}) {
   const id = job.id;
   const now = new Date().toISOString();
   job.signoff = { round: roundOf(job), at: now, ...(by === "auto" ? { by } : {}), ...(note ? { note } : {}) };
@@ -6302,8 +6336,8 @@ function approveResult(repo, job, note, { by = "olaf" } = {}) {
   save(repo, job);
   appendDecision(repo, id, ["review", by === "auto" ? "signed off by orka chain (auto)" : "signed off", note || "result accepted", by === "auto" ? "chain.signoff auto" : "orka approve", "finishing"]);
   const who = by === "auto" ? "orka chain signed off the result automatically (chain.signoff auto)" : "Olaf signed off the result";
-  const gone = !job.agent || !agentExists(job.agent);
-  const sent = gone ? { ok: false, reason: `the orchestrator pane is gone (orka resume ${id} reattaches it; then orka done ${id} can run)` } : promptWithRetry(job.agent, `${who}${note ? `: ${note}` : "."}\nRun orka done ${id} now (or ${ORKA} done ${id}). Start no new work.`, { readyStatuses: GATE_READY });
+  const gone = !job.agent || !(await leadAlive(job));
+  const sent = gone ? { ok: false, reason: `the orchestrator pane is gone (orka resume ${id} reattaches it; then orka done ${id} can run)` } : await promptLead(job, `${who}${note ? `: ${note}` : "."}\nRun orka done ${id} now (or ${ORKA} done ${id}). Start no new work.`, { readyStatuses: GATE_READY });
   if (by === "auto") return sent;
   if (!sent.ok) {
     console.error(`signed off ${id} (review), but the orchestrator was not prompted: ${sent.reason}. Run orka done ${id} yourself.`);
@@ -6686,7 +6720,7 @@ async function main() {
   else if (cmd === "land") cmdLand(args);
   else if (cmd === "chain") await cmdChain(args);
   else if (cmd === "propose") await cmdPropose(args);
-  else if (cmd === "approve") cmdApprove(args);
+  else if (cmd === "approve") await cmdApprove(args);
   else if (cmd === "review") await cmdReview(args);
   else if (cmd === "handoff") cmdHandoff(args);
   else if (cmd === "wake") cmdWake(args);

@@ -88,7 +88,13 @@ function scratch() {
     return { id, out: got.stdout };
   };
   const worker = (id, name, extra = []) => orka(["worker", "--job", id, "--name", name, "--task", "SCOPE: a ACCEPTANCE: b", ...extra]);
-  return { base, repo, env, orka, jobOf, agentsOf, calls, callsOf, terminalCalls, newJob, runJob, worker };
+  const edit = (id, fn) => {
+    const file = join(repo, ".orka", "jobs", `${id}.json`);
+    const job = JSON.parse(readFileSync(file, "utf8"));
+    fn(job);
+    writeFileSync(file, JSON.stringify(job, null, 2));
+  };
+  return { base, repo, env, edit, orka, jobOf, agentsOf, calls, callsOf, terminalCalls, newJob, runJob, worker };
 }
 
 test("t3 is accepted for --kind claude and refused with a clear message for any other kind", () => {
@@ -279,4 +285,131 @@ test("hc jobs never reach the t3 adapter", () => {
   assert.equal(t.jobOf(id).backend, undefined);
   t.orka(["run", id, "--backend", "hc"]);
   assert.deepEqual(t.calls().filter((c) => c.method !== "create"), []);
+});
+
+// The stub rejects any handle that is not a thread id, as T3 does (thread_not_found): an agent name sent to
+// status, prompt or interrupt would throw there.
+const STRICT = STUB.replace("export function createT3Backend({ env, config }) {", "const ok = (h) => /^th-/.test(h) || (() => { throw new Error('thread_not_found: ' + h); })();\nexport function createT3Backend({ env, config }) {")
+  .replace('async prompt(threadId, text, opts) {', 'async prompt(threadId, text, opts) { ok(threadId);')
+  .replace('async interrupt(threadId) {', 'async interrupt(threadId) { ok(threadId);')
+  .replace('async status(threadId) {', 'async status(threadId) { ok(threadId);');
+
+function strict(t) {
+  const file = join(t.base, "strict.mjs");
+  writeFileSync(file, STRICT);
+  return { ORKA_T3_ADAPTER: file };
+}
+
+test("approve at the direction gate checks the lead by thread id, prompts it, and unblocks orka worker", () => {
+  const t = scratch();
+  const { id } = t.runJob();
+  t.edit(id, (j) => {
+    j.status = "awaiting-direction";
+    j.gate = { on: true, state: "proposed" };
+  });
+  const blocked = t.worker(id, "builder");
+  assert.notEqual(blocked.status, 0);
+  assert.match(blocked.stderr, /direction gate/);
+  const got = t.orka(["approve", id], strict(t));
+  assert.equal(got.status, 0, got.stderr);
+  assert.doesNotMatch(got.stderr, /pane is gone/);
+  assert.match(got.stdout, /approved the plan/);
+  const job = t.jobOf(id);
+  assert.equal(job.status, "running");
+  assert.equal(job.gate.state, "approved");
+  const prompts = t.callsOf("prompt");
+  assert.deepEqual(prompts.map((p) => [p.threadId, p.opts]), [["th-1", { delivery: "now" }]]);
+  assert.match(prompts[0].text, /Direction approved by Olaf/);
+  assert.deepEqual(t.callsOf("status").map((c) => c.threadId), ["th-1"], "liveness is read by thread id");
+  const w = t.worker(id, "builder");
+  assert.equal(w.status, 0, w.stderr);
+  assert.equal(t.terminalCalls(), "");
+});
+
+test("approve at the direction gate fails clearly when the lead thread is gone", () => {
+  const t = scratch();
+  const { id } = t.runJob();
+  t.edit(id, (j) => {
+    j.status = "awaiting-direction";
+    j.gate = { on: true, state: "proposed" };
+  });
+  const gone = join(t.base, "gone.mjs");
+  writeFileSync(gone, STUB.replace('async status(threadId) {', 'async status(threadId) { throw new Error("thread_not_found");'));
+  const got = t.orka(["approve", id], { ORKA_T3_ADAPTER: gone });
+  assert.notEqual(got.status, 0);
+  assert.match(got.stderr, /orchestrator pane is gone/);
+  assert.equal(t.jobOf(id).status, "awaiting-direction");
+});
+
+test("approve at review records the sign-off and prompts the lead by thread id, no throw", () => {
+  const t = scratch();
+  const { id } = t.runJob();
+  t.edit(id, (j) => {
+    j.status = "review";
+  });
+  const got = t.orka(["approve", id, "looks good"], strict(t));
+  assert.equal(got.status, 0, got.stderr);
+  assert.doesNotMatch(got.stderr, /thread_not_found|T3McpError/);
+  assert.match(got.stdout, /signed off the result/);
+  assert.ok(t.jobOf(id).signoff);
+  const prompts = t.callsOf("prompt");
+  assert.deepEqual(prompts.map((p) => [p.threadId, p.opts]), [["th-1", { delivery: "now" }]]);
+  assert.match(prompts[0].text, /Run orka done/);
+  assert.equal(t.terminalCalls(), "");
+});
+
+test("approve at review: a refused prompt keeps the sign-off and exits 1 with the reason", () => {
+  const t = scratch();
+  const { id } = t.runJob();
+  t.edit(id, (j) => {
+    j.status = "review";
+  });
+  const refuse = join(t.base, "refuse2.mjs");
+  writeFileSync(refuse, STUB.replace("return { delivered: true, delivery: opts?.delivery };", "return { delivered: false, delivery: opts?.delivery, error: 'boom' };"));
+  const got = t.orka(["approve", id], { ORKA_T3_ADAPTER: refuse });
+  assert.equal(got.status, 1);
+  assert.match(got.stderr, /signed off .* but the orchestrator was not prompted: t3 thread th-1 did not take the prompt.*boom/);
+  assert.ok(t.jobOf(id).signoff);
+});
+
+test("steer at the gate and in review reaches the lead by thread id with delivery now", () => {
+  const t = scratch();
+  for (const status of ["awaiting-direction", "review"]) {
+    const { id } = t.runJob();
+    t.edit(id, (j) => {
+      j.status = status;
+      j.gate = { on: true, state: "proposed" };
+    });
+    const got = t.orka(["steer", id, "revise it"], strict(t));
+    assert.equal(got.status, 0, got.stderr);
+    assert.equal(t.jobOf(id).status, "running");
+  }
+  const prompts = t.callsOf("prompt");
+  assert.equal(prompts.length, 2);
+  for (const p of prompts) assert.deepEqual(p.opts, { delivery: "now" });
+  assert.deepEqual(prompts.map((p) => p.threadId), ["th-1", "th-2"]);
+});
+
+test("orka status on a t3 job shows thread ids, not panes", () => {
+  const t = scratch();
+  const { id } = t.runJob();
+  assert.equal(t.worker(id, "builder").status, 0);
+  const got = t.orka(["status", id], strict(t));
+  assert.equal(got.status, 0, got.stderr);
+  assert.match(got.stdout, /t3: project=proj-1 lead thread=th-1/);
+  assert.match(got.stdout, /worker: builder thread=th-2/);
+  assert.doesNotMatch(got.stdout, /pane=undefined/);
+});
+
+test("every t3 command in the job lifecycle addresses threads only", () => {
+  const t = scratch();
+  const strictEnv = strict(t);
+  const { id } = t.runJob();
+  assert.equal(t.orka(["worker", "--job", id, "--name", "builder", "--task", "SCOPE: a ACCEPTANCE: b"], strictEnv).status, 0);
+  assert.equal(t.orka(["steer", id, "x"], strictEnv).status, 0);
+  assert.equal(t.orka(["steer", id, "--to", "builder", "y"], strictEnv).status, 0);
+  const stop = t.orka(["stop", id], strictEnv);
+  assert.equal(stop.status, 0, stop.stderr);
+  const handles = t.calls().flatMap((c) => [c.args?.threadId, ...(c.args?.threadIds || [])]).filter(Boolean);
+  for (const h of handles) assert.match(h, /^th-/, `every handle is a thread id: ${h}`);
 });

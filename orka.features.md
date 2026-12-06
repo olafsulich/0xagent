@@ -142,7 +142,8 @@
 
 ## t3 core
 - Keep in mind:
-  - orka approve (direction gate and review) is pane-only on t3: approvePlan fails 'pane is gone'; approveResult records signoff then crashes in t3 status(job.agent) with thread_not_found
   - t3 thread ids are literally 'mcp:launch:<hash>'; `t3 thread list` hides archived threads, `t3 thread show <id> --json` still reads them
   - the t3 lead runs the plan, stops at awaiting-direction and starts no workers; scratch run needs ORKA_*/GIT_CONFIG_*/HC_*/HERDR_FINISH_WAKE_ENV unset so the pane env does not leak
   - t3 thread worktreePath reads null for lead and worker; the lead 'branch' is set, so workspace default was not proven to run in the project root
+  - the t3 lead's Bash resolves orka via the user's PATH (/home/olaf/bin/orka), not the t3 server's PATH; a lead running an orka without t3 settle leaves threads unarchived
+  - t3 thread list and `t3 project`/list --project with an unknown id do not reliably error; use thread show --json (archived) and the base dir's statev2.sqlite (archived_at/deleted_at) for archive proofs

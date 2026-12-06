@@ -33,6 +33,7 @@ import * as specs from "../lib/spec.mjs";
 import * as term from "../lib/term.mjs";
 import * as backends from "../lib/backend/index.mjs";
 import * as watch from "../lib/watch.mjs";
+import * as t3oauth from "../lib/t3/oauth.mjs";
 
 // The job's backend adapter (lib/backend/); useBackend / assignBackend select it.
 let bk = backends.adapter({ env: paneEnv });
@@ -71,6 +72,8 @@ const STEP_ACTIONS = new Set([
 ]);
 const GET_FIELDS = { text: "text", title: "title", url: "url", count: "count", value: "value", attr: "value" };
 const VALUE_FLAGS = new Set([
+  "url",
+  "callback-port",
   "title",
   "goal",
   "cwd",
@@ -5805,6 +5808,39 @@ async function t3DoctorChecks(repo, job) {
   return doctor.t3Checks({ url: t3.url, baseDir: t3.baseDir, bin, env });
 }
 
+// orka t3 login: OAuth sign-in at the T3 server for the full-access credential (docs/backends.md). Orka only
+// prints the approval URL; Olaf approves it in his browser.
+async function cmdT3(args) {
+  const sub = args._[1];
+  if (sub !== "login") fail("usage: orka t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]");
+  allowFlags(args, ["cwd", "url", "callback-port"]);
+  let url = args.url && args.url !== true ? String(args.url) : "";
+  if (!url) {
+    let t3 = { ...backends.T3_DEFAULTS };
+    try { t3 = backends.t3Config(readRepoConfig(requireRepo(args.cwd || process.cwd())).t3); } catch {}
+    url = t3.url;
+  }
+  let base;
+  try { base = new URL(url).origin; } catch { fail(`not a URL: ${url}`); }
+  const port = args["callback-port"] === undefined ? 0 : Number(args["callback-port"]);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) fail("--callback-port must be a port number");
+  let readPasted = null;
+  let rl = null;
+  if (process.stdin.isTTY) {
+    rl = (await import("node:readline")).createInterface({ input: process.stdin });
+    const lines = rl[Symbol.asyncIterator]();
+    readPasted = async () => { const r = await lines.next(); return r.done ? null : r.value; };
+  }
+  try {
+    const got = await t3oauth.login({ base, callbackPort: port, readPasted, env: process.env });
+    console.log(`orka t3 login: full-access credential stored at ${got.file} (expires ${got.expiresAt}). New t3 threads launch in full-access.`);
+  } catch (e) {
+    fail(`t3 login: ${e?.message || e}`);
+  } finally {
+    rl?.close();
+  }
+}
+
 async function cmdDoctor(args) {
   allowFlags(args, ["cwd", "job", "fix"]);
   const repo = requireRepo(args.cwd || process.cwd());
@@ -6861,6 +6897,8 @@ function help() {
   orka reap <id> [--worker <name>] [--dry-run] [--cwd <repo>]   (closes browsers only; panes stay)
   orka doctor [--job <id>] [--fix] [--cwd <repo>]   (environment check with a fix per problem; read-only, --fix
            only relinks the job's node_modules; runs by itself on a blocked verdict or a pane that did not start)
+  orka t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]   (OAuth sign-in for the 30-day full-access credential; prints
+           the approval URL for you to open, never approves it; docs/backends.md)
   orka watch <id> [--dry-run] [--cwd <repo>]   (started by orka run; not for hand use)
   orka handoff <id> [<worker>|orchestrator] [--dry-run] [--cwd <repo>]   (one context-handoff pass; the watcher runs it every poll; a name hands that pane off now)
   orka webhook <id> [--dry-run] [--force] [--cwd <repo>]
@@ -7068,6 +7106,7 @@ async function main() {
   else if (cmd === "cleanup") cmdCleanup(args);
   else if (cmd === "reap") cmdReap(args);
   else if (cmd === "doctor") await cmdDoctor(args);
+  else if (cmd === "t3") await cmdT3(args);
   else if (cmd === "watch") await cmdWatch(args);
   else if (cmd === "spec") cmdSpec(args);
   else if (cmd === "autonomy") cmdAutonomy(args);

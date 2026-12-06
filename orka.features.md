@@ -2,14 +2,11 @@
 
 ## General
 - Keep in mind:
-  - lib/t3/*.mjs is not scanned by npm run lint; run node --check lib/t3/*.mjs
-  - t3 start sends workspace default (no workspaceStrategy): unverified against a live server, t3e2e should confirm the thread runs in the project root
-  - the t3-code journal (`journalctl --user -u t3-code`) prints the service's startup token and pairing URL: never print that output, and filter it before showing journal lines
-  - t3 core: ORKA_T3_ADAPTER=<module exporting createT3Backend> replaces the t3 adapter in bin/orka.mjs (test seam, loaded at startup); tests use it so nothing reaches 127.0.0.1:3773
   - t3 jobs have no job.pane: pane-keyed code (cleanup, status liveness, handoff, resume) does not work on t3 until job 8; the watcher and wakes do (see the t3 watch and wakes entry)
   - orka done/stop run inside the lead thread on t3: the process's own T3CODE_THREAD_ID is settled/interrupted last, else interrupt kills orka mid-command
   - npm test takes ~597s here, right at the 600s gate timeout; the first run was cancelled at the cap (also showed one browser-hygiene 'recorded pid' failure that passed on rerun)
   - The after-steer gap wake uses WAKE_GRACE_MS and wakeSeen key '<worker>#steer' so a thread that still shows settled just after a steer, or a transient herdr lookup failure, does not wake falsely
+  - test/backend-choice.test.mjs hangs in this environment even at base bd44b99 and cancels the whole npm test run; run other files individually
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall"). 2026-12-05 at 26a0fa8 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 1): `npm test` 586 pass, 0 fail, including test/backend-herdr.test.mjs, whose argv guard (no herdr argv or term.call in bin/orka.mjs or lib/watch.mjs) passes. 2026-12-05 at c6405c9 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 2): `npm test` 586 pass, 0 fail (results/verifier-5-npm-test.txt); greps for herdr argv and term.call outside lib/backend/ empty, lib/term.mjs unchanged since 7da7c10 (results/verifier-5-checks.txt). 2026-12-06 at 2d71c5a (verifier-4, job 20261206000100284-backend-choice-pick-hc-t, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/hc-backend.test.mjs, test/readme-docs.test.mjs, test/workspace-deps.test.mjs: 58 pass, 0 fail (results/verifier-4-regression.txt); the bin/orka.mjs herdr-argv and jobEnvArgs guards hold. 2026-12-06 at 636463468691217b568f26f44bf7fd554018a640 (verifier-4, job 20261206001740910-screen-caps-terminal-onl, round 1): test/backend-herdr.test.mjs, test/needs-input.test.mjs, test/ended-without-result.test.mjs, test/backend-choice.test.mjs, test/hc-backend.test.mjs: 70 pass, 0 fail in one run (results/verifier-4-targeted-tests.txt); the screen/keys grep guards in bin/orka.mjs and lib/watch.mjs hold (results/verifier-4-checks.txt). 2026-12-06 at 2168f5c (verifier-4, job 20261206003752091-agent-identity-hooks-fin, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/readme-docs.test.mjs, test/autonomy.test.mjs, test/hermetic-env.test.mjs: pass in the 90-test run (results/verifier-4-touched-features.txt); the jobEnvArgs and herdr-argv guards hold, and no GIT_CONFIG_* env reaches herdr calls (test/worktree-hooks-config.test.mjs)
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -170,3 +167,13 @@
   - events/poll with a null cursor returns only the head: a raw run_settled event can be captured only by a poller started before the run
   - npm test takes over 10 min when other workers run tests at the same time, so the 600 s gate can cancel files
   - the steer-after-result wake (lib/wake.mjs steerAfterResult) also changes hc: a steered hc worker whose pane is gone wakes the orchestrator once per steer; proven by test/wake-after-steer.test.mjs only, not live
+
+## t3 login (full-access credential)
+- Reach: CLI only. `node bin/orka.mjs t3 login [--url http://127.0.0.1:<port>/mcp] [--callback-port <n>] [--cwd <repo>]`; prints the approval URL and waits (10 min) for the redirect on a loopback listener, or a pasted redirect URL on a TTY. Never open or approve it as an agent: Olaf approves
+- Drive: `node --import ./scripts/hermetic-env.mjs --test test/t3-oauth.test.mjs` (fake in-process OAuth server; the "browser" is a fetch to the printed redirect_uri). By hand against a scratch `t3 serve --base-dir <tmp> --port <free>` with `XDG_STATE_HOME=<tmp>`: stop at the printed URL (kill the login), kill the server, delete the tmp dirs
+- Prove: the test file (6 pass: DCR body, S256 + state + resource in the URL, state mismatch rejected, code_verifier sent, file 0600 / dir 0700 and `pickCredential` ceiling full-access, no secret in output, pasted redirect, CLI end to end); by-hand run prints the authorize URL and writes nothing
+- Keep in mind:
+  - lib/t3/oauth.mjs is not linted (lib/t3); run node --check
+  - a fresh `t3 serve` answers `{"status":"starting"}` on every route for ~20 s; the OAuth metadata only appears after that
+  - the stored token appears nowhere in output; do not `cat` full-access.json or a t3 serve log (the log holds a startup token)
+  - pkill -f on a t3 pattern can kill your own shell; kill the scratch server by its pid

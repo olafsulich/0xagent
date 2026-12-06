@@ -213,10 +213,10 @@ test("orka run and orka worker on ORKA_BACKEND=hc: no herdr call, job.backend ke
   assert.equal(builder.parent, lead.address);
   assert.equal(builder.env.ORKA_WORKER, "builder");
   assert.equal(builder.status.state, "working", "the worker prompt was delivered");
-  // orka stop frees the worker's terminal and keeps the orchestrator's.
+  // orka stop frees the worker's terminal and then the orchestrator's (docs/pane-hygiene.md).
   const stopped = orka(["stop", id, "test over"]);
   assert.equal(stopped.status, 0, stopped.stderr);
-  assert.deepEqual(t.terminals().map((x) => x.labels.orka_agent), ["j" + id.replace(/[^a-z0-9]/g, "")].map((n) => n.slice(0, 32)));
+  assert.deepEqual(t.terminals().map((x) => x.labels.orka_agent), []);
   assert.equal(t.herdrCalls(), "");
 });
 

@@ -485,11 +485,14 @@ test("orchestrator handoff (default on): note with job state, renamed and kept o
   const status = t.orka(["status", j.id]).stdout;
   assert.match(status, /orchestrator: orch-h1 pane=p-orch handed-off->orch \(h1, pane open\)/);
 
-  // orka done closes the old orchestrator pane with the worker panes, never the current one.
+  // orka done closes the old orchestrator pane with the worker panes, then the current one last.
   const done = t.orka(["done", j.id]);
   assert.equal(done.status, 0, done.stderr);
   assert.match(done.stdout, /closed old orchestrator pane p-orch \(orch-h1\)/);
-  assert.ok(!t.calls().includes("herdr pane close p-3"));
+  // The current orchestrator pane closes last, after the old one (docs/pane-hygiene.md).
+  const closes = t.calls().filter((c) => c.startsWith("herdr pane close"));
+  assert.equal(closes.at(-1), "herdr pane close p-3");
+  assert.ok(closes.indexOf("herdr pane close p-orch") < closes.indexOf("herdr pane close p-3"));
 });
 
 test("orchestrator handoff off with handoff.orchestrator false; working lead gets a queued ask", () => {

@@ -3197,7 +3197,9 @@ function livePaneCount(repo) {
 function workerStateOf(repo) {
   return (job, w) => {
     const resultExists = Boolean(w.result) && wake.wakeKey(w.name, w.result) !== null;
-    return { resultExists, agentStatus: resultExists ? agentStatus(w.name) : "unknown" };
+    let status = resultExists ? agentStatus(w.name) : "unknown";
+    if (status === "working" && wake.staleWorking({ status, resultPath: w.result })) status = "idle";
+    return { resultExists, agentStatus: status };
   };
 }
 
@@ -3786,7 +3788,9 @@ function workersLive(repo, id) {
   const owner = new Map((job.workers || []).filter((w) => w?.result).map((w) => [w.result, w.name]));
   for (const w of job.workers || []) {
     if (!w?.name || w.retired || w.closed) continue;
-    const status = agentStatus(w.name);
+    let status = agentStatus(w.name);
+    // hc keeps saying working while a leftover background shell runs; a result written long ago says the worker ended.
+    if (status === "working" && w.result && wake.staleWorking({ status, resultPath: w.result })) status = "idle";
     if (status === "working" || status === "blocked") return true;
     if (!w.result || owner.get(w.result) !== w.name) continue;
     const key = wake.wakeKey(w.name, w.result);
@@ -3823,7 +3827,8 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
       continue;
     }
     if (!key) continue;
-    const status = agentStatus(w.name);
+    let status = agentStatus(w.name);
+    if (status === "working" && wake.staleWorking({ status, resultPath: w.result, now })) status = "idle";
     if (status === "working" || status === "blocked") {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${status}` });
       continue;

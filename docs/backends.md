@@ -55,7 +55,7 @@ What each command does on a t3 job (`job.backend` is `t3`):
 | `thread.run_settled`, outcome `failed` | error |
 | `thread.run_settled`, outcome `interrupted` or `cancelled` | stopped |
 
-A thread with no event yet starts from one `bk.status` read, so a restarted watcher knows who is working.
+A thread with no event yet starts from one `bk.status` read, so a restarted watcher knows who is working. The watcher passes the adapter's cursor (an object, opaque to it) back unchanged on every `bk.events` call, asks for at most one poll interval (`timeoutMs`), and logs `t3 events source: poll` or `t3 events source: wait (...)` in `watcher.log` whenever the adapter's `source` changes, so a log shows whether `events/poll` or the `t3_thread_wait` fallback supplied the state.
 
 - **Needs-input.** The lead's `needs_input` starts an episode. The watcher reads `bk.question(leadThread)` (a question: `t3_pending_request` list and read; an approval: the latest `approval_request` item) and posts the needs-input webhook once. `input_resolved` ends the episode; a later `needs_input` is a new one. Workers' needs-input is tracked (a blocked worker counts as live) but posts nothing, as on hc.
 - **Webhook fields.** The existing `kind`, `job`, `title`, `status` (`blocked`), `question` are unchanged. A t3 payload has no `pane` and adds `options` (`[{ label, description }]`, empty for an approval), `link` (the T3 thread link or `null`) and `threadId`. The webhook config and its secrecy rules are the finish webhook's. A lead whose run settled and stays idle for the grace (60 s), with no worker live and the job not at a gate or in review, posts `stuck` (or `needs-input` when a question is pending) once per settle; a failed lead run posts `stuck`.

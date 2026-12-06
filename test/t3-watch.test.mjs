@@ -85,6 +85,33 @@ test("an event for a thread outside the job is ignored", async () => {
   assert.equal(h.states.has("OTHER"), false);
 });
 
+test("the watcher passes the adapter's opaque cursor back unchanged and logs the events source", async () => {
+  // The real adapter's cursor is an object ({ poll, seen }), not a string; its source is "poll" or "wait".
+  const calls = [];
+  const logs = [];
+  const cursors = [{ poll: { "thread.run_settled": "a" }, seen: {} }, { poll: { "thread.run_settled": "b" }, seen: { W: "working" } }, { poll: { "thread.run_settled": "c" }, seen: {} }];
+  const sources = ["poll", "poll", "wait"];
+  const job = { ...running };
+  let n = 0;
+  const bk = {
+    async events(arg) {
+      calls.push({ cursor: arg.cursor, timeoutMs: arg.timeoutMs, threadIds: arg.threadIds });
+      const i = n++;
+      if (i === 2) job.status = "done";
+      return { events: [], cursor: cursors[i], source: sources[i] };
+    },
+    async question() { return { question: null, options: [], link: null }; },
+    async status() { return { state: "working", link: null }; },
+  };
+  const deps = { loadJob: async () => job, post: async () => {}, log: (m) => logs.push(m), sleep: async () => {}, now: () => 0 };
+  await watchJobT3({ jobId: "j1", bk, deps, waitMs: 1234 });
+  assert.equal(calls[0].cursor, null);
+  assert.equal(calls[1].cursor, cursors[0], "the same object, unchanged");
+  assert.equal(calls[2].cursor, cursors[1]);
+  assert.ok(calls.every((c) => c.timeoutMs === 1234 && c.threadIds.join() === "L,W"));
+  assert.deepEqual(logs.filter((m) => m.includes("events source")), ["t3 events source: poll", "t3 events source: wait (events/poll unavailable; t3_thread_wait fallback)"]);
+});
+
 test("input_resolved returns the lead to working and a later needs_input is a new episode", async () => {
   const h = harness([[ev("thread.needs_input", "L")], [ev("thread.input_resolved", "L")], [ev("thread.needs_input", "L")], []], { question: ASK });
   await h.run();

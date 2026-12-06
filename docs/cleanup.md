@@ -82,12 +82,15 @@ Before `orka worker` starts a worker or verifier pane, it reads `MemAvailable` f
 
 `orka status` also prints `job memory: <job> [<status>] 1.2G (w1 700M, verifier 500M), ...`. That is the memory of every process tagged with the job, from any repo, summed per job and per `ORKA_WORKER`, largest first, the top three. A job of another repo shows no status. `orka status <id>` shows only that job. The figure is PSS from `/proc/<pid>/smaps_rollup` (VmRSS when that cannot be read), so memory that Chrome processes share is split between them instead of counted once per process. When the guard queues a start or refuses it for low memory, and when `orka doctor` warns about memory, the message names the finished jobs of this repo that still hold memory (`finished jobs still hold 1.2G (<id> [done] 1.2G); timeout 120 orka cleanup --dry-run --older-than 0s lists what closing their workspaces frees`). Nothing is closed for you: you decide.
 
+Memory is the primary limit: a start is refused while `MemAvailable - perPaneMb < minAvailableMb`, that is, while one more pane would cross the floor. `perPaneMb` defaults to 600 MB, above the 300-500 MB PSS a claude pane with its tools holds in the `job memory` data. The pane count (`maxPanes`) is only a secondary backstop. Done worker and verifier panes and panes of finished jobs are not counted (the counting predicate is wired in `bin/orka.mjs`), so idle panes no longer stall starts while RAM is free. Done panes are never closed while the job runs; they close on `orka done` or `orka stop`.
+
 Limits (`"memoryGuard"` in `.orka/config.json`, env wins):
 
 | Setting | Env | Default |
 | --- | --- | --- |
 | `minAvailableMb` | `ORKA_MIN_MEM_MB` | 1024 |
-| `maxPanes` | `ORKA_MAX_PANES` | 20 |
+| `perPaneMb` (memory one more pane is assumed to need) | `ORKA_PANE_MB` | 600 |
+| `maxPanes` (secondary count cap; 0 turns it off) | `ORKA_MAX_PANES` | 40 |
 | `maxMemPsi` (percent; 0 turns it off; without PSI it never blocks) | `ORKA_MAX_MEM_PSI` | 10 |
 | `wait` | `ORKA_GUARD_WAIT` | `8m` |
 | `poll` | `ORKA_GUARD_POLL` | `15s` |

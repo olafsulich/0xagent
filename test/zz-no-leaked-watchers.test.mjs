@@ -22,8 +22,9 @@ function tmpWatchers() {
 }
 
 test("no orka watch process with a /tmp/orka-* (or /tmp/orca-*) cwd survives the suite", async () => {
-  // Watchers started by sibling files that are still running get a moment to be torn down.
-  const deadline = Date.now() + 5000;
+  // npm test runs files with --test-concurrency, so slower sibling files can still be running (and legitimately
+  // holding a watcher) when this one starts. Give them time to finish; a real leak never goes away, so it still fails.
+  const deadline = Date.now() + 120000;
   let leaked = tmpWatchers();
   while (leaked.length && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 250));

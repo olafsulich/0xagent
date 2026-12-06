@@ -18,3 +18,6 @@ for (const key of Object.keys(process.env)) if (leaked(key)) delete process.env[
 // No test may reach the real t3 binary or the live t3 server: an empty ORKA_T3_BIN makes orka doctor skip its t3 section.
 // Tests of that section pass their own fake binary.
 process.env.ORKA_T3_BIN = "";
+// Tests spawn hundreds of orka processes; a shared V8 compile cache (inherited by every child) trims each
+// spawn's module-load cost. Node ignores a cache directory it cannot use.
+process.env.NODE_COMPILE_CACHE ||= `${process.env.TMPDIR || "/tmp"}/orka-test-compile-cache-${process.getuid?.() ?? "u"}`;

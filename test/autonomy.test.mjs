@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +12,30 @@ const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
 
 // A real git repo with a bare origin, a fake herdr (logs its arguments, agents start working once
 // prompted) and an orka config dir inside the scratch, so no test touches ~/.config.
+let tplCache = null;
+function templateRepos() {
+  if (tplCache) return tplCache;
+  const base = mkdtempSync(join(tmpdir(), "orka-autonomy-tpl-"));
+  process.on("exit", () => rmSync(base, { recursive: true, force: true }));
+  const repo = join(base, "repo");
+  const remote = join(base, "remote.git");
+  for (const d of [repo, join(base, "home"), join(base, "run")]) mkdirSync(d, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "home", ".config") };
+  delete env.ORKA_JOB;
+  delete env.ORCA_JOB;
+  const g = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env }).trim();
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
+  g("init", "-q", "-b", "main");
+  g("commit", "-q", "--allow-empty", "-m", "init");
+  g("remote", "add", "origin", remote);
+  spawnSync(process.execPath, [ORKA, "init", "--cwd", repo], { encoding: "utf8", env });
+  g("add", ".gitignore");
+  g("commit", "-q", "-m", "ignore .orka");
+  g("push", "-q", "origin", "main");
+  tplCache = { repo, remote };
+  return tplCache;
+}
+
 function scratch() {
   const base = mkdtempSync(join(tmpdir(), "orka-autonomy-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
@@ -49,15 +73,14 @@ esac
   delete env.ORCA_JOB;
   const run = (cmd, args, opts = {}) => spawnSync(cmd, args, { cwd: opts.cwd || repo, encoding: "utf8", env: { ...env, ...(opts.env || {}) }, input: opts.input });
   const g = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env }).trim();
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", remote]);
-  g("init", "-q", "-b", "main");
-  g("commit", "-q", "--allow-empty", "-m", "init");
-  g("remote", "add", "origin", remote);
+  // The repo + bare origin + `orka init` are identical for every scratch: build them once, then copy
+  // (each git/orka spawn costs ~0.5 s wall, and this setup was ~8 spawns per scratch). Only the
+  // origin path inside .git/config differs, so it is rewritten.
+  const tpl = templateRepos();
+  cpSync(tpl.repo, repo, { recursive: true });
+  cpSync(tpl.remote, remote, { recursive: true });
+  writeFileSync(join(repo, ".git", "config"), readFileSync(join(repo, ".git", "config"), "utf8").replaceAll(tpl.remote, remote));
   const orka = (args, opts = {}) => run(process.execPath, [ORKA, ...args, "--cwd", opts.cwd || repo], opts);
-  orka(["init"]);
-  g("add", ".gitignore");
-  g("commit", "-q", "-m", "ignore .orka");
-  g("push", "-q", "origin", "main");
   const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
   const write = (id, job) => writeFileSync(jobFile(id), JSON.stringify(job));

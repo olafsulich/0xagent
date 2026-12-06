@@ -93,6 +93,7 @@ const VALUE_FLAGS = new Set([
   "stack-on",
   "wake",
   "wake-file",
+  "backend",
 ]);
 const BOOL_FLAGS = new Set(["dry-run", "help", "force", "keep", "base", "ui", "stdin", "pr", "push", "no-gate", "fix", "live"]);
 const FINISH_STATUSES = new Set(["done", "failed", "stopped"]);
@@ -457,14 +458,41 @@ function load(repo, id) {
 }
 
 // A job keeps the backend it started on (job.backend); jobs from before backends existed ran on herdr.
-// A queued job takes ORKA_BACKEND when orka run starts it.
+// A queued job keeps the backend orka new --backend stored; without one it takes ORKA_BACKEND, then
+// the repo config "backend", then hc when orka run starts it. A backend not built yet (t3) selects hc
+// here: nothing runs on a queued job, and orka run refuses it (assignBackend).
 function useBackend(job) {
-  bk = backends.select(job?.backend || (job?.status === "queued" ? backends.defaultBackend() : "herdr"), { env: paneEnv });
+  let name = job?.backend || (job?.status === "queued" ? queuedBackend(job) : "herdr");
+  if (!backends.BACKENDS.includes(name)) name = backends.DEFAULT_BACKEND;
+  bk = backends.select(name, { env: paneEnv });
 }
 
-function assignBackend(job) {
-  const name = backends.defaultBackend();
-  if (!backends.BACKENDS.includes(name)) fail(`ORKA_BACKEND must be one of ${backends.BACKENDS.join(", ")}, got ${name}`);
+function queuedBackend(job) {
+  try {
+    return backends.resolveBackend({ env: process.env, config: job?.repo ? readRepoConfig(job.repo) : {} }).name;
+  } catch {
+    return backends.DEFAULT_BACKEND;
+  }
+}
+
+// The backend for a job in repo: --backend (flag) > ORKA_BACKEND > repo config "backend" > hc, with the
+// config's t3 block validated. Fails naming the source of a bad value. Returns resolveBackend's result.
+function backendChoice(repo, flag) {
+  const config = readRepoConfig(repo);
+  const configLabel = `${brand.stateDirName(repo)}/config.json`;
+  try {
+    backends.t3Config(config.t3, configLabel);
+    return backends.resolveBackend({ flag, env: process.env, config, configLabel });
+  } catch (err) {
+    fail(err.message);
+  }
+}
+
+// Records the job's backend once, before orka run starts anything: run --backend, else the one orka new
+// stored (job.backend), else ORKA_BACKEND > config > hc. job.t3 stays unset: no t3 adapter exists yet.
+function assignBackend(job, repo = job.repo, flag = "") {
+  const { name } = backendChoice(repo, flag || job.backend || "");
+  if (name === "t3") fail(backends.T3_NOT_BUILT);
   if (name === "hc" && job.kind === "pi") {
     const version = term.piVersion({ ...process.env, PATH: pathPrefix() });
     if (!term.piReportsStatus(version)) fail(term.piTooOld(version, job.id));
@@ -2315,9 +2343,12 @@ function wakeOfNew(repo, args) {
 
 async function cmdNew(args) {
   if ("model" in args) fail("use --worker-model on orka new, not --model");
-  allowFlags(args, ["cwd", "title", "goal", "kind", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "stall-after", "ui", "playbook", "spec", "no-gate", "stack-on", "wake", "wake-file"]);
+  allowFlags(args, ["cwd", "title", "goal", "kind", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "stall-after", "ui", "playbook", "spec", "no-gate", "stack-on", "wake", "wake-file", "backend"]);
   const kind = args.kind || "claude";
   const repo = requireRepo(args.cwd || process.cwd());
+  // Validated now; only a --backend is stored. Without one the job resolves ORKA_BACKEND > config > hc at run.
+  const backendFlag = flagValue(args, "backend");
+  backendChoice(repo, backendFlag);
   const spec = "spec" in args ? resolveSpec(repo, flagValue(args, "spec")) : null;
   const title = args.title || spec?.parsed.title || spec?.feature;
   const goal = spec ? [typeof args.goal === "string" ? args.goal.trim() : "", specs.specIntake(spec.parsed, spec.rel, spec.commit)].filter(Boolean).join("\n\n") : args.goal;
@@ -2377,6 +2408,7 @@ async function cmdNew(args) {
   };
   if (maxRounds) job.maxRounds = maxRounds;
   if (stallAfter) job.stallAfter = stallAfter;
+  if (backendFlag) job.backend = backendChoice(repo, backendFlag).name;
   if (spec) job.spec = { path: spec.rel, feature: spec.feature, commit: spec.commit, ...(spec.parsed.kind ? { kind: spec.parsed.kind } : {}) };
   // orka chain --signoff end: the job's worktree starts from the previous chained job's branch.
   if ("stack-on" in args) {
@@ -2520,12 +2552,15 @@ function startLead(job) {
 
 async function cmdRun(args) {
   if ("model" in args) fail("use --orchestrator-model and --worker-model on orka run, not --model");
-  allowFlags(args, ["cwd", "dry-run", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "ui", "playbook", "no-gate"]);
+  allowFlags(args, ["cwd", "dry-run", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "ui", "playbook", "no-gate", "backend"]);
   const id = args._[1];
   if (!id) fail("need id");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (job.status !== "queued") fail(`job ${id} is ${job.status}, not queued`);
+  const backendFlag = flagValue(args, "backend");
+  // Refuse a bad or unbuilt backend before ports, worktree or panes are touched.
+  if (backendChoice(repo, backendFlag || job.backend || "").name === "t3") fail(backends.T3_NOT_BUILT);
   assignClaudeModels(job, args);
   const playbook = parsePlaybook(args);
   if (playbook) job.playbook = playbook;
@@ -2539,7 +2574,7 @@ async function cmdRun(args) {
     printDryRun(repo, job);
     return;
   }
-  assignBackend(job);
+  assignBackend(job, repo, backendFlag);
   save(repo, job);
   try {
     job.worktree = addWorktree(repo, job);
@@ -5028,7 +5063,7 @@ function doctorChecks(repo, job = null) {
     return r.status === 0 ? r.stdout.trim() : "";
   };
   const nodeVersion = () => spawnSync("node", ["--version"], { encoding: "utf8", env }).stdout?.trim() || "";
-  const checks = [...doctor.cliChecks({ which }), doctor.nodeCheck({ nodeVersion })];
+  const checks = [...doctor.cliChecks({ which }), doctor.nodeCheck({ nodeVersion }), backendDoctorCheck(repo)];
   if (which("pi")) checks.push(doctor.piStatusCheck(term.piVersion(env), term.PI_MIN_VERSION, term.piReportsStatus));
   if (which("hc")) checks.push(doctor.hcServeCheck({ socket: term.hcSocket(), socketExists: term.hcReachable(), serving: hcServing(browsers.procRootOf()) }));
   const wt = job?.worktree && existsSync(job.worktree) ? job.worktree : null;
@@ -5053,6 +5088,21 @@ function doctorChecks(repo, job = null) {
   const orphans = browsers.selectOrphans(browsers.scanBrowsers(), { minAgeMs: ORPHAN_BROWSER_HOURS * 3600000, liveJobIds: live.map((j) => j.id), livePrefixes: live.map(browserPrefix) });
   checks.push(doctor.chromeCheck(orphans.filter((p) => p.chromeRoot).map((p) => p.pid)));
   return checks;
+}
+
+// Which backend each source resolves to (no flag on orka doctor) and which wins; a bad source fails.
+function backendDoctorCheck(repo) {
+  const config = readRepoConfig(repo);
+  const configLabel = `${brand.stateDirName(repo)}/config.json`;
+  const errors = [];
+  try {
+    backends.t3Config(config.t3, configLabel);
+  } catch (err) {
+    errors.push(err.message);
+  }
+  const got = backends.resolveBackend({ env: process.env, config, configLabel, strict: false });
+  if (got.error) errors.push(got.error);
+  return doctor.backendCheck({ sources: got.sources, error: errors.join("; "), built: backends.BACKENDS });
 }
 
 // The temp folder's filesystem: the longest mount point in <proc>/mounts that holds tmpdir().
@@ -6076,12 +6126,15 @@ function help() {
   console.log(`orka — one job in a linked worktree
 
   orka init [--cwd <repo>]
-  orka new --title "..." --goal "..." [--cwd <repo>] [--kind claude|pi] [--keep]
+  orka new --title "..." --goal "..." [--cwd <repo>] [--kind claude|pi] [--keep] [--backend hc|t3|herdr]
   orka new --spec specs/<feature>/spec.md [--title "..."] [--goal "extra"] [...]   (intake built from a committed spec)
   orka spec init <feature> [--cwd <repo>]   (scaffolds specs/<feature>/spec.md; you fill and commit it)
            [--orchestrator-model <alias>] [--worker-model <alias>] [--verifier-model <alias>] [--max-rounds <N>] [--stall-after <N>]
            [--wake <bot> | --wake-file <path>]   (where this job's webhooks go; docs/webhooks.md)
-  orka run <id> [--dry-run] [--cwd <repo>] [--keep]   (panes on herdr-core, seen in the Herdr app; ORKA_BACKEND=herdr: the deprecated herdr TUI; docs/backends.md)
+  orka run <id> [--dry-run] [--cwd <repo>] [--keep] [--backend hc|t3|herdr]
+           (backend, highest first: --backend (run, else the one orka new stored) > ORKA_BACKEND > .orka/config.json
+           "backend" > hc. hc: herdr-core, seen in the Herdr app; herdr: the deprecated herdr TUI; t3: not built yet.
+           The job keeps it for every later command. Config "t3": {url, baseDir, provider}. orka doctor shows each source; docs/backends.md)
            [--orchestrator-model <alias>] [--worker-model <alias>] [--verifier-model <alias>] [--max-rounds <N>]
   orka worker --job <id> --name <agent> --task "..." [--model <alias>] [--role builder|verifier] [--accept "<cmd>"] [--dry-run]
            (--role verifier first runs the static gates; a red gate starts no verifier; a single acceptance

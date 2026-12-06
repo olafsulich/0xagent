@@ -1,4 +1,4 @@
-# Terminal backends: herdr and hc
+# Terminal backends: hc, herdr and t3
 
 Orka starts and drives every pane through a terminal backend:
 
@@ -6,12 +6,55 @@ Orka starts and drives every pane through a terminal backend:
 |---|---|---|
 | `hc` (default) | herdr-core (`hc`, 0.1.13+), the runtime behind the Herdr desktop app | `hc ls`, and the Herdr app on any machine that has this host added |
 | `herdr` (deprecated) | the herdr TUI server (`herdr` 0.9) | the herdr TUI (`herdr agent list`) |
+| `t3` (not built yet) | the `t3 service` (T3 Code), driven over its MCP endpoint | refused at start for now; see [t3](#t3-not-built-yet) |
 
 The two do not share agents: a job started on herdr is invisible in the Herdr app, and one started on hc is invisible in the herdr TUI.
 
 ## Choosing one
 
-New jobs run on hc. `ORKA_BACKEND=herdr orka run <id>` is the deprecated fallback to the herdr TUI; it stays for jobs already running there and for Pi older than 1.1.0, and will go away. `orka run` stores the choice as `job.backend`, and every later command on that job (`worker`, `steer`, `stop`, `done`, `resume`, the watcher, handoffs, cleanup) uses the job's backend whatever `ORKA_BACKEND` says then. Jobs from before backends existed have no `job.backend` and stay on herdr.
+Pick a backend per job with `--backend hc|t3|herdr` on `orka new` or `orka run`. When orka needs a backend for a job, it takes the first of these that is set:
+
+1. the `--backend` flag (`orka run --backend`, or the one `orka new --backend` stored on the queued job);
+2. the `ORKA_BACKEND` environment variable;
+3. `"backend"` in the repo's `.orka/config.json`;
+4. `hc`, the default.
+
+`orka new --backend <name>` stores the choice on the queued job; `orka run --backend <name>` may override it before the job starts. At start `orka run` writes the result as `job.backend`, and from then on `job.backend` is the single source of truth: every later command on that job (`worker`, `steer`, `stop`, `done`, `resume`, the watcher, handoffs, cleanup) uses it, whatever the flag, `ORKA_BACKEND` or the config say then. Jobs from before backends existed have no `job.backend` and stay on herdr.
+
+`orka doctor` shows which backend each source (flag, `ORKA_BACKEND`, `.orka/config.json`, default) resolves to, and which one wins.
+
+`herdr` stays accepted but is deprecated: it is the fallback to the herdr TUI for jobs already running there and for Pi older than 1.1.0, and will go away.
+
+### t3 (not built yet)
+
+`t3` is accepted by the parser (flag, `ORKA_BACKEND` and config), but `orka run` refuses it at start with:
+
+```
+the t3 backend is not built yet (docs/backends.md)
+```
+
+`job.t3` is an optional job field reserved for the t3 backend; it is empty for now.
+
+The t3 settings live in a `t3` block in `.orka/config.json`:
+
+```json
+{
+  "backend": "hc",
+  "t3": {
+    "url": "http://127.0.0.1:3773",
+    "baseDir": null,
+    "provider": "claudeAgent"
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | `http://127.0.0.1:3773` | the `t3 service` endpoint on this machine; orka never starts, restarts or installs it |
+| `baseDir` | `null` | the T3 base dir; `null` means the T3 service default |
+| `provider` | `claudeAgent` | the T3 provider that runs the agents |
+
+Unknown keys in the `t3` block are rejected. There is no access or allow setting: permissions follow locked decision D1. Each thread is launched `approval-required`, and Orka's allow-all PreToolUse hook (on `*`, in the worktree's `.claude/settings.local.json`) approves every tool call, so nothing prompts; Orka's own lead guard still blocks, because a block outranks an allow. The T3 app may still label such a thread "Supervised" although nothing prompts.
 
 On hc, `orka run` prints the orchestrator's terminal: `... backend=hc terminal=t3`.
 

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { HOUSEKEEPING_POPUPS, episodeKey, extractQuestion, matchHousekeeping, needsInputPayload, watchJob } from "../lib/watch.mjs";
+import { HOUSEKEEPING_POPUPS, createHerdrBackend, extractQuestion, matchHousekeeping, readQuestion } from "../lib/backend/herdr.mjs";
+import { episodeKey, needsInputPayload, watchJob } from "../lib/watch.mjs";
 
 const PANE = [
   "\x1b[2m● Bash(lsof -i :5199)\x1b[0m",
@@ -18,7 +19,7 @@ const PANE = [
 ].join("\n");
 
 test("payload shape is exact", () => {
-  const p = needsInputPayload({ job: { id: "j1", title: "T" }, status: "blocked", paneText: PANE, pane: "p1" });
+  const p = needsInputPayload({ job: { id: "j1", title: "T" }, status: "blocked", question: extractQuestion(PANE), pane: "p1" });
   assert.deepEqual(Object.keys(p), ["kind", "job", "title", "status", "question", "pane"]);
   assert.equal(p.kind, "needs-input");
   assert.equal(p.status, "blocked");
@@ -49,7 +50,8 @@ function harness({ statuses, panes = [PANE], jobs }) {
   const deps = {
     loadJob: async () => jobs[Math.min(ji++, jobs.length - 1)],
     waitAgent: async () => statuses.shift() ?? "unknown",
-    readPane: async () => panes[Math.min(pi++, panes.length - 1)],
+    // The herdr adapter's question(pane) on each screen in turn (readQuestion is its pure half).
+    question: async () => readQuestion(panes[Math.min(pi++, panes.length - 1)]),
     post: async (p) => (posts.push(p), { ok: true }),
     log: () => {},
     sleep: async () => {},
@@ -185,7 +187,17 @@ function housekeepingHarness(pane, statuses = ["blocked", "working", "unknown", 
   const h = harness({ statuses, panes: [pane], jobs: [running] });
   const sent = [];
   const logs = [];
-  h.deps.sendKeys = async (agent, keys) => void sent.push({ agent, keys });
+  // The herdr adapter's dismiss on a recording term layer: the keys are the send-keys argv it builds.
+  const term = {
+    backend: () => "hc",
+    call(args) {
+      assert.deepEqual(args.slice(0, 2), ["agent", "send-keys"]);
+      sent.push({ agent: args[2], keys: args.slice(3) });
+      return { code: 0, text: "{}", json: { result: {} } };
+    },
+  };
+  const herdr = createHerdrBackend({ term });
+  h.deps.dismiss = async (agent, popup) => herdr.dismiss(agent, popup);
   h.deps.log = (l) => void (/not answering|reachable again/.test(l) || logs.push(l));
   return { ...h, sent, logs };
 }
@@ -261,7 +273,7 @@ test("watcher survives a closed worker pane and flaky herdr, retrying instead of
       if (s === undefined) throw new Error("herdr: pane not found");
       return s;
     },
-    readPane: async () => {
+    question: async () => {
       throw new Error("pane read failed");
     },
     post: async (p) => void posts.push(p),

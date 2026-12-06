@@ -64,7 +64,25 @@ orka never starts herdr-core itself. Any hc command, even `hc server status` or 
 
 ## Layers: lib/backend/ over lib/term.mjs
 
-orka's commands and the watcher never build backend argv themselves. They call the backend interface in `lib/backend/index.mjs` (`reachable`, `openGroup`, `start`, `prompt`, `interrupt`, `status`, `wait`, `question`, `tail`, `session`, `rename`, `list`, `close`, `closeGroup`, `pids`, plus `caps`). `select(name)` picks the adapter for a job's backend; `useBackend` / `assignBackend` in `bin/orka.mjs` call it. `lib/backend/herdr.mjs` is the adapter for both hc and herdr: it builds the herdr argv (with `split`, `keys`, `submit`, `panes` and `pane` for verbs the interface does not name) and hands it to `lib/term.mjs`, which runs it on herdr or translates it for hc as described below. Its methods return term's raw `{ code, text, json }`.
+orka's commands and the watcher never build backend argv themselves. They call the backend interface in `lib/backend/index.mjs` (`reachable`, `openGroup`, `start`, `prompt`, `interrupt`, `status`, `wait`, `question`, `tail`, `session`, `rename`, `list`, `close`, `closeGroup`, `pids`, plus `caps`). `select(name)` picks the adapter for a job's backend; `useBackend` / `assignBackend` in `bin/orka.mjs` call it. `lib/backend/herdr.mjs` is the adapter for both hc and herdr: it builds the herdr argv (with `split`, `keys`, `submit`, `panes` and `pane` for verbs the interface does not name) and hands it to `lib/term.mjs`, which runs it on herdr or translates it for hc as described below. Its methods return term's raw `{ code, text, json }`, except `prompt` and `question` below and the screen/keys methods.
+
+### Prompts, questions and the screen (caps.screen, caps.keys)
+
+orka's core (`bin/orka.mjs`, `lib/watch.mjs`) never reads an agent's pane text and never types keys into it to decide anything. It asks the backend:
+
+- `prompt(handle, text)` returns the send reply plus `delivered`: `true` or `false` when the backend knows whether the prompt took, `null` when it cannot tell at send time. herdr and hc answer `null`; orka then confirms delivery itself from `status()` (the agent goes `working`, or `blocked` on a permission dialog) and retries with backoff, as before. A backend that answers `true`/`false` is believed and not polled.
+- `question(pane)` returns `{ question, shown, popup }`: the needs-input question extracted from the screen (ANSI, frames and box lines dropped; the last block, with the question above a block of options), whether the screen reads like a question (`shown`; idle with no question is posted as `stuck`), and a known housekeeping popup (`{ name, keys }` or `null`). The watcher posts `question` in the needs-input webhook and never sees the raw screen.
+
+What needs a terminal screen or keystrokes lives in the herdr adapter (`lib/backend/herdr.mjs`) and is gated by its `caps`. Core reaches it only through `terminal(adapter)` in `lib/backend/index.mjs`, which checks the caps first and, when they are false, skips the behaviour without calling the adapter:
+
+| Behaviour | Adapter method | Needs | When the cap is false |
+|---|---|---|---|
+| Claude's folder-trust dialog after a lead, worker or successor start (fail fast with the manual fix) | `trustDialog(pane)` | `caps.screen` | no check: a backend without a terminal has no such dialog |
+| Enter nudge for a prompt pasted but not submitted (delivery retries, queued mid-turn prompts) | `nudge(handle, pane)` -> `{ nudged }` | `caps.screen` and `caps.keys` | no nudge; delivery is judged by `prompt().delivered` and `status()` alone |
+| "Never started" proof before closing a duplicate worker pane (no activity glyphs, empty input box, no task echo) | `screenUnused(pane, task)` | `caps.screen` | nothing is proven unused, so the pane is kept |
+| Dismissing Claude Code / Pi housekeeping popups ("Teach auto mode...", session feedback) | `dismiss(handle, popup)` | `caps.keys` | not dismissed; the watcher posts the alert instead |
+
+herdr and hc have both caps, so they behave exactly as before. The popup table is `HOUSEKEEPING_POPUPS` in `lib/backend/herdr.mjs`. Two screen reads stay outside these caps on purpose: the last pane lines quoted in an ended-without-result wake (skipped when `caps.screen` is false) and `interrupt` (ctrl+c), which is a backend verb of its own.
 
 ## How hc maps onto orka (lib/term.mjs)
 

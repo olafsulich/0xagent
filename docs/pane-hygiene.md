@@ -1,0 +1,61 @@
+# Pane hygiene
+
+Every orka pane is a Claude process (about 600 MB). Panes of a finished job help nobody, so they are closed when the job ends, they do not count toward the pane cap, and `orka cleanup --check` reports any that were left.
+
+**Hard rule:** orka never closes a worker, verifier or orchestrator pane while its job runs. A close happens only when the job is `done` or `stopped`, or through an explicit `orka cleanup`. Closing a running job's pane would kill its notifications.
+
+## The orchestrator pane closes on done and stop
+
+`orka done` and `orka stop` save the final status, send the finish webhook and wake, free browsers, servers, worker panes and the worktree, and then close the orchestrator pane as the last step:
+
+- hc: `hc kill <terminal>`, then `hc rm <terminal>` (the pane leaves the Herdr app too);
+- herdr (deprecated): `herdr pane close <pane>`.
+
+The status is on disk before the first call. `orka approve` never closes anything itself: it records the sign-off and prompts the orchestrator to run `orka done`, which closes the pane. A job that ends `failed` keeps its pane; `orka cleanup` closes it.
+
+- **Idempotent.** A second `done` or `stop` prints `already <status>` and does nothing. A pane that is already gone is logged (`orchestrator pane already gone: <pane>`) and is not an error.
+- **Record.** `job.cleanup.orchestrator` holds `{ pane, at, how }` with `how` one of `closed`, `already gone`, `closed (cleanup)`, `deferred` or `not closed`. A `not closed` record keeps the pane id under `failedPane`, and `orka cleanup` tries again.
+- **`--keep`** on `done` or `stop` (or a job made with `--keep`) leaves the pane open. `--dry-run` prints `would close orchestrator pane <pane>`.
+- **From the job's own pane.** The orchestrator runs `orka done` in its own pane, so closing it ends the running command. When `ORKA_JOB` names this job, orka prints `closing orchestrator pane ... when this command ends`, writes the record first and starts a detached `orka _closepane <id> --pane <pane>` that waits 1.5 s and then closes the pane.
+- **t3 jobs** have threads, not panes: they are settled as before and no pane is closed.
+
+A `done` job's orchestrator no longer takes follow-up steers (`orka steer` / `orka wake` need the pane); start the follow-up with a new job.
+
+## The pane cap counts only live panes
+
+The memory guard (see [cleanup.md](cleanup.md#memory-guard)) counts orka-tagged pane shells in `/proc`. A pane does not count when it is **done**:
+
+- its job is known to this repo and its status is `done`, `stopped` or `failed` (`running`, `awaiting-direction` and `review` are live); or
+- it is a worker or verifier pane whose worker finished: the worker is `closed` or `retired`, or its result file is written and the agent is not `working` or `blocked`.
+
+An orchestrator pane of a live job, a worker with no result yet, and a pane of a job this repo does not know always count. Done panes are not closed by this rule; they only stop blocking new starts. Without `/proc` the count falls back to the job records with the same rule. `orka status` shows the count and the guard (minimum free memory, per-pane memory, pane cap, default 40).
+
+## `orka cleanup --check`
+
+```
+orka cleanup --check [--idle-minutes 30] [--cwd <repo>]
+```
+
+Read-only. It closes, kills and writes nothing. Exit 1 when anything is found, 0 when clean. Sections:
+
+| Section | What it lists |
+|---|---|
+| panes of finished jobs | panes a `done`, `stopped` or `failed` job still has open (orchestrator, workers, verifier, orchestrators replaced by a handoff). A `--keep` job is skipped. |
+| orka-tagged panes not tied to any known job | `/proc` panes tagged `ORKA_JOB` whose job id has no record in this repo (another repo's job, or a deleted record). Reported by pid, never closed. |
+| orchestrators idle over N min with an unread worker result | the orchestrator of a `running` job, idle longer than N minutes (`job.updated` and the other activity times), while a worker result file exists that `job.wakes` has no entry for. |
+| worktrees and merged branches of finished jobs | a worktree that still exists for a finished job, and a job branch already merged into the main branch. An unmerged branch is the job's result and is not listed. |
+| not orka's (owned by another tool) | panes the backend lists that no job of this repo names. They do not make the check exit 1. |
+
+The idle limit is `--idle-minutes N`, else `"hygiene": {"idleMinutes": N}` in `.orka/config.json`, else 30.
+
+```json
+{ "hygiene": { "idleMinutes": 30 } }
+```
+
+A running job's worker or verifier pane is never listed.
+
+## `orka cleanup`
+
+Plain `orka cleanup` does what [cleanup.md](cleanup.md) describes and, in addition, closes the panes `--check` lists under "panes of finished jobs": orchestrator, workers, verifier and old orchestrators of every `done`, `stopped` or `failed` job that is not `--keep`. It records each close on the job (`job.cleanup.orchestrator`, `worker.closed`), so a second pass finds nothing. A running job is never touched. `--dry-run` lists `would close ...` lines.
+
+Panes under "not orka's" are never closed, unless you pass `--include-unowned`. That flag closes every pane the backend lists that no job of this repo names, so use it only when you know that nothing else, such as Olaf's own panes, is open in that backend. Orka-tagged panes of unknown jobs are reported by pid only and are not closed by any flag.

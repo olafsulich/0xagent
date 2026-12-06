@@ -84,8 +84,8 @@ Docs: [review.md](docs/review.md), [follow-up.md](docs/follow-up.md).
 
 ![orka done sends the finish wake, frees the job's resources and keeps the branch; you merge it, or orka land does at L3](docs/img/readme/8-done.png)
 
-`orka done` refuses without your sign-off. With it, `orka done` sends the finish wake once and closes this job's browsers, dev servers and worker panes. It removes the worktree and keeps the branch. At the default level (L1) you merge `orka/<id>` yourself. At L2 `orka push --pr` opens a PR, and at L3 `orka land` merges, tests and pushes. The orchestrator pane stays open for follow-ups until `orka cleanup` closes stale workspaces.
-Docs: [cleanup.md](docs/cleanup.md), [webhooks.md](docs/webhooks.md), [autonomy.md](docs/autonomy.md).
+`orka done` refuses without your sign-off. With it, `orka done` sends the finish wake once and closes this job's browsers, dev servers and worker panes. It removes the worktree and keeps the branch. At the default level (L1) you merge `orka/<id>` yourself. At L2 `orka push --pr` opens a PR, and at L3 `orka land` merges, tests and pushes. `orka done` and `orka stop` close the orchestrator pane last; `orka cleanup --check` reports panes left behind ([docs/pane-hygiene.md](docs/pane-hygiene.md)).
+Docs: [cleanup.md](docs/cleanup.md), [pane-hygiene.md](docs/pane-hygiene.md), [webhooks.md](docs/webhooks.md), [autonomy.md](docs/autonomy.md).
 
 ## Commands and config
 

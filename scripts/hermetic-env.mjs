@@ -13,3 +13,6 @@ const GIT_LOCAL = new Set([
 export const leaked = (key) => GIT_LOCAL.has(key) || /^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key) || /^OR[CK]A_/.test(key);
 
 for (const key of Object.keys(process.env)) if (leaked(key)) delete process.env[key];
+// No test may reach the real t3 binary or the live t3 server: an empty ORKA_T3_BIN makes orka doctor skip its t3 section.
+// Tests of that section pass their own fake binary.
+process.env.ORKA_T3_BIN = "";

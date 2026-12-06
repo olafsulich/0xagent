@@ -5195,8 +5195,8 @@ function portUsers(job) {
 }
 
 // Runs the checks for a job, records them (job.doctor, decisions.tsv) and returns the summary.
-function runDoctor(repo, job, { why = "orka doctor --job", verifierRound, quiet = false } = {}) {
-  const checks = doctorChecks(repo, job);
+function runDoctor(repo, job, { why = "orka doctor --job", verifierRound, quiet = false, extra = [] } = {}) {
+  const checks = [...doctorChecks(repo, job), ...extra];
   const s = doctor.summary(checks);
   const at = new Date().toISOString();
   const fixes = checks.filter((c) => c.status === "fail").map((c) => `${c.name}: ${c.fix}`);
@@ -5207,7 +5207,29 @@ function runDoctor(repo, job, { why = "orka doctor --job", verifierRound, quiet 
   return { checks, ...s };
 }
 
-function cmdDoctor(args) {
+// The t3 section (async probes): only when the t3 binary is on PATH or the backend is t3 (the job's, else
+// the one the sources resolve to). The automatic doctor runs never include it.
+async function t3DoctorChecks(repo, job) {
+  const env = { ...process.env, PATH: pathPrefix() };
+  const config = readRepoConfig(repo);
+  let t3 = null;
+  try {
+    t3 = backends.t3Config(config.t3, `${brand.stateDirName(repo)}/config.json`);
+  } catch {
+    t3 = { ...backends.T3_DEFAULTS };
+  }
+  const resolved = backends.resolveBackend({ env: process.env, config, strict: false });
+  const isT3 = (job ? job.backend : resolved.name) === "t3";
+  // ORKA_T3_BIN names the t3 binary; set but empty means "no t3 on this host" (tests set it so no test reaches the real t3).
+  const hasOverride = "ORKA_T3_BIN" in process.env;
+  const bin = process.env.ORKA_T3_BIN || "t3";
+  if (hasOverride && !process.env.ORKA_T3_BIN) return [];
+  const onPath = spawnSync("sh", ["-c", `command -v ${q(bin)}`], { encoding: "utf8", env }).status === 0;
+  if (!isT3 && !onPath) return [];
+  return doctor.t3Checks({ url: t3.url, baseDir: t3.baseDir, bin, env });
+}
+
+async function cmdDoctor(args) {
   allowFlags(args, ["cwd", "job", "fix"]);
   const repo = requireRepo(args.cwd || process.cwd());
   const job = args.job ? load(repo, String(args.job)) : null;
@@ -5217,7 +5239,8 @@ function cmdDoctor(args) {
     save(repo, job);
   }
   console.log(`orka doctor ${repo}${job ? ` job ${job.id}` : ""}`);
-  const checks = job ? runDoctor(repo, job, { why: `orka doctor --job${args.fix ? " --fix" : ""}`, quiet: true }).checks : doctorChecks(repo);
+  const extra = await t3DoctorChecks(repo, job);
+  const checks = job ? runDoctor(repo, job, { why: `orka doctor --job${args.fix ? " --fix" : ""}`, quiet: true, extra }).checks : [...doctorChecks(repo), ...extra];
   console.log(doctor.render(checks));
   if (!doctor.summary(checks).ok) process.exitCode = 1;
 }
@@ -6429,7 +6452,7 @@ async function main() {
   else if (cmd === "verify") cmdVerify(args);
   else if (cmd === "cleanup") cmdCleanup(args);
   else if (cmd === "reap") cmdReap(args);
-  else if (cmd === "doctor") cmdDoctor(args);
+  else if (cmd === "doctor") await cmdDoctor(args);
   else if (cmd === "watch") await cmdWatch(args);
   else if (cmd === "spec") cmdSpec(args);
   else if (cmd === "autonomy") cmdAutonomy(args);

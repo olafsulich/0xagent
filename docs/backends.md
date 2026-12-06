@@ -56,6 +56,21 @@ The t3 settings live in a `t3` block in `.orka/config.json`:
 
 Unknown keys in the `t3` block are rejected. There is no access or allow setting: permissions follow locked decision D1. Each thread is launched `approval-required`, and Orka's allow-all PreToolUse hook (on `*`, in the worktree's `.claude/settings.local.json`) approves every tool call, so nothing prompts; Orka's own lead guard still blocks, because a block outranks an allow. The T3 app may still label such a thread "Supervised" although nothing prompts.
 
+#### The credential picker and its ceiling
+
+`lib/t3/cli.mjs` `pickCredential()` chooses the token orka talks to the t3 MCP server with:
+
+| Situation | Token used | Ceiling returned |
+|---|---|---|
+| A full-access credential exists (`$XDG_STATE_HOME/orka-t3/full-access.json`, default `~/.local/state/orka-t3/`, with `token` and `expiresAt`) and has not expired | that credential | `full-access` |
+| No credential, or it is expired or malformed (a one-line warning says which) | the minted `mcp-client` token (`t3 auth session issue --subject mcp-client --ttl 1h`, cached at mode 600 in `$XDG_RUNTIME_DIR/orka-t3/token`) | `approval-required`, plus the allow hook (D1) |
+
+A missing credential is normal, not a failure.
+
+#### orka doctor: the t3 section
+
+When the `t3` binary is on PATH or the backend is t3, `orka doctor` prints `t3 version`, `t3 service status`, `t3 mcp` (reachable at `t3.url`), `t3 token` (the mint works), `t3 tools` (the eight required tools are in `tools/list`, missing ones named) and `t3 credential` (present or absent, expiry, the ceiling; warns 3 days before expiry and when expired). It never starts, restarts or installs the t3 server and never prints a token. Details: [doctor.md](doctor.md#the-t3-section).
+
 On hc, `orka run` prints the orchestrator's terminal: `... backend=hc terminal=t3`.
 
 The hc backend runs Claude Code and Pi agents (see [Pi on hc](#pi-on-hc)). orka never falls back to herdr on its own.

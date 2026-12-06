@@ -5220,9 +5220,13 @@ async function t3DoctorChecks(repo, job) {
   }
   const resolved = backends.resolveBackend({ env: process.env, config, strict: false });
   const isT3 = (job ? job.backend : resolved.name) === "t3";
-  const onPath = spawnSync("sh", ["-c", "command -v t3"], { encoding: "utf8", env }).status === 0;
+  // ORKA_T3_BIN names the t3 binary; set but empty means "no t3 on this host" (tests set it so no test reaches the real t3).
+  const hasOverride = "ORKA_T3_BIN" in process.env;
+  const bin = process.env.ORKA_T3_BIN || "t3";
+  if (hasOverride && !process.env.ORKA_T3_BIN) return [];
+  const onPath = spawnSync("sh", ["-c", `command -v ${q(bin)}`], { encoding: "utf8", env }).status === 0;
   if (!isT3 && !onPath) return [];
-  return doctor.t3Checks({ url: t3.url, baseDir: t3.baseDir, env });
+  return doctor.t3Checks({ url: t3.url, baseDir: t3.baseDir, bin, env });
 }
 
 async function cmdDoctor(args) {

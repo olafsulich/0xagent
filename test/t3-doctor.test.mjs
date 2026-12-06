@@ -117,3 +117,17 @@ test("t3 doctor: a missing t3 binary fails version and service status, and a hun
     hung.close();
   }
 });
+
+test("orka doctor CLI: ORKA_T3_BIN empty prints no t3 lines even with a t3 on PATH; a fake bin prints the section", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const repo = mkdtempSync(join(tmpdir(), "orka-t3cli-"));
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("git", ["init", "-q", "-b", "main", repo], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const base = { ...process.env, PATH: `${join(import.meta.dirname, "fixtures", "t3-fake")}:${process.env.PATH}`, XDG_STATE_HOME: join(repo, "state") };
+  const orka = (env) => spawnSync(process.execPath, [join(import.meta.dirname, "..", "bin", "orka.mjs"), "doctor", "--cwd", repo], { encoding: "utf8", env });
+  spawnSync(process.execPath, [join(import.meta.dirname, "..", "bin", "orka.mjs"), "init", "--cwd", repo], { encoding: "utf8", env: base });
+  assert.ok(!/t3/i.test(orka({ ...base, ORKA_T3_BIN: "" }).stdout.replace(/\.orka|orka-t3cli/g, "")), "disabled: no t3 line");
+  const out = orka({ ...base, ORKA_T3_BIN: FAKE_T3, T3_FAKE_TOKEN: TOKEN }).stdout;
+  assert.match(out, /t3 version: 0\.0\.0-fake/);
+  assert.ok(!out.includes(TOKEN));
+});

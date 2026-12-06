@@ -63,7 +63,7 @@ esac
   return { base, repo, run, g, orka, start, decisions, calls: () => readFileSync(log, "utf8") };
 }
 
-test("orka run puts core.hooksPath in the job worktree's own config, not the repo's, and not in pane env", () => {
+test("orka run puts core.hooksPath in the job worktree's own config, not the repo's", () => {
   const t = scratch();
   const { job } = t.start();
   const hooks = join(t.repo, ".orka", "hooks");
@@ -72,8 +72,8 @@ test("orka run puts core.hooksPath in the job worktree's own config, not the rep
   const main = t.run("git", ["config", "--get", "core.hooksPath"]);
   assert.notEqual(main.status, 0, `main checkout has no hooksPath: ${main.stdout}`);
   assert.equal(t.run("git", ["config", "--worktree", "--get", "core.hooksPath"]).stdout.trim(), "");
-  assert.match(t.calls(), /herdr workspace create /);
-  assert.doesNotMatch(t.calls(), /GIT_CONFIG_/);
+  // herdr has per-agent env: its panes also get the env, so the main checkout stays guarded for them.
+  assert.match(t.calls(), new RegExp(`herdr workspace create .*--env GIT_CONFIG_VALUE_0=${hooks}`));
 });
 
 test("a commit in the worktree above the level is refused (and logged without ORKA_JOB); allowed, the repo's own hook runs", () => {
@@ -91,15 +91,21 @@ test("a commit in the worktree above the level is refused (and logged without OR
   let c = t.run("git", ["commit", "-q", "--allow-empty", "-m", "ok"], { cwd: job.worktree });
   assert.equal(c.status, 0, c.stderr);
   assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\n");
+  // With both the pane env and the worktree config, the chain still finds the repo's hook, once.
+  const hooks = join(t.repo, ".orka", "hooks");
+  c = t.run("git", ["commit", "-q", "--allow-empty", "-m", "both"], { cwd: job.worktree, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks } });
+  assert.equal(c.status, 0, c.stderr);
+  assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\nown-hook-ran\n");
   // L0 refuses it, with no ORKA_JOB in the env: the job is found by its worktree.
   assert.equal(t.orka(["autonomy", "set", "L0"]).status, 0);
   c = t.run("git", ["commit", "-q", "--allow-empty", "-m", "no"], { cwd: job.worktree });
   assert.notEqual(c.status, 0);
   assert.match(c.stderr, /orka: refused commit: .* is at autonomy L0; commit needs L1/);
   assert.match(t.decisions(id), /\tautonomy\trefused commit\t/);
-  assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\n", "a refused commit never reaches the repo's hook");
-  // The main checkout is not guarded by orka: its own hook runs, orka's does not.
+  assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\nown-hook-ran\n", "a refused commit never reaches the repo's hook");
+  // Without the pane env (a backend with no per-agent env) the main checkout is not guarded by
+  // orka (known gap): its own hook runs, orka's does not.
   c = t.run("git", ["commit", "-q", "--allow-empty", "-m", "main"]);
   assert.equal(c.status, 0, c.stderr);
-  assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\nown-hook-ran\n");
+  assert.equal(readFileSync(join(t.base, "own.log"), "utf8"), "own-hook-ran\nown-hook-ran\nown-hook-ran\n");
 });

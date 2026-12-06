@@ -1429,9 +1429,10 @@ function killBrowserProcs(procs, dry, log = console.log) {
 }
 
 // Autonomy guard: a job worktree's own config (config.worktree) points core.hooksPath at orka's
-// generated hooks (they chain to the repo's own hooks). The scripts live in the repo's state dir,
-// never in the tracked tree. Panes get no GIT_CONFIG_* env: a backend that cannot set per-pane env
-// (t3) is guarded the same way, and nothing leaks into the processes a pane starts.
+// generated hooks (they chain to the repo's own hooks), for every backend. A backend with per-agent
+// env (caps.perAgentEnv: hc, herdr) also gets the GIT_CONFIG_* hooksPath env in each pane, so a pane's
+// git in the main checkout stays guarded; without it (t3) the main checkout is a known gap. The
+// scripts live in the repo's state dir, never in the tracked tree.
 function hooksDir(repo) {
   return join(brand.stateDir(repo), "hooks");
 }
@@ -1467,6 +1468,11 @@ function guardWorktree(job) {
     if (got.code !== 0) fail(`could not set the autonomy hooks in ${wt}: git ${args.join(" ")}: ${got.err || got.out}`);
   }
   return dir;
+}
+
+// Sets the worktree guard and returns the pane env part of it (empty without caps.perAgentEnv).
+function guardEnvArgs(job) {
+  return autonomy.guardEnv(bk?.caps, guardWorktree(job));
 }
 
 // agents.json (lib/agents.mjs): who runs in which pane, for hooks that get no per-pane env. The key
@@ -2545,9 +2551,8 @@ function depLinkLines(job) {
 }
 
 function createWorkspace(job) {
-  guardWorktree(job);
   const label = brand.workspaceLabel(job.id);
-  const got = bk.openGroup({ cwd: job.worktree, label, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, "orchestrator")] });
+  const got = bk.openGroup({ cwd: job.worktree, label, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, "orchestrator"), ...guardEnvArgs(job)] });
   const pane = got.json?.result?.root_pane?.pane_id;
   const workspace = got.json?.result?.workspace?.workspace_id;
   if (!pane) herdrFail(got, "workspace create");
@@ -2668,8 +2673,7 @@ async function cmdRun(args) {
 }
 
 function splitPane(fromPane, cwd, job, worker) {
-  guardWorktree(job);
-  const split = bk.split({ pane: fromPane, direction: "right", cwd, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker)] });
+  const split = bk.split({ pane: fromPane, direction: "right", cwd, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker), ...guardEnvArgs(job)] });
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) herdrFail(split, "pane split");
   return pane;
@@ -3257,7 +3261,7 @@ function startSuccessor(repo, id, slot, log) {
     handoffFailed(repo, id, slot, why, log);
   };
   const env = lead ? jobEnvArgs(job, "orchestrator") : jobEnvArgs(job, name);
-  const split = bk.split({ pane: slot.pane, direction: "down", cwd: job.worktree, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...env] });
+  const split = bk.split({ pane: slot.pane, direction: "down", cwd: job.worktree, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...env, ...guardEnvArgs(job)] });
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) return rollback(`pane split: ${herdrDetail(split)}`);
   const nextSession = randomUUID();

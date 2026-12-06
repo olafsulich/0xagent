@@ -165,7 +165,7 @@ test("a queued worker shows in status and starts once memory frees up", async ()
   const exited = new Promise((res) => child.on("exit", res));
   for (let i = 0; i < 100 && !err.includes("queued"); i++) await new Promise((r) => setTimeout(r, 50));
   const status = t.orka(["status", t.id]).stdout;
-  assert.match(status, /host: memory 200MB available, live panes 1, queue 1 \(guard: min 1024MB, max 40 panes\)/);
+  assert.match(status, /host: memory 200MB available, live panes 1, queue 1 \(guard: min 1024MB, 600MB per pane, max 40 panes\)/);
   assert.match(status, new RegExp(`queued: ${t.id} w1 \\(builder\\) since `));
   assert.match(t.orka(["status"]).stdout, /queue 1/);
   t.meminfo(4096);
@@ -186,8 +186,8 @@ test("defaults: maxPanes 40, perPaneMb 600; perPaneMb from config and env", () =
 test("guardVerdict: memory is primary; one more pane must not cross the floor; count cap 40", () => {
   const limits = { ...DEFAULT_LIMITS };
   assert.equal(guardVerdict({ availableMb: 11000, panes: 20 }, limits).ok, true, "20 live panes with 11 GB free passes");
-  assert.equal(guardVerdict({ availableMb: 1624, panes: 1 }, limits).ok, false, "1624 - 600 < 1024");
-  assert.equal(guardVerdict({ availableMb: 1624 + 1, panes: 1 }, limits).ok, true);
+  assert.equal(guardVerdict({ availableMb: 1623, panes: 1 }, limits).ok, false, "1623 - 600 < 1024");
+  assert.equal(guardVerdict({ availableMb: 1624, panes: 1 }, limits).ok, true);
   const r = guardVerdict({ availableMb: 1500, panes: 1 }, limits).reasons[0];
   assert.match(r, /1500MB/);
   assert.match(r, /600MB/);

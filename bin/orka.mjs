@@ -27,6 +27,7 @@ import * as featureMap from "../lib/featuremap.mjs";
 import { ratchet as checksRatchet } from "../lib/checks-ratchet.mjs";
 import * as lifecycle from "../lib/lifecycle.mjs";
 import * as autonomy from "../lib/autonomy.mjs";
+import * as agentsMap from "../lib/agents.mjs";
 import * as ports from "../lib/ports.mjs";
 import * as specs from "../lib/spec.mjs";
 import * as term from "../lib/term.mjs";
@@ -504,6 +505,13 @@ function assignBackend(job, repo = job.repo, flag = "") {
   bk = selected;
 }
 
+// The job whose worktree holds cwd, or "".
+function jobOfWorktree(repo, cwd) {
+  const at = resolve(cwd);
+  for (const j of loadAllJobs(repo)) if (j.worktree && (at === j.worktree || at.startsWith(j.worktree + sep))) return j.id;
+  return "";
+}
+
 function loadAllJobs(repo) {
   if (!existsSync(jobsDir(repo))) return [];
   const out = [];
@@ -960,6 +968,7 @@ function releaseJob(repo, job, opts = {}) {
     if (got.code === 0 && !got.json?.error) {
       console.log(`cleanup: closed ${what} pane ${w.pane} (${w.name})`);
       w.closed = closed.at;
+      closeAgentRecord(repo, job, w.pane);
       closed.panes.push({ name: w.name, pane: w.pane });
     } else console.log(`cleanup: ${what} pane ${w.pane} (${w.name}) not closed`);
   }
@@ -1037,6 +1046,7 @@ function restoreWorktree(repo, job) {
   delete job.worktreeRemoved;
   save(repo, job);
   console.log(`restored worktree ${job.worktree} from branch ${brand.jobBranch(job)}`);
+  guardWorktree(job);
   setupDeps(repo, job);
   save(repo, job);
 }
@@ -1063,6 +1073,7 @@ async function markTerminal(repo, job, status, reason) {
   job.finishRounds = [...(Array.isArray(job.finishRounds) ? job.finishRounds : []), { round: roundOf(job), status, at: job.finished }];
   if (reason) job.stopReason = reason;
   save(repo, job);
+  closeAllAgents(repo, job);
   killWatcher(job);
   try {
     return await deliverFinish(repo, job);
@@ -1417,8 +1428,10 @@ function killBrowserProcs(procs, dry, log = console.log) {
   return procs.map((p) => p.pid);
 }
 
-// Autonomy guard: job panes get core.hooksPath pointing at orka's generated hooks (they chain to the
-// repo's own hooks). Written into the repo's state dir, never into the tracked tree.
+// Autonomy guard: a job worktree's own config (config.worktree) points core.hooksPath at orka's
+// generated hooks (they chain to the repo's own hooks). The scripts live in the repo's state dir,
+// never in the tracked tree. Panes get no GIT_CONFIG_* env: a backend that cannot set per-pane env
+// (t3) is guarded the same way, and nothing leaks into the processes a pane starts.
 function hooksDir(repo) {
   return join(brand.stateDir(repo), "hooks");
 }
@@ -1434,9 +1447,61 @@ function installHooks(repo) {
   return dir;
 }
 
-function guardEnvArgs(repo) {
-  const dir = installHooks(repo);
-  return ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", `GIT_CONFIG_VALUE_0=${dir}`];
+// Sets the guard in the job worktree's own config. extensions.worktreeConfig lands in the shared
+// repo config (git needs it there); core.hooksPath goes only into the linked worktree's
+// config.worktree, so the main checkout keeps its own hooksPath. Idempotent: run at every pane open.
+function guardWorktree(job) {
+  const dir = installHooks(job.repo);
+  const wt = job.worktree;
+  if (!wt || !existsSync(wt)) return dir;
+  const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
+  const common = resolve(wt, git(wt, ["rev-parse", "--git-common-dir"]).out.trim());
+  // The main checkout itself is never given orka's hooks: its config.worktree is Olaf's checkout.
+  if (!gitDir || gitDir === common) {
+    console.error(`warning: ${wt} is not a linked worktree; autonomy hooks not set`);
+    return dir;
+  }
+  if (git(wt, ["config", "--get", "core.hooksPath"]).out.trim() === dir && git(wt, ["config", "--worktree", "--get", "core.hooksPath"]).code === 0) return dir;
+  for (const args of [["config", "extensions.worktreeConfig", "true"], ["config", "--worktree", "core.hooksPath", dir]]) {
+    const got = git(wt, args);
+    if (got.code !== 0) fail(`could not set the autonomy hooks in ${wt}: git ${args.join(" ")}: ${got.err || got.out}`);
+  }
+  return dir;
+}
+
+// agents.json (lib/agents.mjs): who runs in which pane, for hooks that get no per-pane env. The key
+// is the pane id (herdr, hc). A failed write never stops a job: env identity still works.
+function agentRole(role) {
+  return role === "orchestrator" || role === "verifier" ? role : "worker";
+}
+
+function noteAgent(repo, job, pane, worker, role) {
+  if (!pane) return;
+  try {
+    agentsMap.recordAgent(jobDir(repo, job.id), String(pane), { worker: String(worker), role: agentRole(role), backend: job.backend || "herdr", pane: String(pane) });
+  } catch (err) {
+    console.error(`warning: agents.json not written for ${worker}: ${err.message}`);
+  }
+}
+
+function closeAgentRecord(repo, job, pane) {
+  if (!pane) return;
+  try {
+    if (agentsMap.readAgents(jobDir(repo, job.id))[String(pane)]) agentsMap.closeAgent(jobDir(repo, job.id), String(pane));
+  } catch (err) {
+    console.error(`warning: agents.json not updated for pane ${pane}: ${err.message}`);
+  }
+}
+
+// Job done, failed or stopped: every live agent of the job is closed (records are kept).
+function closeAllAgents(repo, job) {
+  let map = {};
+  try {
+    map = agentsMap.readAgents(jobDir(repo, job.id));
+  } catch {
+    return;
+  }
+  for (const [key, rec] of Object.entries(map)) if (rec?.state !== "closed") closeAgentRecord(repo, job, key);
 }
 
 // Refuses an action above the repo's level: logs it to the job's decisions.tsv (when there is a job) and fails.
@@ -2480,8 +2545,9 @@ function depLinkLines(job) {
 }
 
 function createWorkspace(job) {
+  guardWorktree(job);
   const label = brand.workspaceLabel(job.id);
-  const got = bk.openGroup({ cwd: job.worktree, label, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, "orchestrator"), ...guardEnvArgs(job.repo)] });
+  const got = bk.openGroup({ cwd: job.worktree, label, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, "orchestrator")] });
   const pane = got.json?.result?.root_pane?.pane_id;
   const workspace = got.json?.result?.workspace?.workspace_id;
   if (!pane) herdrFail(got, "workspace create");
@@ -2573,6 +2639,7 @@ async function cmdRun(args) {
     save(repo, job);
     job.agent = startLead(job);
     save(repo, job);
+    noteAgent(repo, job, job.pane, "orchestrator", "orchestrator");
     const lead = promptWithRetry(job.agent, leadPrompt(job));
     job.leadDelivery = lead.ok ? "ok" : "failed";
     if (!lead.ok) assertNotTrustBlocked(repo, job.kind === "pi" ? "pi" : "claude", job.pane, "the orchestrator");
@@ -2601,7 +2668,8 @@ async function cmdRun(args) {
 }
 
 function splitPane(fromPane, cwd, job, worker) {
-  const split = bk.split({ pane: fromPane, direction: "right", cwd, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker), ...guardEnvArgs(job.repo)] });
+  guardWorktree(job);
+  const split = bk.split({ pane: fromPane, direction: "right", cwd, env: [`PATH=${pathPrefix()}`, ...portEnvArgs(job), ...jobEnvArgs(job, worker)] });
   const pane = split.json?.result?.pane?.pane_id;
   if (!pane) herdrFail(split, "pane split");
   return pane;
@@ -2654,6 +2722,7 @@ function closeUnusedDuplicates(repo, job, name, requested, task, role) {
     const at = new Date().toISOString();
     worker.closed = at;
     worker.closedUnused = { at, reason: `never started working, no results/notes; replaced by ${name}` };
+    closeAgentRecord(repo, job, worker.pane);
     console.log(`closed unused duplicate worker ${worker.name} pane=${worker.pane} (replaced by ${name})`);
   }
 }
@@ -2904,6 +2973,7 @@ function cmdWorker(args) {
     console.error(doctorOnStartFailure(repo, job, `worker ${name}`));
     herdrFail(started, "worker start");
   }
+  noteAgent(repo, job, pane, name, role);
   const prompt = role === "verifier" ? verifierPrompt(job, String(name), String(task), alias, round) : workerPrompt(job, String(name), String(task), alias);
   const delivered = promptWithRetry(String(name), prompt);
   noteSession(repo, job, `${browserPrefix(job)}-${name}`);
@@ -3198,6 +3268,9 @@ function startSuccessor(repo, id, slot, log) {
     bk.close(pane);
     return rollback(trust ? trustMessage(repo, pane, `successor ${name}`).replace(/\n/g, " ") : `agent start ${name}: ${herdrDetail(started)}`);
   }
+  // The old pane's agent is retired (renamed, pane left open); the fresh one runs under the name.
+  closeAgentRecord(repo, job, slot.pane);
+  noteAgent(repo, job, pane, lead ? "orchestrator" : name, lead ? "orchestrator" : rec?.role);
   const record = { n: h.n, from, pane: slot.pane, sessionId: slot.sessionId, tokens: h.tokens, window: h.window, source: h.source, pct: h.pct, pctEnd: end ? pctOf(end.pct) : null, mode: h.mode, at, note: h.note };
   let prompt;
   if (lead) {
@@ -5330,7 +5403,8 @@ function cmdAutonomy(args) {
     // Called by the guard hooks. Exit 0 allows. A refusal prints why on stderr, is logged to the job's decisions.tsv, and exits 1.
     const action = args._[2];
     if (!action) fail("need: orka autonomy check <action>");
-    const jobId = flagValue(args, "job") || brand.env("JOB") || "";
+    // A pane without ORKA_JOB (a backend with no per-pane env) is found by its job worktree.
+    const jobId = flagValue(args, "job") || brand.env("JOB") || jobOfWorktree(repo, cwd);
     const branch = currentBranch(cwd);
     const mains = mainBranches(repo);
     let actions = [action];
@@ -6080,6 +6154,8 @@ function cmdResume(args) {
   const started = startAgent(name, pane, kind, alias, sessionId, job, { resume: mode === "resume", lead: true });
   assertNotTrustBlocked(repo, kind, pane, "the resumed orchestrator");
   if (!herdrOk(started)) herdrFail(started, `agent start (resume; the new pane ${pane} stays open)`);
+  if (old.pane && old.pane !== pane) closeAgentRecord(repo, job, old.pane);
+  noteAgent(repo, job, pane, "orchestrator", "orchestrator");
   const at = new Date().toISOString();
   // The record first, so the watcher follows the new pane.
   job.agent = name;

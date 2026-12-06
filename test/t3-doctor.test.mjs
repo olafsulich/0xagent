@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,7 +13,9 @@ const CRED_TOKEN = "full-access-SECRET-token";
 const DAY = 86400000;
 
 async function fakeServer(tools = doctor.T3_REQUIRED_TOOLS) {
+  const hits = [];
   const server = createServer(async (req, res) => {
+    hits.push(`${req.method} ${req.url}`);
     let raw = "";
     for await (const c of req) raw += c;
     if (req.method !== "POST") return res.writeHead(405).end();
@@ -24,7 +26,7 @@ async function fakeServer(tools = doctor.T3_REQUIRED_TOOLS) {
     res.writeHead(202).end();
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  return { url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
+  return { hits, url: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((r) => server.close(r)) };
 }
 
 function envWith(cred) {
@@ -118,16 +120,34 @@ test("t3 doctor: a missing t3 binary fails version and service status, and a hun
   }
 });
 
-test("orka doctor CLI: ORKA_T3_BIN empty prints no t3 lines even with a t3 on PATH; a fake bin prints the section", async () => {
-  const { spawnSync } = await import("node:child_process");
+test("orka doctor CLI: ORKA_T3_BIN empty prints no t3 lines even with a t3 on PATH; a fake bin probes only the configured fake server", async () => {
+  const { execFileSync, spawn, spawnSync } = await import("node:child_process");
+  const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
   const repo = mkdtempSync(join(tmpdir(), "orka-t3cli-"));
-  const { execFileSync } = await import("node:child_process");
   execFileSync("git", ["init", "-q", "-b", "main", repo], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
   const base = { ...process.env, PATH: `${join(import.meta.dirname, "fixtures", "t3-fake")}:${process.env.PATH}`, XDG_STATE_HOME: join(repo, "state") };
-  const orka = (env) => spawnSync(process.execPath, [join(import.meta.dirname, "..", "bin", "orka.mjs"), "doctor", "--cwd", repo], { encoding: "utf8", env });
-  spawnSync(process.execPath, [join(import.meta.dirname, "..", "bin", "orka.mjs"), "init", "--cwd", repo], { encoding: "utf8", env: base });
-  assert.ok(!/t3/i.test(orka({ ...base, ORKA_T3_BIN: "" }).stdout.replace(/\.orka|orka-t3cli/g, "")), "disabled: no t3 line");
-  const out = orka({ ...base, ORKA_T3_BIN: FAKE_T3, T3_FAKE_TOKEN: TOKEN }).stdout;
-  assert.match(out, /t3 version: 0\.0\.0-fake/);
-  assert.ok(!out.includes(TOKEN));
+  spawnSync(process.execPath, [ORKA, "init", "--cwd", repo], { encoding: "utf8", env: base });
+  const srv = await fakeServer();
+  try {
+    const cfg = join(repo, ".orka", "config.json");
+    writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), t3: { url: srv.url } }));
+    const orka = (env) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [ORKA, "doctor", "--cwd", repo], { env });
+      let out = "";
+      child.stdout.on("data", (d) => (out += d));
+      child.on("close", () => resolve(out));
+    });
+    const off = await orka({ ...base, ORKA_T3_BIN: "" });
+    assert.ok(!/\bt3 (version|mcp|token|tools|credential)/.test(off), "disabled: no t3 line");
+    assert.deepEqual(srv.hits, [], "disabled: the server was never touched");
+    const on = await orka({ ...base, ORKA_T3_BIN: FAKE_T3, T3_FAKE_TOKEN: TOKEN });
+    assert.match(on, /t3 version: 0\.0\.0-fake/);
+    assert.match(on, /ok {4}t3 mcp: .*reachable/);
+    assert.match(on, /ok {4}t3 tools: all 8 required tools/);
+    assert.ok(srv.hits.some((h) => h.endsWith("/mcp")), "the fake server received /mcp requests");
+    assert.ok(srv.hits.every((h) => h.endsWith("/mcp")));
+    assert.ok(!on.includes(TOKEN));
+  } finally {
+    await srv.close();
+  }
 });

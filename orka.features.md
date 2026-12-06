@@ -2,14 +2,11 @@
 
 ## General
 - Keep in mind:
-  - lib/t3/*.mjs is not scanned by npm run lint; run node --check lib/t3/*.mjs
-  - t3 start sends workspace default (no workspaceStrategy): unverified against a live server, t3e2e should confirm the thread runs in the project root
-  - the t3-code journal (`journalctl --user -u t3-code`) prints the service's startup token and pairing URL: never print that output, and filter it before showing journal lines
-  - t3 core: ORKA_T3_ADAPTER=<module exporting createT3Backend> replaces the t3 adapter in bin/orka.mjs (test seam, loaded at startup); tests use it so nothing reaches 127.0.0.1:3773
-  - t3 jobs have no job.pane: pane-keyed code (cleanup, status liveness, handoff, resume) does not work on t3 until job 8; the watcher and wakes do (see the t3 watch and wakes entry)
-  - orka done/stop run inside the lead thread on t3: the process's own T3CODE_THREAD_ID is settled/interrupted last, else interrupt kills orka mid-command
-  - npm test takes ~597s here, right at the 600s gate timeout; the first run was cancelled at the cap (also showed one browser-hygiene 'recorded pid' failure that passed on rerun)
   - The after-steer gap wake uses WAKE_GRACE_MS and wakeSeen key '<worker>#steer' so a thread that still shows settled just after a steer, or a transient herdr lookup failure, does not wake falsely
+  - Full npm test can exceed the 600s gate timeout when other workers run suites concurrently
+  - Status line now reads 'guard: min NMB, NMB per pane, max N panes' (set in bin/orka.mjs)
+  - Full npm test takes >10 min when other workers run suites at the same time; run test files alone with node --import ./scripts/hermetic-env.mjs --test <file>
+  - Closing the orchestrator on done means orka steer/wake follow-up rounds on done jobs no longer work (pane gone)
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall"). 2026-12-05 at 26a0fa8 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 1): `npm test` 586 pass, 0 fail, including test/backend-herdr.test.mjs, whose argv guard (no herdr argv or term.call in bin/orka.mjs or lib/watch.mjs) passes. 2026-12-05 at c6405c9 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 2): `npm test` 586 pass, 0 fail (results/verifier-5-npm-test.txt); greps for herdr argv and term.call outside lib/backend/ empty, lib/term.mjs unchanged since 7da7c10 (results/verifier-5-checks.txt). 2026-12-06 at 2d71c5a (verifier-4, job 20261206000100284-backend-choice-pick-hc-t, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/hc-backend.test.mjs, test/readme-docs.test.mjs, test/workspace-deps.test.mjs: 58 pass, 0 fail (results/verifier-4-regression.txt); the bin/orka.mjs herdr-argv and jobEnvArgs guards hold. 2026-12-06 at 636463468691217b568f26f44bf7fd554018a640 (verifier-4, job 20261206001740910-screen-caps-terminal-onl, round 1): test/backend-herdr.test.mjs, test/needs-input.test.mjs, test/ended-without-result.test.mjs, test/backend-choice.test.mjs, test/hc-backend.test.mjs: 70 pass, 0 fail in one run (results/verifier-4-targeted-tests.txt); the screen/keys grep guards in bin/orka.mjs and lib/watch.mjs hold (results/verifier-4-checks.txt). 2026-12-06 at 2168f5c (verifier-4, job 20261206003752091-agent-identity-hooks-fin, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/readme-docs.test.mjs, test/autonomy.test.mjs, test/hermetic-env.test.mjs: pass in the 90-test run (results/verifier-4-touched-features.txt); the jobEnvArgs and herdr-argv guards hold, and no GIT_CONFIG_* env reaches herdr calls (test/worktree-hooks-config.test.mjs)
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)
@@ -170,3 +167,12 @@
   - events/poll with a null cursor returns only the head: a raw run_settled event can be captured only by a poller started before the run
   - npm test takes over 10 min when other workers run tests at the same time, so the 600 s gate can cancel files
   - the steer-after-result wake (lib/wake.mjs steerAfterResult) also changes hc: a steered hc worker whose pane is gone wakes the orchestrator once per steer; proven by test/wake-after-steer.test.mjs only, not live
+
+## Stale-working wake gap (result written, pane still "working")
+- Reach: any hc job whose worker started a background shell (e.g. `until grep ... log`) and ended its turn; `hc ls` shows the worker `status: working`, `hc get <t>` shows `"msg":"1 shell still running"`.
+- Drive: `node --import ./scripts/hermetic-env.mjs --test test/wake-stale-working.test.mjs` (pure helper `staleWorking` in lib/wake.mjs).
+- Prove: verdict GAP, not covered by 720afbd/bd44b99. Evidence (ai-course job 20261206173055750-0003-worktree-setup-isol, read-only): builder-2 transcript last assistant 18:41:40Z + turn_duration 18:41:41Z; results/builder-2.json mtime 19:41:25 +0100; job.wakes null and no `wake` row in decisions.tsv through 22:02; first orchestrator action is the manual steer 20:29:37Z; `hc ls` t14 builder-2 status working, msg "1 shell still running", record title `until grep -q "Test Files\|ELIFECYCLE\|Tests " ...`; orchestrator was idle from 17:35Z so mode would have been "now". 720afbd only covers steer-after-result with hc status unknown (pane gone) or t3 settled; wakeTick (bin/orka.mjs) returns "waiting" for working and workersLive stays true. The watcher (pid 391011, started 17:31Z) also predates the 17:44Z merge, but the stuck status alone explains the miss. Fix: wakeTick calls `wake.staleWorking({status, resultPath: w.result, now})` and treats true as ended; test fails on bd44b99 (no export), passes with the fix (5/5). The bin/orka.mjs wiring is not applied here (lifecycle worker owns it).
+- Last verified: 2026-12-06 (worker wakegap): unit test only, not live.
+- Keep in mind:
+  - hc reports a pane `working` while any background shell record is running, even after the turn ended; the claude transcript's `turn_duration` system line is the true end
+  - the orchestrator is only woken by result key; a worker that ends this way is invisible until a manual steer

@@ -2,17 +2,11 @@
 
 ## General
 - Keep in mind:
-  - bin/orka.mjs must not build herdr argv or call term.call: test/backend-herdr.test.mjs fails on a ["pane|agent|workspace", ...] array there
-  - Core must reach screen/keys behaviour via backends.terminal(bk) (caps-gated), never bk.tail/keys/submit directly; test/backend-herdr.test.mjs enforces it statically
-  - Job worktrees carry core.hooksPath in config.worktree. git commands in them run orka's guard even without ORKA_JOB, and the job is found from the cwd
-  - Job worktrees carry core.hooksPath in config.worktree. Git there runs orka's guard even without ORKA_JOB, and the job is found from the cwd. hc and herdr panes also keep the GIT_CONFIG_* env
-  - ORKA_T3_BIN empty disables the doctor t3 section; npm test sets it via scripts/hermetic-env.mjs, plain node --test does not
-  - getToken must cache the refreshed token itself: the client calls getToken({refresh:true}) on each request that gets a 401, so a stateless getToken costs a refresh per request.
-  - npm test takes about 3 minutes; run it in the background.
-  - orka doctor t3 section mints a real 1h mcp-client session token each run (never printed)
-  - npm run lint only scans top-level bin/lib/test/scripts, so lib/t3/*.mjs is not syntax-checked by it
-  - fake t3 in test/fixtures/t3-fake/t3 logs argv to $T3_FAKE_LOG; tests pass bin and env explicitly
-  - test/rebrand.test.mjs greps bin/orka.mjs for 'function jobEnvArgs': keep that helper name
+  - lib/t3/*.mjs is not scanned by npm run lint; run node --check lib/t3/*.mjs
+  - t3 start sends workspace default (no workspaceStrategy): unverified against a live server, t3e2e should confirm the thread runs in the project root
+  - t3 core: ORKA_T3_ADAPTER=<module exporting createT3Backend> replaces the t3 adapter in bin/orka.mjs (test seam, loaded at startup); tests use it so nothing reaches 127.0.0.1:3773
+  - t3 jobs have no job.pane and no watcher yet: pane-keyed code (cleanup, status liveness, handoff, resume) does not work on t3 until jobs 7-8
+  - orka done/stop run inside the lead thread on t3: the process's own T3CODE_THREAD_ID is settled/interrupted last, else interrupt kills orka mid-command
 - Last verified: 2026-11-18 at 0962cc86ee9231ae066ffb1da7a47d367c08d4d0 (verifier 20261118230720259-stall-after-n-consecutiv, round 1): test/playbooks.test.mjs, test/feature-map.test.mjs, test/feature-map-keep.test.mjs: 26 pass, 0 fail (run inside a worktree whose path contains "stall"). 2026-12-05 at 26a0fa8 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 1): `npm test` 586 pass, 0 fail, including test/backend-herdr.test.mjs, whose argv guard (no herdr argv or term.call in bin/orka.mjs or lib/watch.mjs) passes. 2026-12-05 at c6405c9 (verifier 20261205230625165-backend-seam-herdr-hc-be, round 2): `npm test` 586 pass, 0 fail (results/verifier-5-npm-test.txt); greps for herdr argv and term.call outside lib/backend/ empty, lib/term.mjs unchanged since 7da7c10 (results/verifier-5-checks.txt). 2026-12-06 at 2d71c5a (verifier-4, job 20261206000100284-backend-choice-pick-hc-t, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/hc-backend.test.mjs, test/readme-docs.test.mjs, test/workspace-deps.test.mjs: 58 pass, 0 fail (results/verifier-4-regression.txt); the bin/orka.mjs herdr-argv and jobEnvArgs guards hold. 2026-12-06 at 636463468691217b568f26f44bf7fd554018a640 (verifier-4, job 20261206001740910-screen-caps-terminal-onl, round 1): test/backend-herdr.test.mjs, test/needs-input.test.mjs, test/ended-without-result.test.mjs, test/backend-choice.test.mjs, test/hc-backend.test.mjs: 70 pass, 0 fail in one run (results/verifier-4-targeted-tests.txt); the screen/keys grep guards in bin/orka.mjs and lib/watch.mjs hold (results/verifier-4-checks.txt). 2026-12-06 at 2168f5c (verifier-4, job 20261206003752091-agent-identity-hooks-fin, round 1): test/backend-herdr.test.mjs, test/rebrand.test.mjs, test/readme-docs.test.mjs, test/autonomy.test.mjs, test/hermetic-env.test.mjs: pass in the 90-test run (results/verifier-4-touched-features.txt); the jobEnvArgs and herdr-argv guards hold, and no GIT_CONFIG_* env reaches herdr calls (test/worktree-hooks-config.test.mjs)
 
 ## Stall detection (stallOf, --stall-after, verifier class sweep)

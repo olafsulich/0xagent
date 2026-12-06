@@ -6,7 +6,7 @@ Orka starts and drives every pane through a terminal backend:
 |---|---|---|
 | `hc` (default) | herdr-core (`hc`, 0.1.13+), the runtime behind the Herdr desktop app | `hc ls`, and the Herdr app on any machine that has this host added |
 | `herdr` (deprecated) | the herdr TUI server (`herdr` 0.9) | the herdr TUI (`herdr agent list`) |
-| `t3` (not built yet) | the `t3 service` (T3 Code), driven over its MCP endpoint | refused at start for now; see [t3](#t3-not-built-yet) |
+| `t3` (`--kind claude` only) | the `t3 service` (T3 Code), driven over its MCP endpoint | the T3 app: one project per job, one thread per agent; see [t3](#t3-claude-lead-and-workers-as-t3-threads) |
 
 The two do not share agents: a job started on herdr is invisible in the Herdr app, and one started on hc is invisible in the herdr TUI.
 
@@ -25,15 +25,33 @@ Pick a backend per job with `--backend hc|t3|herdr` on `orka new` or `orka run`.
 
 `herdr` stays accepted but is deprecated: it is the fallback to the herdr TUI for jobs already running there and for Pi older than 1.1.0, and will go away.
 
-### t3 (not built yet)
+### t3: claude lead and workers as T3 threads
 
-`t3` is accepted by the parser (flag, `ORKA_BACKEND` and config), but `orka run` refuses it at start with:
+`t3` runs `--kind claude` jobs only. `orka new --backend t3` and `orka run --backend t3` (and `ORKA_BACKEND=t3` or the config) refuse any other kind with `the t3 backend runs --kind claude jobs only; this job is kind pi (docs/backends.md)`. `orka run` also refuses, before a worktree, port or thread exists, when the t3 server is not reachable. orka never starts the t3 server.
 
-```
-the t3 backend is not built yet (docs/backends.md)
-```
+What each command does on a t3 job (`job.backend` is `t3`):
 
-`job.t3` is an optional job field reserved for the t3 backend; it is empty for now.
+| Command | On t3 |
+|---|---|
+| `orka run` | creates the worktree, then `openGroup`: the worktree becomes one T3 project (`job.t3.projectId`) and `<worktree>/.claude/settings.local.json` gets orka's hooks (see below); then `start`: the lead is a thread whose first message is the lead prompt. `job.lead.threadId` and `<job>/agents.json` (thread id -> `{ worker: "orchestrator", role, backend: "t3", threadId }`) record it. There is no pane, so `job.pane` stays empty and no watcher starts yet. |
+| `orka worker` | one more thread in the same project (`openGroup` ran once per job), its first message the worker or verifier prompt. `job.workers[].threadId` and an `agents.json` entry (`{ worker, role }`) record it. A worker name only has to be unique within the job. `--pane` is refused. |
+| `orka steer` | `prompt` into the lead's thread (or `--to <worker>`'s) with delivery `steer`: T3 queues it behind the running turn, so there is no inbox hop. A refused prompt fails the command and is recorded as a failed steer. A finished t3 job is not steered: its threads are archived. |
+| `orka stop` | interrupts every live thread (once each) and nothing else: no close, no archive, so the threads stay open in the T3 app and the job can resume. |
+| `orka done` | after the job is marked done or failed (`--give-up` too), `closeGroup` over every thread of the job: lead, workers, verifier, retired leads and every thread in `agents.json`. Each thread is interrupted when still working, then archived. History stays: no thread delete, no `t3 project remove`. `--keep` skips it. |
+
+`orka done` runs inside the lead's own thread, and interrupting that thread ends the process. So `orka done` and `orka stop` settle the thread they run in (`T3CODE_THREAD_ID`) last, after the job record, the finish wake and the cleanup output are written.
+
+`orka resume` does not reattach t3 threads yet, and the watcher, needs-input and handoff on t3 are later work: a t3 job runs without a watcher for now.
+
+#### Permissions: settings.local.json and the allow-all hook
+
+A headless MCP credential can launch only `approval-required` threads, and Claude ignores `permissions.allow: ["*"]` and the worktree's `defaultMode`. So `openGroup` writes `<worktree>/.claude/settings.local.json` (listed in `.git/info/exclude`, never committed; the handoff skill is copied to `<worktree>/.claude/skills`) with:
+
+- the PostToolUse handoff hook and the SessionStart identity hook (a T3 thread gets no env, only `T3CODE_THREAD_ID`, which `agents.json` resolves);
+- the lead guard as a PreToolUse hook on `Edit|Write|...`: it still blocks, because Claude ranks a block above an allow;
+- the **allow-all PreToolUse hook on `*`**, which answers `permissionDecision: "allow"` for every tool call, so nothing prompts.
+
+The T3 app still labels such a thread **Supervised** (it is `approval-required`) although nothing prompts. When Olaf's full-access credential exists (`$XDG_STATE_HOME/orka-t3/full-access.json`, see the credential picker below), threads are launched `full-access` instead; the hook stays and is harmless.
 
 The t3 settings live in a `t3` block in `.orka/config.json`:
 

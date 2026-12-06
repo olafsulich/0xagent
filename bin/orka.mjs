@@ -36,6 +36,12 @@ import * as watch from "../lib/watch.mjs";
 
 // The job's backend adapter (lib/backend/); useBackend / assignBackend select it.
 let bk = backends.adapter({ env: paneEnv });
+// True while bk is the t3 adapter. Every t3 call is async (a Promise), so the t3 paths await them and the
+// terminal paths (hc, herdr) keep their synchronous calls untouched.
+let bkIsT3 = false;
+// Test seam: ORKA_T3_ADAPTER=<module> replaces the t3 adapter with that module's createT3Backend (tests inject
+// a fake; nothing in production sets it). Loaded once, up front, because load() selects the backend synchronously.
+const T3_SEAM = brand.env("T3_ADAPTER") ? await import(pathToFileURL(resolve(brand.env("T3_ADAPTER"))).href) : null;
 
 const ORKA = fileURLToPath(import.meta.url);
 // Defaults only. A claude job stores the aliases it will actually run.
@@ -464,8 +470,45 @@ function load(repo, id) {
 // here: nothing runs on a queued job, and orka run refuses it (assignBackend).
 function useBackend(job) {
   let name = job?.backend || (job?.status === "queued" ? queuedBackend(job) : "herdr");
+  if (name === "t3" && job?.status !== "queued") {
+    // A running t3 job always talks to t3. Without an adapter every t3 command fails (needT3) instead of
+    // reaching a terminal backend.
+    try {
+      bk = selectT3(job.repo);
+      bkIsT3 = true;
+      t3Missing = false;
+      return;
+    } catch {
+      t3Missing = true;
+      bkIsT3 = false;
+      bk = backends.select(backends.DEFAULT_BACKEND, { env: paneEnv });
+      return;
+    }
+  }
+  bkIsT3 = false;
   if (!backends.BACKENDS.includes(name)) name = backends.DEFAULT_BACKEND;
   bk = backends.select(name, { env: paneEnv });
+}
+
+const T3_ONLY_CLAUDE = (kind) => `the t3 backend runs --kind claude jobs only; this job is kind ${kind} (docs/backends.md)`;
+
+// The t3 adapter (lib/backend/t3.mjs, or the test seam) for a repo: its t3 config block, orka's env.
+function selectT3(repo) {
+  const config = backends.t3Config(readRepoConfig(repo).t3, `${brand.stateDirName(repo)}/config.json`);
+  const opts = { env: paneEnv(), config };
+  if (T3_SEAM) return T3_SEAM.createT3Backend(opts);
+  try {
+    return backends.select("t3", opts);
+  } catch {
+    fail(backends.T3_NOT_BUILT);
+  }
+}
+
+// A t3 job whose adapter is missing: the commands that need t3 call needT3() and fail with T3_NOT_BUILT.
+let t3Missing = false;
+
+function needT3() {
+  if (t3Missing || !bkIsT3) fail(backends.T3_NOT_BUILT);
 }
 
 function queuedBackend(job) {
@@ -491,9 +534,19 @@ function backendChoice(repo, flag) {
 
 // Records the job's backend once, before orka run starts anything: run --backend, else the one orka new
 // stored (job.backend), else ORKA_BACKEND > config > hc. job.t3 stays unset: no t3 adapter exists yet.
-function assignBackend(job, repo = job.repo, flag = "") {
+async function assignBackend(job, repo = job.repo, flag = "") {
   const { name } = backendChoice(repo, flag || job.backend || "");
-  if (name === "t3") fail(backends.T3_NOT_BUILT);
+  if (name === "t3") {
+    if (job.kind !== "claude") fail(T3_ONLY_CLAUDE(job.kind));
+    const selected = selectT3(repo);
+    const reach = await selected.reachable();
+    if (!reach.ok) fail(String(reach.why || "the t3 server is not reachable").replace("<id>", job.id));
+    job.backend = "t3";
+    bk = selected;
+    bkIsT3 = true;
+    return;
+  }
+  bkIsT3 = false;
   if (name === "hc" && job.kind === "pi") {
     const version = term.piVersion({ ...process.env, PATH: pathPrefix() });
     if (!term.piReportsStatus(version)) fail(term.piTooOld(version, job.id));
@@ -1481,10 +1534,11 @@ function agentRole(role) {
   return role === "orchestrator" || role === "verifier" ? role : "worker";
 }
 
-function noteAgent(repo, job, pane, worker, role) {
-  if (!pane) return;
+function noteAgent(repo, job, pane, worker, role, threadId = "") {
+  const key = threadId || pane;
+  if (!key) return;
   try {
-    agentsMap.recordAgent(jobDir(repo, job.id), String(pane), { worker: String(worker), role: agentRole(role), backend: job.backend || "herdr", pane: String(pane) });
+    agentsMap.recordAgent(jobDir(repo, job.id), String(key), { worker: String(worker), role: agentRole(role), backend: job.backend || "herdr", ...(threadId ? { threadId: String(threadId) } : { pane: String(pane) }) });
   } catch (err) {
     console.error(`warning: agents.json not written for ${worker}: ${err.message}`);
   }
@@ -1663,11 +1717,12 @@ function herdrAgentExists(name, names) {
 // First of base, base-2, base-3... that no worker of this job and no herdr agent holds.
 function freeWorkerName(job, base, taken = []) {
   const used = new Set([...(job.workers || []).map((w) => w.name), ...taken]);
-  const names = herdrAgentNames();
+  // t3 thread titles need not be unique across jobs: only this job's own workers hold a name.
+  const names = bkIsT3 ? new Set() : herdrAgentNames();
   for (let n = 1; n < 1000; n++) {
     const candidate = n === 1 ? base : `${base}-${n}`;
     if (candidate.length > 32 || used.has(candidate)) continue;
-    if (!herdrAgentExists(candidate, names)) return candidate;
+    if (bkIsT3 || !herdrAgentExists(candidate, names)) return candidate;
   }
   fail(`no free worker name for "${base}"`);
 }
@@ -2408,7 +2463,7 @@ async function cmdNew(args) {
   const repo = requireRepo(args.cwd || process.cwd());
   // Validated now; only a --backend is stored. Without one the job resolves ORKA_BACKEND > config > hc at run.
   const backendFlag = flagValue(args, "backend");
-  backendChoice(repo, backendFlag);
+  if (backendChoice(repo, backendFlag).name === "t3" && kind !== "claude") fail(T3_ONLY_CLAUDE(kind));
   const spec = "spec" in args ? resolveSpec(repo, flagValue(args, "spec")) : null;
   const title = args.title || spec?.parsed.title || spec?.feature;
   const goal = spec ? [typeof args.goal === "string" ? args.goal.trim() : "", specs.specIntake(spec.parsed, spec.rel, spec.commit)].filter(Boolean).join("\n\n") : args.goal;
@@ -2607,6 +2662,28 @@ function startLead(job) {
   herdrFail(last, "agent start");
 }
 
+// The lead on t3: the job worktree becomes a T3 project (openGroup writes the worktree's
+// .claude/settings.local.json hooks), the lead a thread of it with the first prompt as its first message.
+// There is no pane, so job.pane stays empty; the thread id lives on job.lead and in agents.json.
+async function startLeadT3(repo, job) {
+  guardWorktree(job);
+  const group = await bk.openGroup({ worktree: job.worktree, jobDir: jobDir(repo, job.id), jobId: job.id, title: job.title });
+  if (!group?.projectId) fail("t3 openGroup returned no projectId");
+  job.t3 = { ...(job.t3 || {}), projectId: group.projectId };
+  save(repo, job);
+  const name = agentName(job.id);
+  assertAgentName(name);
+  const alias = job.orchestratorModel || job.model;
+  if (!alias) fail("job has no orchestratorModel");
+  const started = await bk.start({ projectId: group.projectId, title: "orchestrator", role: "orchestrator", worker: "orchestrator", model: alias, prompt: leadPrompt(job), clientRequestId: `${job.id}-orchestrator` });
+  if (!started?.threadId) fail("t3 start returned no threadId");
+  job.agent = name;
+  job.lead = { ...(job.lead || {}), threadId: started.threadId, ...(started.runtimeMode ? { runtimeMode: started.runtimeMode } : {}) };
+  job.leadDelivery = "ok";
+  save(repo, job);
+  noteAgent(repo, job, "", "orchestrator", "orchestrator", started.threadId);
+}
+
 async function cmdRun(args) {
   if ("model" in args) fail("use --orchestrator-model and --worker-model on orka run, not --model");
   allowFlags(args, ["cwd", "dry-run", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "ui", "playbook", "no-gate", "backend"]);
@@ -2617,7 +2694,7 @@ async function cmdRun(args) {
   if (job.status !== "queued") fail(`job ${id} is ${job.status}, not queued`);
   const backendFlag = flagValue(args, "backend");
   // Refuse a bad or unbuilt backend before ports, worktree or panes are touched.
-  if (backendChoice(repo, backendFlag || job.backend || "").name === "t3") fail(backends.T3_NOT_BUILT);
+  if (backendChoice(repo, backendFlag || job.backend || "").name === "t3" && job.kind !== "claude") fail(T3_ONLY_CLAUDE(job.kind));
   assignClaudeModels(job, args);
   const playbook = parsePlaybook(args);
   if (playbook) job.playbook = playbook;
@@ -2631,30 +2708,33 @@ async function cmdRun(args) {
     printDryRun(repo, job);
     return;
   }
-  assignBackend(job, repo, backendFlag);
+  await assignBackend(job, repo, backendFlag);
   save(repo, job);
   try {
     job.worktree = addWorktree(repo, job);
     setupDeps(repo, job);
     save(repo, job);
     ensureJobDir(repo, id);
-    const place = createWorkspace(job);
-    job.pane = place.pane;
-    job.workspace = place.workspace;
-    save(repo, job);
-    job.agent = startLead(job);
-    save(repo, job);
-    noteAgent(repo, job, job.pane, "orchestrator", "orchestrator");
-    const lead = promptWithRetry(job.agent, leadPrompt(job));
-    job.leadDelivery = lead.ok ? "ok" : "failed";
-    if (!lead.ok) assertNotTrustBlocked(repo, job.kind === "pi" ? "pi" : "claude", job.pane, "the orchestrator");
-    if (!lead.ok) fail(`orchestrator prompt not delivered: ${lead.reason}`);
+    if (bkIsT3) await startLeadT3(repo, job);
+    else {
+      const place = createWorkspace(job);
+      job.pane = place.pane;
+      job.workspace = place.workspace;
+      save(repo, job);
+      job.agent = startLead(job);
+      save(repo, job);
+      noteAgent(repo, job, job.pane, "orchestrator", "orchestrator");
+      const lead = promptWithRetry(job.agent, leadPrompt(job));
+      job.leadDelivery = lead.ok ? "ok" : "failed";
+      if (!lead.ok) assertNotTrustBlocked(repo, job.kind === "pi" ? "pi" : "claude", job.pane, "the orchestrator");
+      if (!lead.ok) fail(`orchestrator prompt not delivered: ${lead.reason}`);
+    }
     job.status = "running";
     job.started = new Date().toISOString();
     save(repo, job);
     startWatcher(repo, job);
   } catch (err) {
-    if (job.worktree || job.pane || job.agent) {
+    if (job.worktree || job.pane || job.agent || job.t3?.projectId) {
       console.error(doctorOnStartFailure(repo, job, "the orchestrator"));
       try {
         const wake = await markTerminal(repo, job, "failed", err.message);
@@ -2669,7 +2749,8 @@ async function cmdRun(args) {
   const portNote = job.port != null ? ` port=${job.port}` : "";
   const extra = (job.kind === "claude" ? ` role=orchestrator model=${job.orchestratorModel} worker=${job.workerModel} verifier=${job.verifierModel || job.workerModel}` : " role=orchestrator kind=pi") + portNote;
   const backendNote = job.backend === "hc" ? ` backend=hc terminal=${agentInfo(job.agent).terminal_id || "?"}` : "";
-  console.log(`${id} running pane=${job.pane} agent=${job.agent} branch=${job.branch} worktree=${job.worktree}${extra}${backendNote}`);
+  if (bkIsT3) console.log(`${id} running backend=t3 thread=${job.lead.threadId} project=${job.t3.projectId} agent=${job.agent} branch=${job.branch} worktree=${job.worktree}${extra}`);
+  else console.log(`${id} running pane=${job.pane} agent=${job.agent} branch=${job.branch} worktree=${job.worktree}${extra}${backendNote}`);
 }
 
 function splitPane(fromPane, cwd, job, worker) {
@@ -2893,7 +2974,7 @@ function gatePromptLine(job) {
   return `2. orka already ran the static gates for this round (gate round ${g.round}: ${g.verdict}${g.warnings?.length ? `, pre-existing on base: ${g.warnings.join(", ")}` : ""}); see orka digest ${job.id}. Do not re-run them; spend the round on the acceptance criteria.`;
 }
 
-function cmdWorker(args) {
+async function cmdWorker(args) {
   if ("orchestrator-model" in args || "worker-model" in args) {
     fail("use --model to override a worker; the job default is workerModel (verifierModel for --role verifier)");
   }
@@ -2928,12 +3009,17 @@ function cmdWorker(args) {
     if (role === "verifier") for (const l of gatePlanLines(repo, job, String(task), args.accept)) console.log(l);
     console.log(`worktree: ${wt}`);
     console.log("layout: shared worktree");
+    if (bkIsT3) {
+      console.log(`thread: t3 start in project ${job.t3?.projectId || "<project>"} title=${first} role=${role}${alias ? ` model=${alias}` : ""}`);
+      return;
+    }
     console.log(`split: herdr pane split --pane ${q(job.pane || "<orchestrator-pane>")} --direction right --cwd ${q(wt)} --no-focus`);
     console.log(`spawn: herdr ${sh(startArgs(first, args.pane || "<pane>", kind, alias, "<session-id>"))}`);
     console.log(`pane: ${paneCommand(alias)}`);
     return;
   }
-  if (!job.pane || !job.agent || !job.worktree) fail("orchestrator is not running");
+  if (bkIsT3) needT3();
+  if (!(bkIsT3 ? job.lead?.threadId && job.t3?.projectId : job.pane) || !job.agent || !job.worktree) fail("orchestrator is not running");
   if (job.status !== "running") fail(`job ${id} is ${job.status}, not running`);
   if (role === "verifier") {
     // The static gates run first: a red gate starts no verifier; a passing single-command acceptance replaces it.
@@ -2953,13 +3039,16 @@ function cmdWorker(args) {
     snapshotChecks(repo, job, round);
     reapPreviousVerifier(job);
   }
+  if (bkIsT3 && args.pane) fail("--pane is for terminal backends; a t3 worker is a thread of the job's project");
   const ownPane = !args.pane;
-  const pane = args.pane ? String(args.pane) : splitPane(job.pane, job.worktree, job, first);
+  const pane = bkIsT3 ? "" : args.pane ? String(args.pane) : splitPane(job.pane, job.worktree, job, first);
   let name = first;
   const tried = [];
   let started;
-  const sessionId = randomUUID();
-  for (;;) {
+  let threadId = "";
+  // t3 pins no session id: the agent's first hook call records it in agents.json.
+  const sessionId = bkIsT3 ? "" : randomUUID();
+  while (!bkIsT3) {
     started = startAgent(name, pane, kind, alias, sessionId, job, { verifier: role === "verifier" });
     const failed = started.code !== 0 || started.json?.error;
     if (trustBlocked(kind, pane)) {
@@ -2971,27 +3060,42 @@ function cmdWorker(args) {
     tried.push(name);
     name = freeWorkerName(job, String(requested), tried);
   }
-  if (started.code !== 0 || started.json?.error) {
+  if (!bkIsT3 && (started.code !== 0 || started.json?.error)) {
     // The pane was split just now and never held an agent: close only that one.
     if (ownPane) bk.close(pane);
     console.error(doctorOnStartFailure(repo, job, `worker ${name}`));
     herdrFail(started, "worker start");
   }
-  noteAgent(repo, job, pane, name, role);
   const prompt = role === "verifier" ? verifierPrompt(job, String(name), String(task), alias, round) : workerPrompt(job, String(name), String(task), alias);
-  const delivered = promptWithRetry(String(name), prompt);
+  let delivered;
+  if (bkIsT3) {
+    // The thread's first message is the prompt: a started thread is a delivered one.
+    try {
+      started = await bk.start({ projectId: job.t3.projectId, title: String(name), role: agentRole(role), worker: String(name), model: alias, prompt, clientRequestId: `${job.id}-${name}` });
+    } catch (err) {
+      console.error(doctorOnStartFailure(repo, job, `worker ${name}`));
+      fail(`worker start failed:\n${String(err?.message || err).slice(0, 800)}`);
+    }
+    if (!started?.threadId) fail("t3 start returned no threadId");
+    threadId = started.threadId;
+    noteAgent(repo, job, "", name, role, threadId);
+    delivered = { ok: true };
+  } else {
+    noteAgent(repo, job, pane, name, role);
+    delivered = promptWithRetry(String(name), prompt);
+  }
   noteSession(repo, job, `${browserPrefix(job)}-${name}`);
   job.workers = job.workers || [];
   job.workers.push({
     delivery: delivered.ok ? "ok" : "failed",
     ...(delivered.ok ? {} : { deliveryReason: delivered.reason }),
     name: String(name),
-    pane,
+    ...(bkIsT3 ? { threadId } : { pane }),
     kind,
     model: alias,
     role,
     task: String(task),
-    sessionId,
+    ...(bkIsT3 ? {} : { sessionId }),
     startedAt: new Date().toISOString(),
     result: role === "verifier" ? verifierResultPath(repo, job.id) : join(jobDir(repo, job.id), "results", `${name}.json`),
     note: join(jobDir(repo, job.id), "notes", `${name}.txt`),
@@ -3008,7 +3112,7 @@ function cmdWorker(args) {
   closeUnusedDuplicates(repo, job, String(name), String(requested), String(task), role);
   save(repo, job);
   if (name !== String(requested)) console.log(`name ${requested} was taken, using ${name}`);
-  console.log(`${id} worker ${name} pane=${pane} kind=${kind}${alias ? ` model=${alias}` : ""}${role === "verifier" ? ` role=verifier round=${round}` : ""} worktree=${job.worktree}`);
+  console.log(`${id} worker ${name} ${bkIsT3 ? `thread=${threadId}` : `pane=${pane}`} kind=${kind}${alias ? ` model=${alias}` : ""}${role === "verifier" ? ` role=verifier round=${round}` : ""} worktree=${job.worktree}`);
 }
 
 function guardLimitsOf(repo) {
@@ -4011,7 +4115,45 @@ function steerInbox(repo, job, target, message) {
   console.log(delivery === "delivered" ? `steered ${id}${lead ? "" : ` (${target})`}` : `steer for ${target} queued in the inbox (${name} is ${status}); delivered at its next tool call, or by the watcher once idle`);
 }
 
-function cmdSteer(args) {
+// A steer on t3: straight into the thread with delivery "steer" (T3 queues it behind the running turn).
+// There is no inbox hop and no idle poll: T3 holds the message.
+async function steerT3(repo, job, target, message) {
+  needT3();
+  const id = job.id;
+  const lead = target === "orchestrator";
+  const rec = lead ? job.lead : (job.workers || []).filter((w) => w.name === target && !w.retired).at(-1);
+  if (!lead && !rec) fail(`job ${id} has no live worker named ${target}`);
+  if (!rec?.threadId) fail(`${lead ? "the orchestrator" : target} has no t3 thread recorded; not steered`);
+  const from = brand.env("JOB") ? "orchestrator" : "olaf";
+  const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `orka inbox: a message for you from the ${from}:\n${message}`;
+  const sent = await t3Prompt(rec.threadId, text, "steer");
+  const now = new Date().toISOString();
+  job.steers = job.steers || [];
+  job.steers.push({ at: now, message, ...(lead ? {} : { to: target }), from, delivery: sent.ok ? "delivered" : "failed", ...(sent.ok ? {} : { deliveryReason: sent.reason }) });
+  if (!sent.ok) {
+    save(repo, job);
+    fail(`steer not delivered: ${sent.reason}`);
+  }
+  if (lead) job.steered = now;
+  job.updated = now;
+  save(repo, job);
+  appendDecision(repo, id, ["steer", `steer ${target}`, message.slice(0, 200), rec.threadId, "delivered to the t3 thread (steer)"]);
+  console.log(`steered ${id}${lead ? "" : ` (${target})`}`);
+}
+
+// bk.prompt on t3: { ok, reason }. delivered false is a refusal; true and null (T3 took it) both count.
+async function t3Prompt(threadId, text, delivery) {
+  try {
+    const got = await bk.prompt(threadId, text, { delivery });
+    // The adapter reports a T3 error as delivered false plus error instead of throwing.
+    if (got?.delivered === false) return { ok: false, reason: `t3 thread ${threadId} did not take the prompt (${got.delivery || delivery})${got.error ? `: ${String(got.error?.message || got.error).replace(/\s+/g, " ").slice(0, 200)}` : ""}` };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err).replace(/\s+/g, " ").slice(0, 200) };
+  }
+}
+
+async function cmdSteer(args) {
   allowFlags(args, ["cwd", "to"]);
   const id = args._[1];
   const message = args._.slice(2).join(" ").trim();
@@ -4021,19 +4163,24 @@ function cmdSteer(args) {
   if (args.to !== undefined) {
     if (typeof args.to !== "string" || !args.to.trim()) fail("--to needs a worker name");
     if (job.status !== "running") fail(`${id} is ${job.status}; a worker steer needs a running job`);
-    return steerInbox(repo, job, String(args.to).trim(), message);
+    return bkIsT3 ? steerT3(repo, job, String(args.to).trim(), message) : steerInbox(repo, job, String(args.to).trim(), message);
   }
-  if (job.status === "running" && job.agent) return steerInbox(repo, job, "orchestrator", message);
+  if (job.status === "running" && job.agent) return bkIsT3 ? steerT3(repo, job, "orchestrator", message) : steerInbox(repo, job, "orchestrator", message);
   const finished = FINISH_STATUSES.has(job.status);
   const awaiting = job.status === AWAITING;
   const inReview = job.status === REVIEW;
   if ((job.status !== "running" && !finished && !awaiting && !inReview) || !job.agent) fail(`${id} is ${job.status}; not steered`);
+  if (bkIsT3) {
+    needT3();
+    if (finished) fail(`${id} is ${job.status}; orka done archived its t3 threads, so a finished t3 job is not steered`);
+    if (!job.lead?.threadId) fail(`${id} has no t3 orchestrator thread recorded; not steered`);
+  }
   // A finished job can be steered while its orchestrator pane is still open:
   // that starts a follow-up round, and the next orka done sends the wake again.
-  if (finished && (job.workspaceClosed || !agentExists(job.agent))) {
+  if (!bkIsT3 && finished && (job.workspaceClosed || !agentExists(job.agent))) {
     fail(`${id} is ${job.status} and its orchestrator pane is gone; not steered`);
   }
-  if ((awaiting || inReview) && !agentExists(job.agent)) fail(paneGone(id, "not steered"));
+  if (!bkIsT3 && (awaiting || inReview) && !agentExists(job.agent)) fail(paneGone(id, "not steered"));
   if (finished) restoreWorktree(repo, job);
   const digest = renderDigest(digestView(job), collectDigestFiles(repo, job));
   // At the gate a steer revises the plan: the orchestrator rewrites approach.md and proposes again.
@@ -4043,7 +4190,7 @@ function cmdSteer(args) {
     : inReview
       ? `Review: Olaf asks for changes before he signs off. No sign-off yet; do not run orka done.\n${message}\nMake the changes (workers, then the verifier again), rewrite summary.txt, run orka review ${id} again, and wait.`
       : message;
-  const sent = promptWithRetry(job.agent, steerText(digest, text), awaiting || inReview ? { readyStatuses: GATE_READY } : {});
+  const sent = bkIsT3 ? await t3Prompt(job.lead.threadId, steerText(digest, text), "steer") : promptWithRetry(job.agent, steerText(digest, text), awaiting || inReview ? { readyStatuses: GATE_READY } : {});
   const now = new Date().toISOString();
   if (!sent.ok) {
     job.steers = job.steers || [];
@@ -4091,6 +4238,69 @@ function interrupt(name) {
   return first.code === 0 && second.code === 0 && !first.json?.error && !second.json?.error;
 }
 
+// Every t3 thread of a job, deduplicated: the lead, every worker and verifier, the retired leads, and the
+// threads agents.json knows. The thread this process runs in (T3CODE_THREAD_ID) comes last, because
+// interrupting it ends orka itself.
+function t3ThreadIds(repo, job) {
+  const ids = [job.lead?.threadId, ...(job.workers || []).map((w) => w.threadId), ...(job.retiredLeads || []).map((r) => r.threadId)];
+  for (const rec of Object.values(agentsMap.readAgents(jobDir(repo, job.id)))) ids.push(rec?.threadId);
+  const own = process.env.T3CODE_THREAD_ID;
+  const all = [...new Set(ids.filter(Boolean).map(String))];
+  return own && all.includes(own) ? [...all.filter((t) => t !== own), own] : all;
+}
+
+// orka stop on t3: interrupt each live thread once. { lead, leadSettled, error, own }. The thread this
+// process runs in is not interrupted here (that ends orka): it is returned as own, for the end of the command.
+async function interruptT3(repo, job) {
+  const ids = t3ThreadIds(repo, job);
+  const leadId = job.lead?.threadId ? String(job.lead.threadId) : "";
+  const own = process.env.T3CODE_THREAD_ID && ids.includes(process.env.T3CODE_THREAD_ID) ? process.env.T3CODE_THREAD_ID : "";
+  const out = { lead: false, leadSettled: false, error: "", own };
+  for (const threadId of ids) {
+    const closed = (job.workers || []).some((w) => w.threadId === threadId && w.closed);
+    if (closed) continue;
+    if (threadId === own) {
+      if (threadId === leadId) out.lead = true;
+      continue;
+    }
+    try {
+      await bk.interrupt(threadId);
+      if (threadId === leadId) out.lead = true;
+    } catch (err) {
+      if (threadId !== leadId) continue;
+      out.error = String(err?.message || err).replace(/\s+/g, " ").slice(0, 200);
+      try {
+        const st = await bk.status(threadId);
+        out.leadSettled = ["settled", "stopped", "error"].includes(st?.state);
+      } catch {
+        // unreachable: not settled
+      }
+    }
+  }
+  return out;
+}
+
+// orka done on t3: settle every thread of the job (interrupt if still working, then archive; the
+// adapter never deletes a thread or removes the project). The ids are recorded first.
+async function settleT3(repo, job, { keep = false } = {}) {
+  if (keep || job.keep) {
+    console.log(`cleanup: kept the t3 threads of ${job.id} (--keep); they are not archived`);
+    return;
+  }
+  const threadIds = t3ThreadIds(repo, job);
+  if (!threadIds.length) return;
+  job.t3 = { ...(job.t3 || {}), settled: { at: new Date().toISOString(), threadIds } };
+  save(repo, job);
+  console.log(`cleanup: settling ${threadIds.length} t3 thread(s) (interrupt, then archive)`);
+  try {
+    const got = await bk.closeGroup({ threadIds });
+    // closeGroup continues past a failing thread and reports it; the others are archived.
+    for (const e of Array.isArray(got?.errors) ? got.errors : []) console.error(`warning: t3 thread ${e?.threadId || "?"} not archived: ${String(e?.error?.message || e?.error || e?.message || e).replace(/\s+/g, " ").slice(0, 200)}`);
+  } catch (err) {
+    console.error(`warning: t3 threads not all archived: ${String(err?.message || err).slice(0, 300)}`);
+  }
+}
+
 async function cmdStop(args) {
   allowFlags(args, ["cwd", "dry-run", "keep"]);
   const id = args._[1];
@@ -4116,7 +4326,19 @@ async function cmdStop(args) {
     return;
   }
   let how = "recorded";
-  if (live) {
+  let ownThread = "";
+  if (live && bkIsT3) {
+    // Interrupt only: no archive, no close, so the threads stay open and the job can resume.
+    needT3();
+    if (!job.lead?.threadId) how = "no thread recorded";
+    else {
+      const stopped = await interruptT3(repo, job);
+      if (stopped.lead) how = "interrupted";
+      else if (stopped.leadSettled) how = "agent already gone";
+      else fail(`could not stop ${id}; job left running (${stopped.error || "recorded"})`);
+      ownThread = stopped.own;
+    }
+  } else if (live) {
     let ok = false;
     if (job.agent) {
       const lead = interrupt(job.agent);
@@ -4139,6 +4361,7 @@ async function cmdStop(args) {
   console.log(`stopped ${id} (${how}): ${reason}`);
   console.log(finishLine(wake));
   releaseJob(repo, job, { keep: args.keep });
+  if (ownThread) await bk.interrupt(ownThread).catch(() => {});
 }
 
 // First evidence line per failing check, from this job's verifier result files (current and archived rounds).
@@ -4298,6 +4521,8 @@ async function cmdDone(args) {
     console.log(`lessons: failed (${err?.message || err}); the job status stands`);
   }
   releaseJob(repo, job, { keep: args.keep });
+  // Last: the lead's own thread runs this command, and interrupting it ends this process.
+  if (bkIsT3) await settleT3(repo, job, { keep: args.keep });
 }
 
 function webhookExit(result) {
@@ -5157,7 +5382,7 @@ function backendDoctorCheck(repo) {
   }
   const got = backends.resolveBackend({ env: process.env, config, configLabel, strict: false });
   if (got.error) errors.push(got.error);
-  return doctor.backendCheck({ sources: got.sources, error: errors.join("; "), built: backends.BACKENDS });
+  return doctor.backendCheck({ sources: got.sources, error: errors.join("; "), built: [...backends.BACKENDS, "t3"] });
 }
 
 // The temp folder's filesystem: the longest mount point in <proc>/mounts that holds tmpdir().
@@ -6154,6 +6379,7 @@ function cmdResume(args) {
     fail(`${id} is ${job.status}; orka resume only reattaches a running, ${AWAITING} or ${REVIEW} job${why}`);
   }
   if (!job.worktree || !existsSync(job.worktree)) fail(`${id}: worktree ${job.worktree || "(none)"} is missing; cannot resume`);
+  if (job.backend === "t3") fail(`${id} runs on t3: orka resume does not reattach t3 threads yet (orka stop only interrupted them; they stay in the T3 app)`);
   const name = job.agent || agentName(id);
   if (agentExists(name)) fail(`${id}: the orchestrator ${name} is still alive (pane ${agentPane(name) || job.pane}); nothing to resume. orka steer ${id} "..." talks to it`);
   const kind = job.kind === "pi" ? "pi" : "claude";
@@ -6214,7 +6440,7 @@ function help() {
            [--wake <bot> | --wake-file <path>]   (where this job's webhooks go; docs/webhooks.md)
   orka run <id> [--dry-run] [--cwd <repo>] [--keep] [--backend hc|t3|herdr]
            (backend, highest first: --backend (run, else the one orka new stored) > ORKA_BACKEND > .orka/config.json
-           "backend" > hc. hc: herdr-core, seen in the Herdr app; herdr: the deprecated herdr TUI; t3: not built yet.
+           "backend" > hc. hc: herdr-core, seen in the Herdr app; herdr: the deprecated herdr TUI; t3: T3 Code threads, --kind claude only.
            The job keeps it for every later command. Config "t3": {url, baseDir, provider}. orka doctor shows each source; docs/backends.md)
            [--orchestrator-model <alias>] [--worker-model <alias>] [--verifier-model <alias>] [--max-rounds <N>]
   orka worker --job <id> --name <agent> --task "..." [--model <alias>] [--role builder|verifier] [--accept "<cmd>"] [--dry-run]
@@ -6440,10 +6666,10 @@ async function main() {
   if (cmd === "init") cmdInit(args);
   else if (cmd === "new") await cmdNew(args);
   else if (cmd === "run") await cmdRun(args);
-  else if (cmd === "worker") cmdWorker(args);
+  else if (cmd === "worker") await cmdWorker(args);
   else if (cmd === "status") cmdStatus(args);
   else if (cmd === "digest") cmdDigest(args);
-  else if (cmd === "steer") cmdSteer(args);
+  else if (cmd === "steer") await cmdSteer(args);
   else if (cmd === "strategy") cmdStrategy(args);
   else if (cmd === "log") cmdLog(args);
   else if (cmd === "stop") await cmdStop(args);

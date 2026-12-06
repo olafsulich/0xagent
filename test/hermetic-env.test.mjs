@@ -8,8 +8,9 @@ import { leaked } from "../scripts/hermetic-env.mjs";
 
 const ROOT = join(import.meta.dirname, "..");
 
-// The env an orka job pane exports (guardEnvArgs, jobEnvArgs, portEnvArgs in bin/orka.mjs), with a
-// guard hook that refuses like orka's does outside an orka repo.
+// The env an orka job pane exports (jobEnvArgs, portEnvArgs in bin/orka.mjs), plus the GIT_CONFIG_*
+// hooksPath panes from before the worktree-config guard still carry, with a guard hook that refuses
+// like orka's does outside an orka repo.
 function paneEnv(base) {
   const hooks = join(base, "hooks");
   mkdirSync(hooks);

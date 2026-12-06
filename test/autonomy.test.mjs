@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { allows, pushActions } from "../lib/autonomy.mjs";
+import { allows, guardEnv, pushActions } from "../lib/autonomy.mjs";
 
 const execFileAsync = promisify(execFile);
 const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
@@ -74,6 +74,8 @@ esac
     const hooks = join(repo, ".orka", "hooks");
     return run("git", args, { cwd, env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.hooksPath", GIT_CONFIG_VALUE_0: hooks, ORKA_JOB: id } });
   };
+  // git as a pane without per-agent env (t3) runs it: only the job worktree's own config guards it.
+  const plainGit = (cwd, ...args) => run("git", args, { cwd });
   const setLevel = (level) => assert.equal(orka(["autonomy", "set", level]).status, 0);
   // A running job with a real worktree and one commit on its branch.
   const runningJob = () => {
@@ -91,7 +93,7 @@ esac
     Object.assign(job, { status: "done", finished: new Date().toISOString(), verifier: { rounds: 1, verdict: "pass", history: [{ round: 1, verdict: "pass", failing: [] }], stale: false } });
     write(id, job);
   };
-  return { base, repo, remote, env, g, orka, run, read, write, decisions, fresh, paneGit, setLevel, runningJob, markDone, calls: () => readFileSync(log, "utf8") };
+  return { base, repo, remote, env, g, orka, run, read, write, decisions, fresh, paneGit, plainGit, setLevel, runningJob, markDone, calls: () => readFileSync(log, "utf8") };
 }
 
 test("levels: L1 by default, set writes orka's own config keyed by repo path, never the target repo", () => {
@@ -130,6 +132,25 @@ test("orka run gives every pane the guard hooks (core.hooksPath env) and tells a
   t.fresh();
   assert.equal(t.orka(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]).status, 0);
   assert.match(t.calls(), /herdr pane split .*--env GIT_CONFIG_VALUE_0=/);
+});
+
+test("the job worktree's own config carries the guard too, for panes without per-agent env", () => {
+  const t = scratch();
+  const { id, job } = t.runningJob();
+  const hooks = join(t.repo, ".orka", "hooks");
+  assert.equal(t.plainGit(job.worktree, "config", "--worktree", "--get", "core.hooksPath").stdout.trim(), hooks);
+  assert.equal(t.plainGit(t.repo, "config", "--get", "core.hooksPath").stdout.trim(), "", "the main checkout's config is untouched");
+  assert.equal(t.plainGit(job.worktree, "commit", "-q", "--allow-empty", "-m", "ok").status, 0);
+  const push = t.plainGit(job.worktree, "push", "origin", job.branch);
+  assert.notEqual(push.status, 0);
+  assert.match(push.stderr, /orka: refused push: .* is at autonomy L1 \(default\); push needs L2/);
+  assert.match(t.decisions(id), /\tautonomy\trefused push\t/, "the job is found from the worktree without ORKA_JOB");
+});
+
+test("guardEnv: the GIT_CONFIG_* hooksPath env only for a backend with per-agent env", () => {
+  assert.deepEqual(guardEnv({ perAgentEnv: true }, "/h"), ["GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/h"]);
+  assert.deepEqual(guardEnv({ perAgentEnv: false }, "/h"), []);
+  assert.deepEqual(guardEnv(undefined, "/h"), []);
 });
 
 test("L1: the pane's git may commit on the job branch but a push is refused, with a clear error, and logged", () => {

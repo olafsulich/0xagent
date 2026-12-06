@@ -62,6 +62,20 @@ The hc backend runs Claude Code and Pi agents (see [Pi on hc](#pi-on-hc)). orka 
 
 orka never starts herdr-core itself. Any hc command, even `hc server status` or `hc connect`, starts a core when none runs, so before every hc call orka checks for the core's socket (`$XDG_RUNTIME_DIR/herdr-core/<HC_SESSION or default>.sock`). Without it `orka run` fails at once ("herdr-core is not running ...") and later calls report hc as unavailable. `orka doctor` checks the socket and the `herdr-core serve` process the same read-only way.
 
+## Agent identity: agents.json and the git guard
+
+A hook (handoff, lead guard, autonomy) must know which job and which agent it runs for. hc and herdr panes carry that in their env; a T3 thread gets no per-thread env or argv, only `T3CODE_THREAD_ID`. So orka also keeps a map per job:
+
+- **`.orka/jobs/<id>/agents.json`** (`lib/agents.mjs`), keyed by the pane id on hc and herdr (the T3 thread id on t3): `{ worker, role, backend, pane, state, at }`, plus `sessionId` and `transcriptPath` once the agent's first hook call recorded them. `role` is `orchestrator`, `worker` or `verifier`.
+- **Written** at every agent start (the lead at `orka run` and `orka resume`, each `orka worker` pane, the verifier), at a context handoff (the old pane's record is closed, the successor's pane is recorded) and at every close: `orka done`, `orka stop` and a failed start close every live record; cleanup closing a worker pane, or an unused duplicate pane, closes that one. Records are never deleted (`state: "closed"`, `closedAt`). A failed write warns and never stops the job.
+- **Resolution order** in the hooks: `ORKA_JOB` / `ORKA_WORKER` (or the `ORCA_*` twins) when set, source `env`; else `T3CODE_THREAD_ID` looked up in the job's `agents.json`, source `map`. The lead guard applies only when the role is `orchestrator`.
+
+The autonomy guard (`docs/autonomy.md`) does not depend on pane env either: `core.hooksPath` is set in the **job worktree's own config**, for every backend. When orka creates or opens a job worktree (`orka run`, `orka worker`, `orka resume`, a handoff, a restored worktree) it runs `git config extensions.worktreeConfig true` (in the repo's shared config, which git requires) and `git config --worktree core.hooksPath <repo>/.orka/hooks` (only in that worktree's `config.worktree`). The main checkout's config keeps its own `core.hooksPath`. `git -C <worktree> config --worktree --get core.hooksPath` shows it.
+
+- **hc and herdr get both:** they can set per-agent env (`caps.perAgentEnv`), so every pane also gets `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=<repo>/.orka/hooks` as before. A pane's git stays guarded anywhere, including a commit through the main checkout (`git -C <repo> commit`).
+- **A backend without per-agent env (t3)** gets only the worktree config. Git inside the job worktree is guarded; **a commit through the main checkout is not guarded by orka (known gap)**. `orka push` and `orka land` still check the level.
+- The hooks look up the repo's own hooksPath in the local, global or system config with the `GIT_CONFIG_*` env stripped, so they never chain back into orka's own dir when both the env and the worktree config are set.
+
 ## Layers: lib/backend/ over lib/term.mjs
 
 orka's commands and the watcher never build backend argv themselves. They call the backend interface in `lib/backend/index.mjs` (`reachable`, `openGroup`, `start`, `prompt`, `interrupt`, `status`, `wait`, `question`, `tail`, `session`, `rename`, `list`, `close`, `closeGroup`, `pids`, plus `caps`). `select(name)` picks the adapter for a job's backend; `useBackend` / `assignBackend` in `bin/orka.mjs` call it. `lib/backend/herdr.mjs` is the adapter for both hc and herdr: it builds the herdr argv (with `split`, `keys`, `submit`, `panes` and `pane` for verbs the interface does not name) and hands it to `lib/term.mjs`, which runs it on herdr or translates it for hc as described below. Its methods return term's raw `{ code, text, json }`, except `prompt` and `question` below and the screen/keys methods.
@@ -161,5 +175,5 @@ For a script outside orka watching a Pi seat started with hc, for example from t
 
 - After a context handoff the old agent keeps its hc name (the successor gets the agent name only as a label and, when free, as its hc name). `hc ls` can then show the retired agent under the original name.
 - `orka worker --pane <id>` takes only a pane orka opened on hc, not an arbitrary terminal.
-- hc terminals start with the core's environment plus what orka passes (PATH, ORKA_JOB, ORKA_WORKER, ports, git hooks); the core's own PATH is usually minimal, so orka always passes its PATH. `ORKA_PANE_ENV=NAME,NAME` copies more of orka's own variables into every hc pane, for example `ORKA_PANE_ENV=NODE_EXTRA_CA_CERTS` for a finish webhook behind a private CA; panes started from a pane pass the same ones.
+- hc terminals start with the core's environment plus what orka passes (PATH, ORKA_JOB, ORKA_WORKER, ports, git hooks; the git hooks are also in the worktree config); the core's own PATH is usually minimal, so orka always passes its PATH. `ORKA_PANE_ENV=NAME,NAME` copies more of orka's own variables into every hc pane, for example `ORKA_PANE_ENV=NODE_EXTRA_CA_CERTS` for a finish webhook behind a private CA; panes started from a pane pass the same ones.
 - Pending pane files live in `$XDG_RUNTIME_DIR` (cleared on reboot); an agent that already runs does not need them.

@@ -10,7 +10,6 @@ import * as backends from "../lib/backend/index.mjs";
 import * as doctor from "../lib/doctor.mjs";
 
 const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
-const T3_REFUSAL = "the t3 backend is not built yet (docs/backends.md)";
 
 // A minimal fake hc: enough of herdr-core's JSON-RPC for orka run to start a lead.
 const FAKE_HC = `#!/usr/bin/env node
@@ -203,8 +202,12 @@ test("orka run: run --backend > stored --backend > ORKA_BACKEND > config > hc", 
   assert.equal(status.status, 0, status.stderr);
 });
 
-test("t3 from the flag, ORKA_BACKEND or config is accepted, then refused by orka run before anything starts", () => {
+test("t3 from the flag, ORKA_BACKEND or config is accepted; an unreachable t3 refuses orka run before anything starts", () => {
   const t = scratch();
+  // A stub t3 adapter that reports itself unreachable: nothing here may reach a real t3 server.
+  const down = join(t.base, "t3-down.mjs");
+  writeFileSync(down, `export function createT3Backend() { return { caps: {}, async reachable() { return { ok: false, why: "t3 is down (stub)" }; } }; }\n`);
+  const seam = { ORKA_T3_ADAPTER: down };
   const cases = [
     { name: "orka new --backend", newArgs: ["--backend", "t3"] },
     { name: "orka run --backend", runArgs: ["--backend", "t3"] },
@@ -213,12 +216,13 @@ test("t3 from the flag, ORKA_BACKEND or config is accepted, then refused by orka
   ];
   for (const c of cases) {
     t.config(c.config || {});
-    const id = t.newJob(c.newArgs || [], c.env || {});
+    const env = { ...seam, ...(c.env || {}) };
+    const id = t.newJob(c.newArgs || [], env);
     if (c.newArgs) assert.equal(t.jobOf(id).backend, "t3", c.name);
     const before = t.jobOf(id);
-    const got = t.orka(["run", id, ...(c.runArgs || [])], c.env || {});
+    const got = t.orka(["run", id, ...(c.runArgs || [])], env);
     assert.notEqual(got.status, 0, c.name);
-    assert.equal(got.stderr.trim().split("\n").at(-1).replace(/^orka: /, ""), T3_REFUSAL, `${c.name}: ${got.stderr}`);
+    assert.equal(got.stderr.trim().split("\n").at(-1).replace(/^orka: /, ""), "t3 is down (stub)", `${c.name}: ${got.stderr}`);
     const job = t.jobOf(id);
     assert.equal(job.status, "queued", c.name);
     assert.equal(job.worktree, "", c.name);
@@ -251,7 +255,7 @@ test("orka doctor lists each source's backend and which wins", () => {
   assert.match(l, /wins: ORKA_BACKEND -> herdr/);
   got = t.orka(["doctor"]);
   l = line(got);
-  assert.match(l, /warn\s+backend: .*ORKA_BACKEND unset.*wins: \.orka\/config\.json "backend" -> t3; t3 is not built yet/, got.stdout);
+  assert.match(l, /ok\s+backend: .*ORKA_BACKEND unset.*wins: \.orka\/config\.json "backend" -> t3$/, got.stdout);
   t.config({});
   l = line(t.orka(["doctor"]));
   assert.match(l, /ok\s+backend: --backend n\/a \(per command\), ORKA_BACKEND unset, \.orka\/config\.json "backend" unset, default hc; wins: default -> hc/);

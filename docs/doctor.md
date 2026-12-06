@@ -25,6 +25,22 @@ It prints one line per check (`ok`, `warn` or `FAIL`), with the fix under every 
 | tmp | the temp folder is a tmpfs (its files are RAM) with over 1 GB in use: warn | `timeout 120 orka cleanup --dry-run` lists the Claude scratch folders of finished jobs it would remove |
 | claude trust | the repo root is not trusted in `~/.claude.json` (`projects[<repo>].hasTrustDialogAccepted`); skipped for pi jobs | once, by hand: `cd <repo> && claude`, "Yes, I trust this folder", `/exit`. Claude offers no supported way to pre-trust from the command line, so orka only reports it and never accepts the dialog |
 | chrome | orphan agent-browser Chrome roots (no running job, older than 2h): warn | `timeout 120 orka cleanup` |
+| t3 (section) | see [the t3 section](#the-t3-section): only when `t3` is on PATH or the backend is t3 | never starts the server |
+
+### The t3 section
+
+`orka doctor` adds a `t3` section when the `t3` binary is on PATH or the backend resolves to t3 (with `--job`, the job's backend). Automatic doctor runs (a pane that did not start, a blocked verifier) leave it out unless that job's backend is t3. With no `t3` binary and another backend it prints no t3 lines. The probes are async with a 5 s timeout, so a dead server cannot hang doctor. They are read-only: orka never starts, restarts or installs the t3 server, and no token appears in the output (the minted token is only used for `tools/list`).
+
+| line | what it checks | status |
+| --- | --- | --- |
+| `t3 version` | `t3 --version` | FAIL when it fails |
+| `t3 service status` | `t3 service status` (with `--base-dir` from `t3.baseDir`) | FAIL when it fails; the fix says to start or fix the service by hand |
+| `t3 mcp` | `<t3.url>/mcp` answers an HTTP request (any status) | FAIL when unreachable; the fix names `t3.url` and says orka never starts the server |
+| `t3 token` | `t3 auth session issue --subject mcp-client --ttl 1h --token-only` returns a token | FAIL when the mint fails |
+| `t3 tools` | `tools/list` has `t3_thread_launch`, `t3_thread_send`, `t3_thread_wait`, `t3_thread_read`, `t3_thread_interrupt`, `t3_thread_organize`, `t3_pending_request`, `orchestrator_capabilities` | FAIL naming the missing ones; warn (skipped) when `t3 mcp` or `t3 token` already failed |
+| `t3 credential` | the full-access credential (`$XDG_STATE_HOME/orka-t3/full-access.json`, default `~/.local/state/orka-t3/`): present or absent, expiry and the resulting ceiling | absent is ok (ceiling `approval-required`); warn when it expires within 3 days, has expired, or is malformed |
+
+The credential picker (`pickCredential` in `lib/t3/cli.mjs`, see [backends.md](backends.md#the-credential-picker-and-its-ceiling)) decides the ceiling that the `t3 credential` line reports.
 
 `--fix` needs `--job` and does only safe, repo-local repairs: it relinks the job worktree's `node_modules` to the main checkout, or in a workspace repo runs the worktree's install or `worktreeSetup` (the same repair `orka worker` does). Anything outside the repo is reported, never changed.
 

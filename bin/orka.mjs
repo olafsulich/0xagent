@@ -1177,21 +1177,10 @@ function agentPane(name) {
   return got.json?.result?.agent?.pane_id || "";
 }
 
-// What the pane shows: the text still sitting in the input box (after the last prompt line), if any.
-function unsubmittedInput(paneText) {
-  const lines = String(paneText || "").split(/\r?\n/);
-  const tail = lines.slice(-25).join("\n");
-  if (/\[(?:Pasted text|\.\.\.Truncated text)[^\]]*\]/i.test(tail)) return true;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /^\s*[│|]?\s*[❯>]\s?(.*?)\s*[│|]?\s*$/.exec(lines[i]);
-    if (m) return m[1].trim().length > 0;
-  }
-  return false;
-}
-
-function promptSeenInPane(paneText, text) {
-  const probe = String(text).split(/\r?\n/).find((l) => l.trim().length >= 20)?.trim().slice(0, 40);
-  return Boolean(probe) && String(paneText).includes(probe);
+// The backend's terminal-only behaviour (trust dialog, Enter nudge, unused-pane proof), gated by its
+// caps.screen / caps.keys (lib/backend/index.mjs terminal()). orka never reads pane text itself.
+function tui() {
+  return backends.terminal(bk);
 }
 
 const READY_WAIT_MS = Number(brand.env("READY_WAIT_MS")) || 120000;
@@ -1228,15 +1217,18 @@ function waitAgentReady(name, statuses) {
   }
 }
 
-// One attempt: send the prompt (or press Enter when a pasted prompt sits unsubmitted in the input
-// box), then wait for the agent to start working. Enter is nudged with backoff while it does not.
+// One attempt: send the prompt (or, on a later attempt, have the backend press Enter when a pasted
+// prompt sits unsubmitted in the input box), then wait for the agent to start working. The backend
+// nudges Enter with backoff while it does not (only with caps.screen and caps.keys). A backend whose
+// prompt() reports delivered true/false is believed; delivered null is confirmed from status().
 function sendAndWatch(name, text, attempt) {
   let pane = agentPane(name);
-  const readPane = () => (pane ? bk.tail(pane).text : "");
-  if (attempt > 1 && unsubmittedInput(readPane())) bk.submit(name);
-  else {
+  const t = tui();
+  const nudge = () => t.nudge(name, pane).nudged === true;
+  if (!(attempt > 1 && nudge())) {
     const prompted = bk.prompt(name, text);
     if (prompted.code !== 0 || prompted.json?.error) herdrFail(prompted, "prompt");
+    if (prompted.delivered === true || prompted.delivered === false) return prompted.delivered;
     pane = pane || prompted.json?.result?.agent?.pane_id || "";
   }
   const deadline = Date.now() + PROMPT_WAIT_MS;
@@ -1246,10 +1238,7 @@ function sendAndWatch(name, text, attempt) {
     const status = agentStatus(name);
     if (isDelivered(status, true)) return true;
     if (Date.now() >= nextCheck) {
-      if (unsubmittedInput(readPane())) {
-        bk.submit(name);
-        backoff = Math.min(backoff * 2, 15000);
-      }
+      if (nudge()) backoff = Math.min(backoff * 2, 15000);
       nextCheck = Date.now() + backoff;
     }
     sleep(PROMPT_POLL_MS);
@@ -2501,14 +2490,11 @@ function createWorkspace(job) {
 
 // Claude Code stops a new session on its folder-trust dialog in a repo it has not trusted yet (trust is
 // kept per repo root in ~/.claude.json). The pane then sits there; herdr reports the agent Blocked, and a
-// retried start used to fail with a misleading "agent name already used". orka reads the pane, says what
-// it is and how to fix it once, by hand. It never accepts the dialog.
-const TRUST_DIALOG = /Quick safety check: Is this a project you created or one you trust|Do you trust the files in this folder|Yes, I trust this folder/i;
-
-function trustDialogShown(pane) {
-  if (!pane) return false;
-  const got = bk.tail(pane, { timeoutMs: 10000 });
-  return got.code === 0 && TRUST_DIALOG.test(got.text);
+// retried start used to fail with a misleading "agent name already used". The backend checks the pane
+// (trustDialog, caps.screen; a backend without a screen has no such dialog), orka says what it is and
+// how to fix it once, by hand. It never accepts the dialog.
+function trustBlocked(kind, pane) {
+  return kind === "claude" && tui().trustDialog(pane);
 }
 
 function trustMessage(repo, pane, what) {
@@ -2522,7 +2508,7 @@ function trustMessage(repo, pane, what) {
 
 // After a start (or a failed one): fail at once when the pane shows the trust dialog.
 function assertNotTrustBlocked(repo, kind, pane, what) {
-  if (kind === "claude" && trustDialogShown(pane)) fail(trustMessage(repo, pane, what));
+  if (trustBlocked(kind, pane)) fail(trustMessage(repo, pane, what));
 }
 
 function startLead(job) {
@@ -2634,17 +2620,12 @@ function baseName(name) {
   return String(name).replace(/-\d+$/, "");
 }
 
-// Conversation activity in a pane: an assistant/tool marker line (⏺, ⎿) or any prompt line that
-// holds text (a submitted prompt echo; the live input box is checked separately).
-function paneShowsActivity(paneText) {
-  return String(paneText || "").split(/\r?\n/).some((l) => /^\s*[│|]?\s*(?:[⏺⎿●]|[❯>]\s+[^\s│|])/.test(l));
-}
-
 // A pane is provably unused when orka recorded delivery failed (a missing or ok delivery is never
 // proof), it wrote no results/notes file, and right now (re-issue time) agent get succeeds with
-// status exactly idle and the pane read shows no conversation activity, no prompt echo and an
-// empty input box. A recorded failure alone is not proof: a hand re-delivery makes the agent work.
-// Any doubt (agent get or pane read failing, other status) keeps the pane.
+// status exactly idle and the backend's screen shows no conversation activity, no prompt echo and an
+// empty input box (screenUnused). A recorded failure alone is not proof: a hand re-delivery makes the
+// agent work. Any doubt (agent get or the screen read failing, other status, a backend without
+// caps.screen) keeps the pane.
 function provablyUnused(repo, job, worker) {
   if (worker.delivery !== "failed" || worker.closed || worker.closedUnused || !worker.pane) return false;
   if (worker.pane === job.pane) return false;
@@ -2655,10 +2636,7 @@ function provablyUnused(repo, job, worker) {
   const got = bk.status(worker.name);
   const info = got.code === 0 && !got.json?.error ? got.json?.result?.agent : null;
   if (!info || info.agent_status !== "idle" || info.interactive_ready === false) return false;
-  const read = bk.tail(worker.pane);
-  if (read.code !== 0 || read.json?.error || typeof read.text !== "string") return false;
-  if (paneShowsActivity(read.text) || unsubmittedInput(read.text)) return false;
-  return !promptSeenInPane(read.text, worker.task);
+  return tui().screenUnused(worker.pane, worker.task);
 }
 
 // When a re-issued task got a fresh worker (builder-2), the earlier same-task pane that never
@@ -2911,7 +2889,7 @@ function cmdWorker(args) {
   for (;;) {
     started = startAgent(name, pane, kind, alias, sessionId, job, { verifier: role === "verifier" });
     const failed = started.code !== 0 || started.json?.error;
-    if (kind === "claude" && trustDialogShown(pane)) {
+    if (trustBlocked(kind, pane)) {
       if (ownPane) bk.close(pane);
       fail(trustMessage(repo, pane, `worker ${name}`));
     }
@@ -3139,8 +3117,8 @@ function queuePrompt(name, text) {
   const sent = bk.prompt(name, text);
   if (!herdrOk(sent)) return { ok: false, reason: herdrDetail(sent) };
   sleep(PROMPT_POLL_MS * 2);
-  const pane = agentPane(name);
-  if (pane && unsubmittedInput(bk.tail(pane).text)) bk.submit(name);
+  const t = tui();
+  if (t.screen && t.keys) t.nudge(name, agentPane(name));
   return { ok: true };
 }
 
@@ -3214,7 +3192,7 @@ function startSuccessor(repo, id, slot, log) {
   if (!pane) return rollback(`pane split: ${herdrDetail(split)}`);
   const nextSession = randomUUID();
   const started = startAgent(name, pane, slot.kind, slot.alias, nextSession, job, { lead, verifier: !lead && rec?.role === "verifier" });
-  const trust = slot.kind === "claude" && trustDialogShown(pane);
+  const trust = trustBlocked(slot.kind, pane);
   if (!herdrOk(started) || trust) {
     // The pane was split just now and never held an agent: close only that one.
     bk.close(pane);
@@ -3477,7 +3455,7 @@ function endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, lead
     seen.push({ kind: "wake", worker: w.name, state: `held: orchestrator ${lead}` });
     return;
   }
-  const tail = w.pane ? String(bk.tail(w.pane).text || "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-ENDED_PANE_LINES) : [];
+  const tail = w.pane && tui().screen ? String(bk.tail(w.pane).text || "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-ENDED_PANE_LINES) : [];
   const text = [`orka wake: worker ${w.name} ended its turn without a result (no ${w.result}).`, `Last pane lines:`, ...(tail.length ? tail : ["(pane unreadable)"]), `Nudge it with orka steer, or run orka digest ${id}.`].join("\n");
   seen.push({ kind: "wake", worker: w.name, state: `ended-without-result wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
   if (dry) return;

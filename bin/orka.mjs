@@ -3654,6 +3654,61 @@ function endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, lead
   log(`wake ${w.name} -> ${job.agent} (${job.pane}): ended without a result, ${mode === "now" ? "delivered" : "queued mid-turn"}`);
 }
 
+// The steer-after-result gap (hc): the result was already woken, the worker was steered after it, and its
+// pane is gone (OOM-killed, closed) without a new result. After the grace, one wake per steer
+// (job.wakes.afterSteer[name].steerAt). A rewritten result takes the normal finish wake instead.
+function endedAfterSteerStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen }) {
+  if (w.closed || PENDING.has(w.handoff?.state)) return;
+  const steerAt = wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id));
+  if (!wake.afterSteerPending(job, w.name, steerAt)) return;
+  const seenKey = `${w.name}#steer`;
+  const clearSeen = () => {
+    if (dry || !job.wakeSeen?.[seenKey]) return;
+    updateJob(repo, id, (j) => {
+      if (j.wakeSeen) delete j.wakeSeen[seenKey];
+    });
+  };
+  if (agentStatus(w.name) !== "unknown") {
+    clearSeen();
+    return;
+  }
+  const first = Date.parse(job.wakeSeen?.[seenKey] || "");
+  if (!Number.isFinite(first)) {
+    if (!dry) updateJob(repo, id, (j) => (j.wakeSeen = { ...(j.wakeSeen || {}), [seenKey]: new Date(now).toISOString() }));
+    seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: grace ${Math.round(graceMs / 1000)}s started` });
+    return;
+  }
+  if (now - first < graceMs) {
+    seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: within grace (${Math.ceil((graceMs - (now - first)) / 1000)}s left)` });
+    return;
+  }
+  if (leadHandoff) {
+    seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+    return;
+  }
+  const lead = agentStatus(job.agent);
+  const mode = context.SAFE_STATUSES.includes(lead) ? "now" : lead === "working" ? "queue" : "";
+  if (!mode) {
+    seen.push({ kind: "wake", worker: w.name, state: `held: orchestrator ${lead}` });
+    return;
+  }
+  const text = wake.afterSteerText({ jobId: id, worker: w.name, why: "pane gone" });
+  seen.push({ kind: "wake", worker: w.name, state: `ended-after-steer wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
+  if (dry) return;
+  const sent = mode === "now" ? promptWithRetry(job.agent, text, { readyStatuses: context.SAFE_STATUSES }) : queuePrompt(job.agent, text);
+  if (!sent.ok) {
+    log(`wake ${w.name}: ended-after-steer not delivered (${sent.reason}); retrying next poll`);
+    return;
+  }
+  const at = new Date(now).toISOString();
+  updateJob(repo, id, (j) => {
+    j.wakes = { ...(j.wakes || {}), afterSteer: { ...(j.wakes?.afterSteer || {}), [w.name]: { worker: w.name, steerAt, at, mode, agent: j.agent, pane: j.pane } } };
+    if (j.wakeSeen) delete j.wakeSeen[seenKey];
+  });
+  appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} ended after a steer without a new result`, "pane gone", w.result, mode === "now" ? `delivered to ${job.agent} (${job.pane})` : `queued mid-turn for ${job.agent} (${job.pane})`]);
+  log(`wake ${w.name} -> ${job.agent} (${job.pane}): ended after a steer, ${mode === "now" ? "delivered" : "queued mid-turn"}`);
+}
+
 // True while a worker can still produce a wake: working or blocked, a result not yet woken, or an
 // ended-without-result worker still in grace or undelivered. The watcher does not post needs-input then.
 function workersLive(repo, id) {
@@ -3672,6 +3727,7 @@ function workersLive(repo, id) {
     const key = wake.wakeKey(w.name, w.result);
     if (key) {
       if (!job.wakes?.[key]) return true;
+      if (status === "unknown" && !w.closed && wake.afterSteerPending(job, w.name, wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id)))) return true;
     } else if (!existsSync(w.result) && (status === "done" || status === "idle") && !job.wakes?.endedWithoutResult?.[w.name]) return true;
   }
   return false;
@@ -3697,7 +3753,11 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
       endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen });
       continue;
     }
-    if (!key || job.wakes?.[key]) continue;
+    if (key && job.wakes?.[key]) {
+      endedAfterSteerStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen });
+      continue;
+    }
+    if (!key) continue;
     const status = agentStatus(w.name);
     if (status === "working" || status === "blocked") {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${status}` });
@@ -3800,6 +3860,7 @@ async function workersLiveT3(repo, id, states) {
     const key = wake.wakeKey(w.name, w.result);
     if (key) {
       if (!job.wakes?.[key]) return true;
+      if (["settled", "error", "stopped"].includes(states.get(w.threadId)) && !w.closed && wake.afterSteerPending(job, w.name, wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id)))) return true;
     } else if (!existsSync(w.result) && ["settled", "error"].includes(states.get(w.threadId)) && !job.wakes?.endedWithoutResult?.[w.name]) return true;
   }
   return false;
@@ -3873,7 +3934,49 @@ async function wakeTickT3(repo, id, { log = console.log, dry = false, graceMs = 
       log(`wake ${w.name} -> ${leadId}: ended without a result, ${sent.mode === "now" ? "delivered" : "queued mid-turn"}`);
       continue;
     }
-    if (!key || job.wakes?.[key]) continue;
+    if (key && job.wakes?.[key]) {
+      // The steer-after-result gap: steered after the woken result, then the run settled without a new one.
+      if (w.closed) continue;
+      const steerAt = wake.steerAfterResult(job, w.name, w.result, dir);
+      if (!wake.afterSteerPending(job, w.name, steerAt)) continue;
+      const seenKey = `${w.name}#steer`;
+      if (state !== "settled" && state !== "error" && state !== "stopped") {
+        if (!dry && job.wakeSeen?.[seenKey]) updateJob(repo, id, (j) => j.wakeSeen && delete j.wakeSeen[seenKey]);
+        continue;
+      }
+      const first = Date.parse(job.wakeSeen?.[seenKey] || "");
+      if (!Number.isFinite(first)) {
+        if (!dry) updateJob(repo, id, (j) => (j.wakeSeen = { ...(j.wakeSeen || {}), [seenKey]: new Date(now).toISOString() }));
+        seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: grace ${Math.round(graceMs / 1000)}s started` });
+        continue;
+      }
+      if (now - first < graceMs) {
+        seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: within grace (${Math.ceil((graceMs - (now - first)) / 1000)}s left)` });
+        continue;
+      }
+      if (leadHandoff) {
+        seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+        continue;
+      }
+      const outcome = { settled: "completed", error: "failed", stopped: "interrupted" }[state];
+      const text = wake.afterSteerText({ jobId: id, worker: w.name, why: `thread settled: ${outcome}` });
+      seen.push({ kind: "wake", worker: w.name, state: `ended-after-steer wake ${mode() === "now" ? "sent" : "queued mid-turn"}`, text });
+      if (dry) continue;
+      const sent = await deliver(text);
+      if (!sent.ok) {
+        log(`wake ${w.name}: ended-after-steer not delivered (${sent.reason}); retrying next poll`);
+        continue;
+      }
+      const at = new Date(now).toISOString();
+      updateJob(repo, id, (j) => {
+        j.wakes = { ...(j.wakes || {}), afterSteer: { ...(j.wakes?.afterSteer || {}), [w.name]: { worker: w.name, steerAt, at, mode: sent.mode, agent: j.agent, thread: leadId } } };
+        if (j.wakeSeen) delete j.wakeSeen[seenKey];
+      });
+      appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} ended after a steer without a new result`, state, w.result, sent.mode === "now" ? `delivered to thread ${leadId}` : `queued for thread ${leadId}`]);
+      log(`wake ${w.name} -> ${leadId}: ended after a steer, ${sent.mode === "now" ? "delivered" : "queued mid-turn"}`);
+      continue;
+    }
+    if (!key) continue;
     if (T3_BUSY.has(state)) {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${state}` });
       continue;

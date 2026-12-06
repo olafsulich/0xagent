@@ -1579,7 +1579,8 @@ function portEnvArgs(job) {
 
 function startWatcher(repo, job) {
   if (brand.env("NO_WATCH") === "1") return;
-  if (job.status !== "running" || !job.agent || !job.pane) return;
+  // A t3 job has no pane: its watcher follows the lead's thread (lib/watch.mjs watchJobT3).
+  if (job.status !== "running" || !job.agent || (!job.pane && job.backend !== "t3")) return;
   try {
     const dir = ensureJobDir(repo, job.id);
     job.watcherPid = watch.spawnWatcher({ bin: ORKA, jobId: job.id, repo, logPath: join(dir, "watcher.log") });
@@ -3653,6 +3654,61 @@ function endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, lead
   log(`wake ${w.name} -> ${job.agent} (${job.pane}): ended without a result, ${mode === "now" ? "delivered" : "queued mid-turn"}`);
 }
 
+// The steer-after-result gap (hc): the result was already woken, the worker was steered after it, and its
+// pane is gone (OOM-killed, closed) without a new result. After the grace, one wake per steer
+// (job.wakes.afterSteer[name].steerAt). A rewritten result takes the normal finish wake instead.
+function endedAfterSteerStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen }) {
+  if (w.closed || PENDING.has(w.handoff?.state)) return;
+  const steerAt = wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id));
+  if (!wake.afterSteerPending(job, w.name, steerAt)) return;
+  const seenKey = `${w.name}#steer`;
+  const clearSeen = () => {
+    if (dry || !job.wakeSeen?.[seenKey]) return;
+    updateJob(repo, id, (j) => {
+      if (j.wakeSeen) delete j.wakeSeen[seenKey];
+    });
+  };
+  if (agentStatus(w.name) !== "unknown") {
+    clearSeen();
+    return;
+  }
+  const first = Date.parse(job.wakeSeen?.[seenKey] || "");
+  if (!Number.isFinite(first)) {
+    if (!dry) updateJob(repo, id, (j) => (j.wakeSeen = { ...(j.wakeSeen || {}), [seenKey]: new Date(now).toISOString() }));
+    seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: grace ${Math.round(graceMs / 1000)}s started` });
+    return;
+  }
+  if (now - first < graceMs) {
+    seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: within grace (${Math.ceil((graceMs - (now - first)) / 1000)}s left)` });
+    return;
+  }
+  if (leadHandoff) {
+    seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+    return;
+  }
+  const lead = agentStatus(job.agent);
+  const mode = context.SAFE_STATUSES.includes(lead) ? "now" : lead === "working" ? "queue" : "";
+  if (!mode) {
+    seen.push({ kind: "wake", worker: w.name, state: `held: orchestrator ${lead}` });
+    return;
+  }
+  const text = wake.afterSteerText({ jobId: id, worker: w.name, why: "pane gone" });
+  seen.push({ kind: "wake", worker: w.name, state: `ended-after-steer wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
+  if (dry) return;
+  const sent = mode === "now" ? promptWithRetry(job.agent, text, { readyStatuses: context.SAFE_STATUSES }) : queuePrompt(job.agent, text);
+  if (!sent.ok) {
+    log(`wake ${w.name}: ended-after-steer not delivered (${sent.reason}); retrying next poll`);
+    return;
+  }
+  const at = new Date(now).toISOString();
+  updateJob(repo, id, (j) => {
+    j.wakes = { ...(j.wakes || {}), afterSteer: { ...(j.wakes?.afterSteer || {}), [w.name]: { worker: w.name, steerAt, at, mode, agent: j.agent, pane: j.pane } } };
+    if (j.wakeSeen) delete j.wakeSeen[seenKey];
+  });
+  appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} ended after a steer without a new result`, "pane gone", w.result, mode === "now" ? `delivered to ${job.agent} (${job.pane})` : `queued mid-turn for ${job.agent} (${job.pane})`]);
+  log(`wake ${w.name} -> ${job.agent} (${job.pane}): ended after a steer, ${mode === "now" ? "delivered" : "queued mid-turn"}`);
+}
+
 // True while a worker can still produce a wake: working or blocked, a result not yet woken, or an
 // ended-without-result worker still in grace or undelivered. The watcher does not post needs-input then.
 function workersLive(repo, id) {
@@ -3671,6 +3727,7 @@ function workersLive(repo, id) {
     const key = wake.wakeKey(w.name, w.result);
     if (key) {
       if (!job.wakes?.[key]) return true;
+      if (status === "unknown" && !w.closed && wake.afterSteerPending(job, w.name, wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id)))) return true;
     } else if (!existsSync(w.result) && (status === "done" || status === "idle") && !job.wakes?.endedWithoutResult?.[w.name]) return true;
   }
   return false;
@@ -3696,7 +3753,11 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
       endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen });
       continue;
     }
-    if (!key || job.wakes?.[key]) continue;
+    if (key && job.wakes?.[key]) {
+      endedAfterSteerStep(repo, id, job, w, { log, dry, graceMs, now, leadHandoff, seen });
+      continue;
+    }
+    if (!key) continue;
     const status = agentStatus(w.name);
     if (status === "working" || status === "blocked") {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${status}` });
@@ -3766,11 +3827,229 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
   return seen;
 }
 
-function cmdWake(args) {
+// t3: every thread's state from T3 itself (bk.status), for the commands that run without the watcher's event map.
+async function t3StatesNow(job) {
+  const states = new Map();
+  for (const threadId of watch.t3JobThreads(job).ids) {
+    try {
+      const got = await bk.status(threadId);
+      if (got?.state) states.set(threadId, got.state);
+    } catch {
+      // unknown stays unknown
+    }
+  }
+  return states;
+}
+
+const T3_BUSY = new Set(["working", "needs-input"]);
+
+// The t3 counterpart of workersLive: a worker working or waiting on input, a result not yet woken, or an
+// ended-without-result worker still in grace or undelivered. States come from the watcher's event map.
+async function workersLiveT3(repo, id, states) {
+  let job;
+  try {
+    job = load(repo, id);
+  } catch {
+    return false;
+  }
+  const owner = new Map((job.workers || []).filter((w) => w?.result).map((w) => [w.result, w.name]));
+  for (const w of job.workers || []) {
+    if (!w?.name || !w.threadId || w.retired || w.closed) continue;
+    if (T3_BUSY.has(states.get(w.threadId))) return true;
+    if (!w.result || owner.get(w.result) !== w.name) continue;
+    const key = wake.wakeKey(w.name, w.result);
+    if (key) {
+      if (!job.wakes?.[key]) return true;
+      if (["settled", "error", "stopped"].includes(states.get(w.threadId)) && !w.closed && wake.afterSteerPending(job, w.name, wake.steerAfterResult(job, w.name, w.result, jobDir(repo, id)))) return true;
+    } else if (!existsSync(w.result) && ["settled", "error"].includes(states.get(w.threadId)) && !job.wakes?.endedWithoutResult?.[w.name]) return true;
+  }
+  return false;
+}
+
+// A wake or steer into a t3 thread: queue while the thread works, now (T3 auto) when it is idle or unknown.
+const t3Delivery = (state) => (state === "working" ? "queue" : "now");
+
+// The harness wake on t3 (wakeTick for threads): the same rules, with T3's states instead of pane statuses.
+// A worker whose run settled with its result file written wakes the lead once; settled without one gets the
+// ended-without-result wake after the grace; inbox steers go to their thread by t3_thread_send.
+async function wakeTickT3(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRACE_MS, now = Date.now(), states } = {}) {
+  const job = load(repo, id);
+  const seen = [];
+  const leadId = job.lead?.threadId ? String(job.lead.threadId) : "";
+  if (job.status !== "running" || !leadId) return seen;
+  const dir = jobDir(repo, id);
+  const leadHandoff = PENDING.has(job.lead?.handoff?.state);
+  const owner = new Map((job.workers || []).filter((w) => w?.result).map((w) => [w.result, w.name]));
+  const mode = () => t3Delivery(states.get(leadId));
+  const deliver = async (text) => {
+    const m = mode();
+    const sent = await t3Prompt(leadId, text, m);
+    if (sent.ok && m === "now") states.set(leadId, "working");
+    return { ...sent, mode: m };
+  };
+  const clearSeen = (w) => {
+    if (dry || !job.wakeSeen?.[w.name]) return;
+    updateJob(repo, id, (j) => {
+      if (j.wakeSeen) delete j.wakeSeen[w.name];
+    });
+  };
+  for (const w of job.workers || []) {
+    if (!w?.result || !w.threadId || w.retired || owner.get(w.result) !== w.name) continue;
+    const state = states.get(w.threadId);
+    const key = wake.wakeKey(w.name, w.result);
+    if (!key && !existsSync(w.result)) {
+      // Ended without a result: settled or failed, no result file, after the grace one wake.
+      if (w.closed || job.wakes?.endedWithoutResult?.[w.name]) continue;
+      if (state !== "settled" && state !== "error") {
+        clearSeen(w);
+        continue;
+      }
+      const first = Date.parse(job.wakeSeen?.[w.name] || "");
+      if (!Number.isFinite(first)) {
+        if (!dry) updateJob(repo, id, (j) => (j.wakeSeen = { ...(j.wakeSeen || {}), [w.name]: new Date(now).toISOString() }));
+        seen.push({ kind: "wake", worker: w.name, state: `ended without a result: grace ${Math.round(graceMs / 1000)}s started` });
+        continue;
+      }
+      if (now - first < graceMs) {
+        seen.push({ kind: "wake", worker: w.name, state: `ended without a result: within grace (${Math.ceil((graceMs - (now - first)) / 1000)}s left)` });
+        continue;
+      }
+      if (leadHandoff) {
+        seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+        continue;
+      }
+      const text = [`orka wake: worker ${w.name} ended its turn without a result (no ${w.result}${state === "error" ? "; its T3 run failed" : ""}).`, `Nudge it with orka steer, or run orka digest ${id}.`].join("\n");
+      seen.push({ kind: "wake", worker: w.name, state: `ended-without-result wake ${mode() === "now" ? "sent" : "queued mid-turn"}`, text });
+      if (dry) continue;
+      const sent = await deliver(text);
+      if (!sent.ok) {
+        log(`wake ${w.name}: ended-without-result not delivered (${sent.reason}); retrying next poll`);
+        continue;
+      }
+      const at = new Date(now).toISOString();
+      updateJob(repo, id, (j) => {
+        j.wakes = { ...(j.wakes || {}), endedWithoutResult: { ...(j.wakes?.endedWithoutResult || {}), [w.name]: { worker: w.name, at, mode: sent.mode, agent: j.agent, thread: leadId } } };
+      });
+      appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} ended without a result`, state, w.result, sent.mode === "now" ? `delivered to thread ${leadId}` : `queued for thread ${leadId}`]);
+      log(`wake ${w.name} -> ${leadId}: ended without a result, ${sent.mode === "now" ? "delivered" : "queued mid-turn"}`);
+      continue;
+    }
+    if (key && job.wakes?.[key]) {
+      // The steer-after-result gap: steered after the woken result, then the run settled without a new one.
+      if (w.closed) continue;
+      const steerAt = wake.steerAfterResult(job, w.name, w.result, dir);
+      if (!wake.afterSteerPending(job, w.name, steerAt)) continue;
+      const seenKey = `${w.name}#steer`;
+      if (state !== "settled" && state !== "error" && state !== "stopped") {
+        if (!dry && job.wakeSeen?.[seenKey]) updateJob(repo, id, (j) => j.wakeSeen && delete j.wakeSeen[seenKey]);
+        continue;
+      }
+      const first = Date.parse(job.wakeSeen?.[seenKey] || "");
+      if (!Number.isFinite(first)) {
+        if (!dry) updateJob(repo, id, (j) => (j.wakeSeen = { ...(j.wakeSeen || {}), [seenKey]: new Date(now).toISOString() }));
+        seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: grace ${Math.round(graceMs / 1000)}s started` });
+        continue;
+      }
+      if (now - first < graceMs) {
+        seen.push({ kind: "wake", worker: w.name, state: `ended after a steer: within grace (${Math.ceil((graceMs - (now - first)) / 1000)}s left)` });
+        continue;
+      }
+      if (leadHandoff) {
+        seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+        continue;
+      }
+      const outcome = { settled: "completed", error: "failed", stopped: "interrupted" }[state];
+      const text = wake.afterSteerText({ jobId: id, worker: w.name, why: `thread settled: ${outcome}` });
+      seen.push({ kind: "wake", worker: w.name, state: `ended-after-steer wake ${mode() === "now" ? "sent" : "queued mid-turn"}`, text });
+      if (dry) continue;
+      const sent = await deliver(text);
+      if (!sent.ok) {
+        log(`wake ${w.name}: ended-after-steer not delivered (${sent.reason}); retrying next poll`);
+        continue;
+      }
+      const at = new Date(now).toISOString();
+      updateJob(repo, id, (j) => {
+        j.wakes = { ...(j.wakes || {}), afterSteer: { ...(j.wakes?.afterSteer || {}), [w.name]: { worker: w.name, steerAt, at, mode: sent.mode, agent: j.agent, thread: leadId } } };
+        if (j.wakeSeen) delete j.wakeSeen[seenKey];
+      });
+      appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} ended after a steer without a new result`, state, w.result, sent.mode === "now" ? `delivered to thread ${leadId}` : `queued for thread ${leadId}`]);
+      log(`wake ${w.name} -> ${leadId}: ended after a steer, ${sent.mode === "now" ? "delivered" : "queued mid-turn"}`);
+      continue;
+    }
+    if (!key) continue;
+    if (T3_BUSY.has(state)) {
+      seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${state}` });
+      continue;
+    }
+    const mapNote = dry ? "" : featureMapStep(repo, job, w, key);
+    if (leadHandoff) {
+      seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
+      continue;
+    }
+    let raw = "";
+    try {
+      raw = readFileSync(w.result, "utf8");
+    } catch {
+      continue;
+    }
+    const got = wake.readResult(w.role === "verifier" ? ratchetedRaw(repo, job, raw) : raw);
+    const commits = w.startedAt && job.worktree && existsSync(job.worktree) ? git(job.worktree, ["log", "--oneline", `-${wake.COMMIT_LINES}`, `--since=${w.startedAt}`]) : null;
+    const text = wake.wakeText({ jobId: id, worker: w.name, role: w.role, state: got.state, text: got.text, path: w.result, commits: commits && commits.code === 0 ? commits.out.split("\n").filter(Boolean) : null, undelivered: inbox.pendingTotal(dir) }) + (mapNote || job.featureMap?.[key]?.note ? `\n${mapNote || job.featureMap[key].note}` : "");
+    seen.push({ kind: "wake", worker: w.name, state: `wake ${mode() === "now" ? "sent" : "queued mid-turn"}`, text });
+    if (dry) continue;
+    const sent = await deliver(text);
+    if (!sent.ok) {
+      log(`wake ${w.name}: not delivered (${sent.reason}); retrying next poll`);
+      continue;
+    }
+    const at = new Date().toISOString();
+    updateJob(repo, id, (j) => {
+      j.wakes = { ...(j.wakes || {}), [key]: { worker: w.name, at, mode: sent.mode, agent: j.agent, thread: leadId } };
+    });
+    appendDecision(repo, id, ["wake", `wake orchestrator: ${w.name} finished`, got.state, w.result, sent.mode === "now" ? `delivered to thread ${leadId}` : `queued for thread ${leadId}`]);
+    log(`wake ${w.name} -> ${leadId}: ${sent.mode === "now" ? "delivered" : "queued mid-turn"}`);
+  }
+  for (const target of Object.keys(inbox.pendingCounts(dir))) {
+    const lead = target === "orchestrator";
+    const rec = lead ? job.lead : (job.workers || []).filter((w) => w.name === target && !w.retired).at(-1);
+    const threadId = rec?.threadId ? String(rec.threadId) : "";
+    if (!threadId) continue;
+    if (PENDING.has(rec?.handoff?.state)) {
+      seen.push({ kind: "steer", target, state: "held: handing off" });
+      continue;
+    }
+    seen.push({ kind: "steer", target, state: "delivered by the watcher" });
+    if (dry) continue;
+    const entries = inbox.claim(dir, target, "watcher");
+    if (!entries.length) continue;
+    const m = t3Delivery(states.get(threadId));
+    const sent = await t3Prompt(threadId, inbox.deliveryText(entries), m);
+    if (!sent.ok) {
+      inbox.release(dir, target, entries);
+      log(`inbox ${target}: not delivered (${sent.reason}); back in the inbox`);
+      continue;
+    }
+    if (m === "now") states.set(threadId, "working");
+    appendDecision(repo, id, ["steer", `inbox delivered to ${target}`, `${entries.length} message(s), ${m}`, inbox.deliveredDir(dir, target), `t3 send ${threadId}`]);
+    log(`inbox ${target}: ${entries.length} message(s) delivered to thread ${threadId} (${m})`);
+  }
+  return seen;
+}
+
+async function cmdWake(args) {
   allowFlags(args, ["cwd", "dry-run", "live"]);
   const id = args._[1];
   if (!id) fail("need: orka wake <id> [--dry-run | --live]");
   const repo = requireRepo(args.cwd || process.cwd());
+  if (bkIsT3 || (existsSync(jobPath(repo, String(id))) && load(repo, String(id)).backend === "t3")) {
+    needT3();
+    const states = await t3StatesNow(load(repo, String(id)));
+    if (args.live) return console.log(`workers live: ${await workersLiveT3(repo, String(id), states)}`);
+    const seenT3 = await wakeTickT3(repo, String(id), { dry: Boolean(args["dry-run"]), states });
+    for (const s of seenT3) console.log(`${s.kind} ${s.worker || s.target}: ${s.state}`);
+    if (!seenT3.length) console.log("nothing to wake or deliver");
+    return;
+  }
   if (args.live) return console.log(`workers live: ${workersLive(repo, String(id))}`);
   const seen = wakeTick(repo, String(id), { dry: Boolean(args["dry-run"]) });
   for (const s of seen) console.log(`${s.kind} ${s.worker || s.target}: ${s.state}`);
@@ -4116,6 +4395,30 @@ function steerInbox(repo, job, target, message) {
   console.log(delivery === "delivered" ? `steered ${id}${lead ? "" : ` (${target})`}` : `steer for ${target} queued in the inbox (${name} is ${status}); delivered at its next tool call, or by the watcher once idle`);
 }
 
+// The option of a thread's pending question that the text names (label, case-insensitive, trimmed), answered
+// through bk.respond. null when there is no question, no match, or T3 refuses the answer (the text is then
+// sent as a message instead).
+async function answerPending(threadId, message) {
+  if (typeof bk.question !== "function" || typeof bk.respond !== "function") return null;
+  let pending;
+  try {
+    pending = await bk.question(threadId);
+  } catch {
+    return null;
+  }
+  if (!pending || pending.kind !== "question" || !pending.requestId) return null;
+  const want = String(message).trim().toLowerCase();
+  const option = (pending.options || []).find((o) => String(o?.label ?? "").trim().toLowerCase() === want);
+  if (!option) return null;
+  let got;
+  try {
+    got = await bk.respond(threadId, pending.requestId, String(option.label));
+  } catch {
+    return null;
+  }
+  return got?.ok === true ? { label: String(option.label) } : null;
+}
+
 // A steer on t3: straight into the thread with delivery "steer" (T3 queues it behind the running turn).
 // There is no inbox hop and no idle poll: T3 holds the message.
 async function steerT3(repo, job, target, message) {
@@ -4126,6 +4429,20 @@ async function steerT3(repo, job, target, message) {
   if (!lead && !rec) fail(`job ${id} has no live worker named ${target}`);
   if (!rec?.threadId) fail(`${lead ? "the orchestrator" : target} has no t3 thread recorded; not steered`);
   const from = brand.env("JOB") ? "orchestrator" : "olaf";
+  // A pending question whose option label is the text: answer it (t3_pending_request respond). Any other text is
+  // sent as a message, which also declines a pending approval (a plain reply, spike/32).
+  const answer = await answerPending(rec.threadId, message);
+  if (answer) {
+    const now = new Date().toISOString();
+    job.steers = job.steers || [];
+    job.steers.push({ at: now, message, ...(lead ? {} : { to: target }), from, delivery: "answered", answer: answer.label });
+    if (lead) job.steered = now;
+    job.updated = now;
+    save(repo, job);
+    appendDecision(repo, id, ["steer", `steer ${target}`, message.slice(0, 200), rec.threadId, `answered the pending question with "${answer.label}"`]);
+    console.log(`answered ${id}${lead ? "" : ` (${target})`}: ${answer.label}`);
+    return;
+  }
   const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `orka inbox: a message for you from the ${from}:\n${message}`;
   const sent = await t3Prompt(rec.threadId, text, "steer");
   const now = new Date().toISOString();
@@ -5570,6 +5887,21 @@ function cmdCleanup(args) {
   sweep(repo, { dry: Boolean(args["dry-run"]), thresholdMs: staleThreshold(repo, args["older-than"]), orphanMinAgeMs });
 }
 
+// The watcher's webhook post: the needs-input payload to the job's finish webhook, never to <id>.finish.json.
+function needsInputPoster(repo, id, job, log) {
+  return async (payload) => {
+    const cfg = readFinishConfig(repo, job);
+    if (cfg.off) return log("no finish webhook configured; needs-input not sent");
+    if (cfg.error) {
+      // Not in <id>.finish.json: this detached process would race orka done, whose claim on that file gates the finish POST.
+      appendDecision(repo, id, ["wake", `needs-input ${payload.status} not sent`, cfg.error, cfg.path || "", "failed"]);
+      return log(`finish webhook config invalid (${cfg.error}); needs-input not sent`);
+    }
+    const sent = await postFinish(cfg, payload);
+    log(`needs-input ${payload.status}: ${sent.outcome} (${sent.detail})${cfg.wake ? ` wake ${cfg.wake}` : ""}`);
+  };
+}
+
 // Hidden: runs detached from orka run. Posts needs-input to the finish webhook until the job is terminal.
 async function cmdWatch(args) {
   allowFlags(args, ["cwd", "dry-run"]);
@@ -5582,6 +5914,7 @@ async function cmdWatch(args) {
     log(`job is ${job.status}; nothing to watch`);
     return;
   }
+  if (job.backend === "t3") return cmdWatchT3(args, repo, id, job, log);
   if (!job.agent || !job.pane) fail(`job ${id} has no orchestrator agent or pane to watch`);
   const config = readFinishConfig(repo, job);
   if (args["dry-run"]) {
@@ -5606,22 +5939,44 @@ async function cmdWatch(args) {
     },
     busy: () => handoffBusy(repo, id),
     workersLive: (j) => workersLive(repo, j?.id || id),
-    post: async (payload) => {
-      const cfg = readFinishConfig(repo, job);
-      if (cfg.off) return log("no finish webhook configured; needs-input not sent");
-      if (cfg.error) {
-        // Not in <id>.finish.json: this detached process would race orka done, whose claim on that file gates the finish POST.
-        appendDecision(repo, id, ["wake", `needs-input ${payload.status} not sent`, cfg.error, cfg.path || "", "failed"]);
-        return log(`finish webhook config invalid (${cfg.error}); needs-input not sent`);
-      }
-      const sent = await postFinish(cfg, payload);
-      log(`needs-input ${payload.status}: ${sent.outcome} (${sent.detail})${cfg.wake ? ` wake ${cfg.wake}` : ""}`);
-    },
+    post: needsInputPoster(repo, id, job, log),
     log,
     housekeep: watchTick(repo, id),
   };
   log(`watching agent ${job.agent} pane ${job.pane}`);
   const result = await watch.watchJob({ jobId: id, agent: job.agent, pane: job.pane, deps, busyMs: handoffSettingsOf(repo).busyPollMs });
+  log(`exit: ${result.exit}`);
+}
+
+// The t3 watcher: lead and worker states from T3 events (lib/watch.mjs watchJobT3), no pane and no screen.
+async function cmdWatchT3(args, repo, id, job, log) {
+  if (!job.lead?.threadId || !job.agent) fail(`job ${id} has no t3 orchestrator thread to watch`);
+  needT3();
+  const config = readFinishConfig(repo, job);
+  if (args["dry-run"]) {
+    console.log(`dry-run watch ${id}: backend=t3 lead thread=${job.lead.threadId}`);
+    console.log(`would post {kind:"needs-input", job, title, status, question, options, link, threadId} to ${config.origin || (config.off ? "(no webhook configured: log and skip)" : `(invalid config: ${config.error})`)}`);
+    return;
+  }
+  const states = new Map();
+  const deps = {
+    loadJob: async (jobId) => {
+      try {
+        return load(repo, jobId);
+      } catch {
+        return null;
+      }
+    },
+    repoExists: () => existsSync(repo),
+    pathExists: (p) => existsSync(p),
+    tick: (j, ctx) => wakeTickT3(repo, id, { log, states: ctx?.states || states }),
+    workersLive: (j) => workersLiveT3(repo, j?.id || id, states),
+    post: needsInputPoster(repo, id, job, log),
+    log,
+    housekeep: watchTick(repo, id),
+  };
+  log(`watching t3 lead thread ${job.lead.threadId}`);
+  const result = await watch.watchJobT3({ jobId: id, bk, deps, states });
   log(`exit: ${result.exit}`);
 }
 
@@ -6723,7 +7078,7 @@ async function main() {
   else if (cmd === "approve") await cmdApprove(args);
   else if (cmd === "review") await cmdReview(args);
   else if (cmd === "handoff") cmdHandoff(args);
-  else if (cmd === "wake") cmdWake(args);
+  else if (cmd === "wake") await cmdWake(args);
   else if (cmd === "resume") cmdResume(args);
   else fail(`unknown command ${cmd}\nrun: orka help`);
 }

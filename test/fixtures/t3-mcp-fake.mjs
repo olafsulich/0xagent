@@ -36,6 +36,13 @@ export async function startFakeT3(handlers = {}) {
     };
     if (body.method === "initialize") return json({ jsonrpc: "2.0", id: body.id, result: { protocolVersion: "2025-06-18" } }, 200, { "mcp-session-id": "s1" });
     if (body.method === "notifications/initialized") return json({}, 202);
+    if (body.method === "events/poll") {
+      // handlers["events/poll"](params) -> { events, cursor }; unset: method not found (adapter falls back to wait)
+      const fn = handlers["events/poll"];
+      calls.push({ name: "events/poll", args: body.params, n: calls.filter((c) => c.name === "events/poll").length + 1 });
+      if (!fn) return json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "no events" } });
+      try { return json({ jsonrpc: "2.0", id: body.id, result: await fn(body.params) }); } catch (e) { return json({ jsonrpc: "2.0", id: body.id, error: { code: -32000, message: e.message } }); }
+    }
     if (body.method !== "tools/call") return json({ jsonrpc: "2.0", id: body.id, error: { code: -32601, message: "nope" } });
     const { name, arguments: args } = body.params;
     const call = { name, args, n: calls.filter((c) => c.name === name).length + 1 };

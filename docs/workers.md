@@ -18,6 +18,7 @@ The watcher (`orka watch`, every poll) and `orka wake <id>` (one pass by hand, `
   - a working one gets it typed mid-turn (Claude and Pi queue it after the current tool call; nothing is interrupted);
   - `blocked` or unknown: held.
 - **Once:** the key is the worker name plus the result file's mtime and size, recorded in `job.wakes`. A rewritten result (a re-tasked worker, the next verifier round) wakes again. Every wake adds a `wake` row to `decisions.tsv`.
+- **Steer-after-result gap:** a worker steered after its already-woken result that ends without rewriting it (hc: its pane is gone, e.g. OOM-killed; after the grace) wakes the orchestrator once per steer with `worker <name> ended after a steer without a new result (pane gone)`. The steer is the newest non-failed `job.steers` entry to it, or file in `steer/delivered/<worker>/`, newer than the result; recorded in `job.wakes.afterSteer[<worker>].steerAt`. A rewritten result gets only the normal finish wake. t3: see [backends.md](backends.md#t3-watch-and-wakes).
 - **Bounded text** (`lib/wake.mjs`):
   ```
   orka wake: worker alpha finished (ok).

@@ -33,15 +33,39 @@ What each command does on a t3 job (`job.backend` is `t3`):
 
 | Command | On t3 |
 |---|---|
-| `orka run` | creates the worktree, then `openGroup`: the worktree becomes one T3 project (`job.t3.projectId`) and `<worktree>/.claude/settings.local.json` gets orka's hooks (see below); then `start`: the lead is a thread whose first message is the lead prompt. `job.lead.threadId` and `<job>/agents.json` (thread id -> `{ worker: "orchestrator", role, backend: "t3", threadId }`) record it. There is no pane, so `job.pane` stays empty and no watcher starts yet. |
+| `orka run` | creates the worktree, then `openGroup`: the worktree becomes one T3 project (`job.t3.projectId`) and `<worktree>/.claude/settings.local.json` gets orka's hooks (see below); then `start`: the lead is a thread whose first message is the lead prompt. `job.lead.threadId` and `<job>/agents.json` (thread id -> `{ worker: "orchestrator", role, backend: "t3", threadId }`) record it. There is no pane, so `job.pane` stays empty; the t3 watcher still starts (see [t3 watch and wakes](#t3-watch-and-wakes)). |
 | `orka worker` | one more thread in the same project (`openGroup` ran once per job), its first message the worker or verifier prompt. `job.workers[].threadId` and an `agents.json` entry (`{ worker, role }`) record it. A worker name only has to be unique within the job. `--pane` is refused. |
-| `orka steer` | `prompt` into the lead's thread (or `--to <worker>`'s) with delivery `steer`: T3 queues it behind the running turn, so there is no inbox hop. A refused prompt fails the command and is recorded as a failed steer. A finished t3 job is not steered: its threads are archived. |
+| `orka steer` | when the thread has a pending **question** and the text equals one option label (case-insensitive, trimmed), the question is answered (`t3_pending_request respond`; see [steer answers](#steer-answers-a-pending-question)). Otherwise `prompt` into the lead's thread (or `--to <worker>`'s) with delivery `steer`: T3 queues it behind the running turn, so there is no inbox hop. A refused prompt fails the command and is recorded as a failed steer. A finished t3 job is not steered: its threads are archived. |
 | `orka stop` | interrupts every live thread (once each) and nothing else: no close, no archive, so the threads stay open in the T3 app and the job can resume. |
 | `orka done` | after the job is marked done or failed (`--give-up` too), `closeGroup` over every thread of the job: lead, workers, verifier, retired leads and every thread in `agents.json`. Each thread is interrupted when still working, then archived. History stays: no thread delete, no `t3 project remove`. `--keep` skips it. |
 
 `orka done` runs inside the lead's own thread, and interrupting that thread ends the process. So `orka done` and `orka stop` settle the thread they run in (`T3CODE_THREAD_ID`) last, after the job record, the finish wake and the cleanup output are written.
 
-`orka resume` does not reattach t3 threads yet, and the watcher, needs-input and handoff on t3 are later work: a t3 job runs without a watcher for now.
+`orka resume` does not reattach t3 threads yet, and handoff on t3 is later work.
+
+#### t3 watch and wakes
+
+`orka run` starts the detached watcher (`orka watch <id>`) for a t3 job although it has no pane. It never reads a screen or thread text. State comes from T3 only, by `bk.events` for the job's thread ids (lead, workers, verifier): `thread.run_settled`, `thread.needs_input` and `thread.input_resolved` from `events/poll`; when that call fails, the adapter falls back to `t3_thread_wait` plus a status read per thread inside `bk.events`. Events for any other thread are ignored. Each event maps per D2:
+
+| Event | Orka state |
+|---|---|
+| `thread.needs_input` | needs-input |
+| `thread.input_resolved` | working |
+| `thread.run_settled`, outcome `completed` | settled |
+| `thread.run_settled`, outcome `failed` | error |
+| `thread.run_settled`, outcome `interrupted` or `cancelled` | stopped |
+
+A thread with no event yet starts from one `bk.status` read, so a restarted watcher knows who is working. The watcher passes the adapter's cursor (an object, opaque to it) back unchanged on every `bk.events` call, asks for at most one poll interval (`timeoutMs`), and logs `t3 events source: poll` or `t3 events source: wait (...)` in `watcher.log` whenever the adapter's `source` changes, so a log shows whether `events/poll` or the `t3_thread_wait` fallback supplied the state.
+
+- **Needs-input.** The lead's `needs_input` starts an episode. The watcher reads `bk.question(leadThread)` (a question: `t3_pending_request` list and read; an approval: the latest `approval_request` item) and posts the needs-input webhook once. `input_resolved` ends the episode; a later `needs_input` is a new one. Workers' needs-input is tracked (a blocked worker counts as live) but posts nothing, as on hc.
+- **Webhook fields.** The existing `kind`, `job`, `title`, `status` (`blocked`), `question` are unchanged. A t3 payload has no `pane` and adds `options` (`[{ label, description }]`, empty for an approval), `link` (the T3 thread link or `null`) and `threadId`. The webhook config and its secrecy rules are the finish webhook's. A lead whose run settled and stays idle for the grace (60 s), with no worker live and the job not at a gate or in review, posts `stuck` (or `needs-input` when a question is pending) once per settle; a failed lead run posts `stuck`.
+- **Finish wakes.** A worker whose run settled and whose `results/<name>.json` exists wakes the lead once, by `t3_thread_send` into the lead thread: delivery `queue` while the lead is working, `now` (T3 mode `auto`) when it is idle or its state is unknown. A run that settled (or failed) with no result file gets the existing ended-without-result wake after the 60 s grace. An interrupted run wakes nobody, unless the worker was steered after its woken result (next bullet). `orka wake <id>` runs one pass on t3 with states read from `bk.status`.
+- **Steer-after-result gap.** A worker steered after its result file was written (the result is already woken) that settles without rewriting it wakes the lead once per steer: `worker <name> ended after a steer without a new result (thread settled: completed|failed|interrupted)`, same delivery (`queue` while the lead works, `now` when idle), after the grace. The steer is the newest `job.steers` entry to that worker (not failed) or file in `steer/delivered/<worker>/` that is newer than the result; it is recorded in `job.wakes.afterSteer[<worker>].steerAt`. A rewritten result gets only the normal finish wake. The same rule on hc: the worker's pane is gone (`pane gone`).
+- **Inbox steers** waiting for a thread are delivered the same way: `queue` while it works, `now` when idle.
+
+#### Steer answers a pending question
+
+`orka steer <id> [--to <worker>] "text"` on a t3 thread first asks `bk.question(thread)`. If a **question** is pending and `text` equals an option label (case-insensitive, trimmed), `bk.respond(thread, requestId, label)` answers it with the option's own label; nothing is sent as a message and the steer is recorded as `answered`. Any other text, no pending question, or an answer T3 refuses is sent as a message, as before. A plain message declines a pending **approval** (spike/32), so approvals are approved or declined by wording the reply, not by an option.
 
 #### Permissions: settings.local.json and the allow-all hook
 

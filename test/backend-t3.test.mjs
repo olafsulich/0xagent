@@ -27,7 +27,7 @@ test("caps: no screen, no keys; select(t3) returns the adapter", async () => {
   assert.deepEqual(bk.caps, { screen: false, keys: false, pinSessionId: false, perAgentEnv: false, structuredQuestions: true, events: true });
   for (const m of backends.METHODS) assert.equal(typeof bk[m], "function", m);
   assert.deepEqual(await bk.pids(), []);
-  assert.deepEqual(await bk.question("x"), { question: null, shown: false, popup: null });
+  assert.equal(typeof bk.question, "function"); // question() now reads T3 (test/t3-watch-adapter.test.mjs)
 });
 
 test("start: launch args, credential ceiling, model alias, first message, stable clientRequestId", async () => {

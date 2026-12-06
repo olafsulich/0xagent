@@ -151,3 +151,4 @@
   - t3 thread worktreePath reads null for lead and worker; the lead 'branch' is set, so workspace default was not proven to run in the project root
   - the t3 lead's Bash resolves orka via the user's PATH (/home/olaf/bin/orka), not the t3 server's PATH; a lead running an orka without t3 settle leaves threads unarchived
   - t3 thread list and `t3 project`/list --project with an unknown id do not reliably error; use thread show --json (archived) and the base dir's statev2.sqlite (archived_at/deleted_at) for archive proofs
+  - run tests through `npm test` (it preloads scripts/hermetic-env.mjs); plain `node --test` in an orka pane inherits GIT_CONFIG_*/ORKA_* and fails with "not an orka repo"

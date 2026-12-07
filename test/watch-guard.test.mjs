@@ -91,13 +91,15 @@ test("worktree removed while the agent is unknown: exits within one poll interva
   const pollMs = 50;
   const h = harness();
   let answers = 0;
-  let removedAt = 0;
+  let sleepsAtRemoval = -1;
+  let answersAfterRemoval = 0;
   const sleeps = [];
   h.deps.waitAgent = async () => {
     answers += 1;
+    if (sleepsAtRemoval >= 0) answersAfterRemoval += 1;
     if (answers === 6) {
       h.state.paths.clear();
-      removedAt = Date.now();
+      sleepsAtRemoval = sleeps.length;
     }
     return "unknown";
   };
@@ -107,6 +109,11 @@ test("worktree removed while the agent is unknown: exits within one poll interva
   };
   const r = await Promise.race([run(h, { waitMs: pollMs }), timeout(5000)]);
   assert.deepEqual(r, { exit: "worktree-gone" });
-  assert.ok(Date.now() - removedAt <= pollMs * 2, "guard must fire about one poll interval after removal");
+  // "Within one poll interval" in the watcher's own time, not wall-clock time (which a loaded host or
+  // --test-concurrency stretches): after the removal it may sleep at most once, for at most pollMs,
+  // and must not ask the agent again before the guard fires.
+  const after = sleeps.slice(sleepsAtRemoval);
+  assert.ok(after.length <= 1 && after.every((ms) => ms <= pollMs), `guard must fire within one poll interval after removal: slept ${after}`);
+  assert.equal(answersAfterRemoval, 0, "the agent was polled again before the guard ran");
   assert.ok(sleeps.length >= 5 && sleeps.every((ms) => ms <= pollMs), `backoff sleeps capped at the poll interval: ${sleeps}`);
 });

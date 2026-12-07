@@ -79,4 +79,8 @@ A pane's own data (tag, cwd, name) does not always lead to the repo that owns it
 - **Concurrent writers:** each entry is written to a temp name and renamed into place, and registering is idempotent, so two commands registering at once keep both repos.
 - **Entries for repos that are gone** are skipped and removed when read.
 - **Unreadable registry** (the directory cannot be read, or an entry is damaged): `--include-unowned` closes nothing and says `cannot read the repo registry; unowned panes left alone`; `--check` lists every unnamed pane under "cannot be attributed". A missing directory is an empty registry.
-- **Limit:** a repo in which no orka command has run since the registry existed is not in it. Its panes are still protected when tagged, when their cwd walks up to its `.orka/`, or when they share the repo's records with a registered one.
+- **Limit:** a repo in which no orka command has run since the registry existed is not in it. `--include-unowned` can then close an untagged pane of that repo when the pane's cwd is outside every orka tree. orka tags every pane it starts and registers every repo it runs in, so this needs an orka pane that lost both. A tagged pane, a pane whose cwd walks up to the repo's `.orka/`, and a pane named by a registered repo's record are all protected.
+
+## One attribution for check, dry-run and cleanup
+
+`orka cleanup --check`, `--dry-run` and plain `orka cleanup` find other repos the same way: tagged panes (cwd walks up to a job record), the registry, and the cwd of every listed pane walking up to a directory with `.orka/` or `.orca/`. Every job record of those repos is attributed. Whatever `--check` lists under "panes of finished jobs" is what `--dry-run` says it would close and plain cleanup closes, each through `mayClosePane`; a pane that guard refuses is not listed as stale. The panes of another repo's running job are neither listed nor closed.

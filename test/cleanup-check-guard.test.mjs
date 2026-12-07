@@ -341,3 +341,49 @@ test("the done job's own workspace still closes when every pane in it is its own
   assert.deepEqual(wsClosed(h), ["herdr workspace close hw-shared"]);
   assert.ok(hd.read().workspaceClosed);
 });
+
+// ---- one attribution for --check, --dry-run and plain cleanup (verifier-7) ----
+// Property: for each way repo A can find repo B's job, what --check lists as a finished-job pane, --dry-run says
+// it would close and plain cleanup closes; a second --check is clean. A running job's pane is never listed or closed.
+const HOW = {
+  tagged: { shared: false, tag: true, cwd: "outside" },
+  "untagged, registered": { shared: true, tag: false, cwd: "outside" },
+  "untagged, cwd in an unregistered repo's worktree": { shared: false, tag: false, cwd: "worktree" },
+};
+
+for (const [how, v] of Object.entries(HOW)) {
+  for (const status of ["done", "running"]) {
+    test(`check, dry-run and cleanup agree on repo B's ${status} job pane: ${how}`, () => {
+      const reposDir = v.shared ? mkdtempSync(join(tmpdir(), "orka-registry-")) : undefined;
+      if (reposDir) process.on("exit", () => rmSync(reposDir, { recursive: true, force: true }));
+      const a = scratch({ reposDir });
+      const ownA = makeJob(a, "running");
+      const b = scratch({ reposDir });
+      const pane = status === "done" ? "hp-b-done" : "hp-b-lead";
+      const jb = makeJob(b, status, { pane });
+      const wt = join(b.repo, ".orka", "worktrees", jb.id);
+      mkdirSync(wt, { recursive: true });
+      if (v.tag) fakePaneProcess(a.proc, 990, { job: jb.id, cwd: wt });
+      a.setTerminals([ownA.pane, { pane, cwd: v.cwd === "worktree" ? wt : undefined }]);
+      const check = a.orka(["cleanup", "--check"]);
+      const dry = a.orka(["cleanup", "--dry-run"]);
+      if (status === "running") {
+        assert.equal(check.status, 0, check.stdout);
+        assert.doesNotMatch(check.stdout + dry.stdout, new RegExp(pane));
+        a.orka(["cleanup"]);
+        assert.deepEqual(killed(a), []);
+        assert.equal(jb.read().status, "running");
+        return;
+      }
+      assert.equal(check.status, 1, check.stdout);
+      assert.match(check.stdout, new RegExp(`panes of finished jobs \\(1\\):\\n {2}${jb.id} \\[done\\] orchestrator lead pane ${pane}`));
+      assert.match(dry.stdout, new RegExp(`would close orchestrator pane ${pane}`));
+      assert.deepEqual(killed(a), [], "check and dry-run close nothing");
+      const r = a.orka(["cleanup"]);
+      assert.match(r.stdout, new RegExp(`closed orchestrator pane ${pane}`));
+      assert.deepEqual(a.livePanes(), [ownA.pane]);
+      assert.equal(jb.read().cleanup.orchestrator.pane, pane);
+      assert.equal(a.orka(["cleanup", "--check"]).status, 0, "a second check is clean");
+    });
+  }
+}

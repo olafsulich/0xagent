@@ -5756,24 +5756,35 @@ function backendPanes(job, cache) {
   return cache.get(name);
 }
 
-// One attribution for orka cleanup --check and orka cleanup: a pane belongs to the job its ORKA_JOB/ORCA_JOB tag names,
-// found in this repo or, by the pane's cwd walking up to <repo>/.orka|.orca/jobs/<id>.json, in any other repo on this host.
-// foreign: [{ repo, job }] every job record of those other repos (their panes are theirs, whatever their status);
-// untied: tagged panes whose record is nowhere; tagged: null when /proc cannot be read.
-function paneAttribution(repo, jobs) {
+// One attribution for orka cleanup --check, --dry-run and plain cleanup: the jobs of this repo, plus every job record of
+// each other repo found by any of: a tagged pane's cwd walking up to <repo>/.orka|.orca/jobs/<id>.json, the per-user repo
+// registry (lib/repos.mjs), and the cwd of a listed pane walking up to a directory with .orka/ or .orca/.
+// foreign: [{ repo, job }] every record of those other repos (their panes are theirs, whatever their status);
+// untied: tagged panes whose record is nowhere; tagged: null when /proc cannot be read. listed: the backend's panes.
+function paneAttribution(repo, jobs, listed = []) {
   const tagged = guard.orkaPanes(browsers.procRootOf());
-  if (!tagged) return { tagged: null, foreign: [], untied: [] };
   const own = new Set(jobs.map((j) => j.id));
-  const repos = new Set();
+  const repos = new Set(registeredRepos(repo).repos);
   const untied = [];
-  for (const p of tagged) {
+  for (const p of tagged || []) {
     if (own.has(p.job)) continue;
     const dir = recordRepoOf(p);
-    if (dir && resolve(dir) !== resolve(repo)) repos.add(dir);
+    if (dir && resolve(dir) !== resolve(repo)) repos.add(resolve(dir));
     else untied.push(p);
   }
+  for (const p of listed) {
+    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    if (root && resolve(root) !== resolve(repo)) repos.add(resolve(root));
+  }
   const foreign = [...repos].flatMap((dir) => loadAllJobs(dir).filter((j) => !own.has(j.id)).map((job) => ({ repo: dir, job })));
-  return { tagged, foreign, untied };
+  if (!tagged) return { tagged: null, foreign, untied: [] };
+  return { tagged, foreign, untied: untied.filter((p) => !foreign.some((e) => e.job.id === p.job)) };
+}
+
+// The panes the backends of these jobs list, merged: [pane records]; [] when none answered.
+function listedPanes(jobs, cache) {
+  const known = jobs.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache)).filter(Boolean);
+  return [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
 }
 
 // The repo that holds the job record of a tagged pane, found from the pane's cwd upward; null when there is none.
@@ -5895,7 +5906,7 @@ function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
     if (got.code === 0 && !got.json?.error) return "closed";
     return paneAlive(pane) ? "not closed" : "gone";
   };
-  const attr = paneAttribution(repo, jobs);
+  const attr = paneAttribution(repo, jobs, listedPanes(jobs, cache));
   const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
   const entries = [...jobs.map((job) => ({ repo, job })), ...attr.foreign];
   for (const { repo: jobRepo, job } of entries.filter((e) => hygiene.FINISHED.has(e.job.status) && !e.job.keep && e.job.backend !== "t3")) {
@@ -5968,12 +5979,14 @@ function cmdCleanupCheck(args, repo) {
   const idle = hygiene.idleMinutes(cfg, args["idle-minutes"]);
   const jobs = loadAllJobs(repo);
   const cache = new Map();
-  const answers = jobs.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache));
+  const attr = paneAttribution(repo, jobs, listedPanes(jobs, cache));
+  // the same jobs, the same backends as plain cleanup: this repo's and the other repos' found by the attribution
+  const everyJob = [...jobs, ...attr.foreign.map((e) => e.job)];
+  const answers = everyJob.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache));
   const known = answers.filter(Boolean);
   const livePanes = answers.length && known.length === answers.length ? new Set(known.flatMap((a) => [...a.ids])) : answers.length ? null : new Set();
   const listed = [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
   const main = mainOf(repo);
-  const attr = paneAttribution(repo, jobs);
   const proof = known.length ? proveUnownedPanes(repo, jobs, attr, listed) : null;
   const report = hygiene.classify({
     jobs,
@@ -5993,6 +6006,12 @@ function cmdCleanupCheck(args, repo) {
       return git(repo, ["branch", "--merged", main, "--list", b]).out.trim() ? b : null;
     },
   });
+  // What plain cleanup would refuse (mayClosePane) is not listed as stale either: one rule for check and close.
+  const jobOf = new Map(everyJob.map((j) => [j.id, j]));
+  const repoOf = new Map([...jobs.map((j) => [j.id, repo]), ...attr.foreign.map((e) => [e.job.id, e.repo])]);
+  const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
+  report.finished = report.finished.filter((p) => mayClosePane(p.pane, { repo, job: jobOf.get(p.job), jobRepo: repoOf.get(p.job) || repo, repos: otherRepos, log: () => {} }));
+  report.found = report.finished.length + report.untied.length + report.idle.length + report.leftovers.length;
   for (const line of hygiene.reportLines(report, { idleMinutes: idle })) console.log(line);
   if (report.found) process.exitCode = 1;
 }

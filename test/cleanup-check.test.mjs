@@ -20,7 +20,8 @@ function fixture() {
   mkdirSync(wt);
   const left = makeJob(t, "done", { pane: undefined, workers: [], worktree: wt });
   execFileSync("git", ["branch", left.read().branch || `orka/${left.id}`], { cwd: t.repo });
-  fakePaneProcess(t.proc, 700, { job: "ghost-job" });
+  mkdirSync(join(t.base, "ghost-cwd"));
+  fakePaneProcess(t.proc, 700, { job: "ghost-job", cwd: join(t.base, "ghost-cwd") });
   t.setTerminals([running.pane, "hp-run-w1", doneJob.pane, "hp-done-w1", "stranger"]);
   return { t, running, doneJob, left };
 }

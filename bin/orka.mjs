@@ -1016,6 +1016,7 @@ function releaseJob(repo, job, opts = {}) {
   const panes = [...(job.workers || []).map((w) => [w, "worker"]), ...(job.retiredLeads || []).map((r) => [r, "old orchestrator"])];
   for (const [w, what] of panes) {
     if (!w.pane || w.closed || w.pane === job.pane) continue;
+    if (!mayClosePane(w.pane, { repo, job, assumeFinished: dry })) continue;
     if (dry) {
       console.log(`cleanup: would close ${what} pane ${w.pane} (${w.name})`);
       continue;
@@ -1066,6 +1067,13 @@ function closeOrchestratorPane(repo, job, opts = {}) {
 }
 
 function finishOrchestratorClose(repo, job, pane) {
+  if (!mayClosePane(pane, { repo, job })) {
+    const at = new Date().toISOString();
+    updateJob(repo, job.id, (j) => {
+      j.cleanup = { ...(j.cleanup || {}), orchestrator: { at, how: "not closed", failedPane: pane } };
+    });
+    return;
+  }
   const got = bk.close(pane);
   const how = got.code === 0 && !got.json?.error ? "closed" : paneAlive(pane) ? "not closed" : "already gone";
   console.log(`cleanup: ${how === "closed" ? "closed" : how === "already gone" ? "orchestrator pane already gone:" : "orchestrator pane not closed:"} ${how === "closed" ? "orchestrator pane " : ""}${pane}${how === "not closed" ? "; run orka cleanup" : ""}`);
@@ -2853,6 +2861,8 @@ function closeUnusedDuplicates(repo, job, name, requested, task, role) {
     if (worker.name === name || worker.role !== role) continue;
     if (worker.task !== task && baseName(worker.name) !== baseName(requested)) continue;
     if (!provablyUnused(repo, job, worker)) continue;
+    // The one close of a running job's pane: a duplicate that provably never worked. Another job that names the pane stops it.
+    if (!mayClosePane(worker.pane, { repo, job, assumeFinished: true, log: (m) => console.error(`warning: ${m}`) })) continue;
     const got = bk.close(worker.pane);
     if (got.code !== 0 || got.json?.error) {
       console.error(`warning: could not close unused duplicate pane ${worker.pane} (${worker.name})`);
@@ -5601,7 +5611,7 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
   const live = jobs.filter((j) => LIVE_STATUSES.has(j.status));
   const now = Date.now();
   let count = 0;
-  const workspaces = jobs.filter((j) => lifecycle.isStale(j, now, thresholdMs));
+  const workspaces = jobs.filter((j) => lifecycle.isStale(j, now, thresholdMs)).filter((j) => mayCloseWorkspace(repo, jobs, j, log));
   const names = new Set();
   for (const s of [...browserList(), ...jobs.flatMap((j) => j.browserSessions || [])]) {
     const owner = jobs.find((j) => s.startsWith(`${browserPrefix(j)}-`) || s === legacyVerifySession(j));
@@ -5682,6 +5692,8 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
     return count;
   }
   for (const j of workspaces) {
+    // Planned a moment ago: look again, the job may have been resumed since.
+    if (!mayCloseWorkspace(repo, jobs, j, log)) continue;
     // The record first: closing the workspace kills any pane in it.
     j.workspaceClosed = new Date().toISOString();
     save(repo, j);
@@ -5689,9 +5701,32 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
     bk.closeGroup(j.workspace);
   }
   // A fresh look: a pane's own processes may have been reparented while its workspace closed.
-  killLeftovers(findLeftovers(reapIds), false, log);
+  // A job resumed since the plan was made is not finished any more: its processes stay.
+  killLeftovers(findLeftovers(reapIds.filter((id) => ["done", "stopped"].includes(readJobRecord(repo, id)?.status))), false, log);
   for (const s of scratch) removeClaudeScratch(repo, s.job, s.dir, log);
   return count;
+}
+
+// May sweep close the workspace of this finished job? Its record, read fresh, must still be done, stopped or
+// failed, and no job that is not finished, in this repo or in another repo found by tagged panes, may name the same workspace.
+function mayCloseWorkspace(repo, jobs, job, log) {
+  const fresh = readJobRecord(repo, job.id);
+  const refuse = (why) => {
+    log(`cleanup: refused to close workspace ${job.workspace}: ${why}`);
+    return false;
+  };
+  if (!fresh) return refuse(`the record of job ${job.id} cannot be read`);
+  if (!hygiene.FINISHED.has(fresh.status)) return refuse(`job ${job.id} is ${fresh.status}`);
+  const others = [...loadAllJobs(repo), ...paneAttribution(repo, jobs).foreign.map((e) => e.job)];
+  const sharer = others.find((o) => o.id !== job.id && !hygiene.FINISHED.has(o.status) && o.workspace && o.workspace === job.workspace);
+  if (sharer) return refuse(`job ${sharer.id} (${sharer.status}) uses it too`);
+  // Closing the workspace closes every pane in it: none may be a pane an unfinished job names.
+  const seen = backendPanes(fresh, new Map());
+  for (const p of (seen?.list || []).filter((x) => x?.pane_id && x.workspace_id === job.workspace)) {
+    const got = hygiene.mayClosePane(p.pane_id, { job: fresh, jobs: others });
+    if (!got.ok) return refuse(`its pane ${p.pane_id}: ${got.why}`);
+  }
+  return true;
 }
 
 // The panes a job's backend lists: { ids: Set of pane ids, list: [pane records] }, or null when it cannot say
@@ -5742,32 +5777,117 @@ function recordRepoOf(p) {
   }
 }
 
+// A job record read without side effects (load() selects the backend); null when it is missing or corrupt.
+function readJobRecord(repo, id) {
+  try {
+    return JSON.parse(readFileSync(jobPath(repo, id), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// The guard every pane close in cleanup goes through (docs/pane-hygiene.md). May this pane be closed now?
+// job: the record the pane is attributed to, read fresh from jobRepo (null for a pane no record names); repos:
+// other repos whose records count too. Refused, and logged, when that job or any job of those repos that names the
+// pane is not done, stopped or failed. A record that cannot be read refuses. assumeFinished: dry runs of done/stop,
+// where the status is not saved yet; the other-job check still runs.
+function mayClosePane(pane, { repo, job = null, jobRepo = repo, repos = [], assumeFinished = false, log = console.log }) {
+  let fresh = null;
+  if (job) {
+    fresh = readJobRecord(jobRepo, job.id);
+    if (!fresh) {
+      log(`cleanup: refused to close pane ${pane}: the record of job ${job.id} cannot be read`);
+      return false;
+    }
+    if (assumeFinished) fresh = { ...fresh, status: "done" };
+  }
+  const dirs = [...new Set([repo, jobRepo, ...repos].map((d) => resolve(d)))];
+  const got = hygiene.mayClosePane(pane, { job: fresh, jobs: dirs.flatMap((d) => loadAllJobs(d)) });
+  if (!got.ok) log(`cleanup: refused to close pane ${pane}: ${got.why}`);
+  return got.ok;
+}
+
+// The nearest directory at or above cwd that holds .orka/ or .orca/ (a repo, or a worktree under its state dir);
+// null when none does, undefined when the walk could not be done. A symlinked cwd is checked by both paths.
+function orkaRootOf(cwd) {
+  const walk = (start) => {
+    for (let d = resolve(start); ; d = dirname(d)) {
+      for (const state of [".orka", ".orca"]) {
+        try {
+          statSync(join(d, state));
+          return d;
+        } catch (err) {
+          if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") return undefined;
+        }
+      }
+      if (dirname(d) === d) return null;
+    }
+  };
+  const direct = walk(cwd);
+  if (direct !== null) return direct;
+  let real;
+  try {
+    real = realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  return real === resolve(cwd) ? null : walk(real);
+}
+
+// What the unowned proof needs from one backend listing: every record of this repo, of other repos found through
+// tagged panes and of repos the listed panes' cwds walk up to, then hygiene.proveUnowned over the listing.
+// Returns { unowned, kept, repos, jobs }; repos are the other repos whose records count for the close guard.
+function proveUnownedPanes(repo, jobs, attr, listed) {
+  const extra = new Set(attr.foreign.map((e) => resolve(e.repo)));
+  for (const p of listed) {
+    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    if (root && resolve(root) !== resolve(repo)) extra.add(resolve(root));
+  }
+  const all = [...jobs, ...[...extra].flatMap((d) => loadAllJobs(d).filter((j) => !jobs.some((o) => o.id === j.id)))];
+  let taggedCwds = null;
+  if (attr.tagged) {
+    taggedCwds = [];
+    for (const p of attr.tagged) {
+      try {
+        taggedCwds.push(readlinkSync(join(browsers.procRootOf(), String(p.pid), "cwd")));
+      } catch {
+        taggedCwds = null; // a tagged process whose cwd is unknown could be in any pane
+        break;
+      }
+    }
+  }
+  return { ...hygiene.proveUnowned(listed, { jobs: all, orkaRootOf, taggedCwds }), repos: [...extra], jobs: all };
+}
+
 // orka cleanup: close the panes finished jobs left open (orchestrator included, since done and stop close it
 // at once but an older job or a failed close may have left it), of this repo's jobs and of other repos' done jobs
-// found by the shared attribution; with includeUnowned also the panes no job record names anywhere, but only when
-// no tagged pane lacks its record (that pane could be one of them). A running job is never touched.
+// found by the shared attribution. A pane closes only through mayClosePane, so a running job's pane never does,
+// tagged or not, in any repo. With includeUnowned also the panes that prove unowned (hygiene.proveUnowned: no tag,
+// cwd outside every orka repo, no record or orka name matches); a pane that cannot be proven is reported and kept.
 // Records are updated so a second pass finds nothing.
 function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
   const cache = new Map();
   let count = 0;
-  const closeOne = (job, pane, label) => {
+  const closeOne = (job, pane) => {
     useBackend(job);
     const got = bk.close(pane);
     if (got.code === 0 && !got.json?.error) return "closed";
     return paneAlive(pane) ? "not closed" : "gone";
   };
   const attr = paneAttribution(repo, jobs);
+  const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
   const entries = [...jobs.map((job) => ({ repo, job })), ...attr.foreign];
   for (const { repo: jobRepo, job } of entries.filter((e) => hygiene.FINISHED.has(e.job.status) && !e.job.keep && e.job.backend !== "t3")) {
     const seen = backendPanes(job, cache);
     for (const p of hygiene.finishedJobPanes([job], seen ? seen.ids : null)) {
       const label = `${p.role} pane ${p.pane} (${p.name}, ${job.id} ${job.status}${jobRepo === repo ? "" : `, repo ${jobRepo}`})`;
+      if (!mayClosePane(p.pane, { repo, job, jobRepo, repos: otherRepos, log })) continue;
       if (dry) {
         log(`cleanup: would close ${label}`);
         count++;
         continue;
       }
-      const how = closeOne(job, p.pane, label);
+      const how = closeOne(job, p.pane);
       if (how === "not closed") {
         log(`cleanup: ${label} not closed`);
         continue;
@@ -5791,14 +5911,18 @@ function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
     if (!attr.tagged) log("cleanup: cannot read the process table; unowned panes left alone");
     else if (attr.untied.length) log(`cleanup: ${attr.untied.length} tagged pane(s) have no job record anywhere (pid ${attr.untied.map((p) => p.pid).join(", ")}); unowned panes left alone`);
     else {
-      const all = [...jobs, ...attr.foreign.map((e) => e.job)];
       const done = new Set();
-      for (const job of jobs.filter((j) => j.backend !== "t3")) {
+      // one backend at a time: the first of this repo's jobs on it selects it
+      const byBackend = new Map(jobs.filter((j) => j.backend !== "t3").map((j) => [j.backend || "herdr", j]));
+      for (const job of byBackend.values()) {
         const seen = backendPanes(job, cache);
         if (!seen) continue;
-        for (const p of hygiene.unownedPanes(seen.list, all)) {
+        const proof = proveUnownedPanes(repo, jobs, attr, seen.list);
+        for (const k of proof.kept) if (!done.has(`kept ${k.pane}`) && done.add(`kept ${k.pane}`)) log(`cleanup: kept pane ${k.pane}: not proven unowned (${k.why})`);
+        for (const p of proof.unowned) {
           if (done.has(p.pane)) continue;
           done.add(p.pane);
+          if (!mayClosePane(p.pane, { repo, repos: [...new Set([...otherRepos, ...proof.repos])], log })) continue;
           if (dry) log(`cleanup: would close unowned pane ${p.pane} (--include-unowned)`);
           else if (closeOne(job, p.pane) === "closed") log(`cleanup: closed unowned pane ${p.pane} (--include-unowned)`);
           else log(`cleanup: unowned pane ${p.pane} not closed`);
@@ -5828,9 +5952,11 @@ function cmdCleanupCheck(args, repo) {
   const listed = [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
   const main = mainOf(repo);
   const attr = paneAttribution(repo, jobs);
+  const proof = known.length ? proveUnownedPanes(repo, jobs, attr, listed) : null;
   const report = hygiene.classify({
     jobs,
-    foreignJobs: attr.foreign.map((e) => e.job),
+    foreignJobs: proof ? proof.jobs.filter((j) => !jobs.some((o) => o.id === j.id)) : attr.foreign.map((e) => e.job),
+    unownedProof: proof,
     livePanes,
     listed: known.length ? listed : null,
     tagged: attr.tagged ? attr.untied : null,

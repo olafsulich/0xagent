@@ -91,10 +91,11 @@ export function scratch({ backend = "hc" } = {}) {
   const herdrCalls = () => readFileSync(herdrLog, "utf8").trim().split("\n").filter(Boolean);
   // Live terminals: [{ pane, name? }] -> hc terminals labelled with their orka pane id.
   const terminals = () => (existsSync(state) ? JSON.parse(readFileSync(state, "utf8")).terminals : []);
-  // A pane is an id, or { pane, agent, state } for a named agent in a given status (idle, working).
+  // A pane is an id, or { pane, agent, state, cwd } for a named agent in a given status (idle, working) and cwd
+  // (default: a directory outside every orka repo; cwd: null leaves it unknown).
   const setTerminals = (panes) => writeFileSync(state, JSON.stringify({ next: 100, terminals: panes.map((p, i) => {
     const o = typeof p === "string" ? { pane: p } : p;
-    return { address: `t${i + 1}`, name: o.agent || null, argv: ["claude"], labels: { orka_pane: o.pane, ...(o.agent ? { orka_agent: o.agent } : {}) }, state: "live", status: { app: "claude-code", state: o.state || "idle" }, screen: "" };
+    return { address: `t${i + 1}`, name: o.agent || null, argv: ["claude"], ...(o.cwd === null ? {} : { cwd: o.cwd || join(base, "elsewhere") }), labels: { orka_pane: o.pane, ...(o.ws ? { orka_ws: o.ws } : {}), ...(o.agent ? { orka_agent: o.agent } : {}) }, state: "live", status: { app: "claude-code", state: o.state || "idle" }, screen: "" };
   }) }));
   const livePanes = () => terminals().filter((t) => t.state === "live").map((t) => t.labels.orka_pane);
   // herdr backend: what `herdr pane list` reports.

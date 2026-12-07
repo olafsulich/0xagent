@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rmSync as rmScratch } from "node:fs";
@@ -20,6 +20,28 @@ const TASK = "GOAL: build the delivery feature carefully. SCOPE: bin. ACCEPTANCE
 //   pane-text     what `pane read` shows (default: an empty claude input box)
 // An agent goes working once it has been prompted. Per-agent get counts and the get count seen at
 // prompt time are recorded so tests can prove ordering.
+// One git repo with `orka init` and one `orka new` job, built once per process; every scratch copies it
+// instead of re-spawning git and orka (each orka spawn costs ~0.5 s wall). The copy is byte-identical to
+// what init/new write, apart from the repo path inside the job file, which makeJob rewrites.
+let template = null;
+function templateRepo() {
+  if (template) return template;
+  const base = mkdtempSync(join(tmpdir(), "orka-delivery-tpl-"));
+  process.on("exit", () => rmScratch(base, { recursive: true, force: true }));
+  const repo = join(base, "repo");
+  for (const d of [repo, join(base, "home"), join(base, "run")]) mkdirSync(d, { recursive: true });
+  execFileSync("git", ["init", "-q"], { cwd: repo });
+  const env = { ...process.env, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
+  const run = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
+  run(["init"]);
+  const id = run(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
+  // Keep the bare repo job-free (tests that call `orka new` themselves must not see an extra job); the job file is replayed by makeJob.
+  const file = join(repo, ".orka", "jobs", `${id}.json`);
+  template = { repo, id, jobText: readFileSync(file, "utf8") };
+  rmScratch(file);
+  return template;
+}
+
 function scratch(env = {}) {
   const base = mkdtempSync(join(tmpdir(), "orka-delivery-"));
   process.on("exit", () => rmScratch(base, { recursive: true, force: true }));
@@ -61,11 +83,10 @@ esac
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   chmodSync(join(bin, "herdr"), 0o755);
   chmodSync(join(bin, "agent-browser"), 0o755);
-  execFileSync("git", ["init", "-q"], { cwd: repo });
+  cpSync(templateRepo().repo, repo, { recursive: true });
   const fast = { ORKA_PROMPT_POLL_MS: "10", ORKA_PROMPT_WAIT_MS: "250", ORKA_PROMPT_BACKOFF_MS: "20", ORKA_READY_WAIT_MS: "1500" };
   const full = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ...fast, ...env };
   const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...full } });
-  orka(["init"]);
   const t = {
     base, repo, orka,
     set: (f, v) => writeFileSync(join(base, f), v),
@@ -77,9 +98,10 @@ esac
 }
 
 function makeJob(t) {
-  const id = t.orka(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
+  const { id, repo: tplRepo, jobText } = templateRepo();
   const path = join(t.repo, ".orka", "jobs", `${id}.json`);
-  const job = JSON.parse(readFileSync(path, "utf8"));
+  mkdirSync(join(t.repo, ".orka", "jobs"), { recursive: true });
+  const job = JSON.parse(jobText.replaceAll(tplRepo, t.repo));
   Object.assign(job, { status: "running", pane: "p-orch", agent: "orch", worktree: join(t.repo, "wt") });
   writeFileSync(path, JSON.stringify(job));
   mkdirSync(join(t.repo, ".orka", "jobs", id, "results"), { recursive: true });

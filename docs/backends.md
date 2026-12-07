@@ -109,6 +109,30 @@ Unknown keys in the `t3` block are rejected. There is no access or allow setting
 
 A missing credential is normal, not a failure.
 
+#### orka t3 login: the full-access credential
+
+`orka t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]` signs orka in at the T3 server so new threads launch in `full-access`. The server defaults to the repo's `t3.url` (else `http://127.0.0.1:3773`); only its origin is used. Steps (`lib/t3/oauth.mjs`):
+
+1. Reads `/.well-known/oauth-protected-resource/mcp` (the `resource`) and the authorization server metadata.
+2. Registers an MCP OAuth client at `/oauth/mcp/register` (`client_name` orka, `token_endpoint_auth_method` none, one loopback `redirect_uri`), builds a PKCE S256 challenge and a random `state`.
+3. Prints the **approval URL** (`/oauth/mcp/authorize?...`). Olaf opens it and approves in his browser. Orka never approves its own sign-in and never uses a pairing code.
+4. Gets the authorization code back (below), checks `state` (a mismatch stores nothing), exchanges it with the `code_verifier` at `/oauth/mcp/token`, and stores the credential.
+
+The credential is `{token, expiresAt}` JSON at `$XDG_STATE_HOME/orka-t3/full-access.json` (default `~/.local/state/orka-t3/`): file mode 600, directory 700, outside every repo, written atomically. It is the file `pickCredential` already reads, so nothing else is configured. It lasts 30 days (the server's `expires_in`, else 30 days). `orka doctor` warns 3 days before it expires. When it lapses or is unreadable, orka falls back to `approval-required` plus the allow hook, with a one-line warning; run `orka t3 login` again to renew. Nothing secret (token, code, verifier, state) is printed; errors name only the HTTP status.
+
+**How the code gets back.** The redirect goes to `http://127.0.0.1:<port>/callback`, a listener orka opens on a free port (`--callback-port` pins it) for the length of the login (10 minutes). Two ways to deliver it:
+
+- Browser on the same machine as orka: nothing to do, the redirect reaches the listener.
+- Browser on Olaf's laptop, T3 and orka on the VPS: forward both ports, then open the printed URL on the laptop. T3 listens on 127.0.0.1 on the VPS, so the approval page needs its own tunnel, and the redirect needs the callback port:
+
+  ```
+  ssh -L 3773:127.0.0.1:3773 -L 38500:127.0.0.1:38500 olaf@vps
+  orka t3 login --callback-port 38500      # on the VPS
+  ```
+
+  Replace 3773 with the T3 port. Open the printed URL unchanged (the URL holds `127.0.0.1:3773`, which is the tunnel).
+- No callback tunnel: approve with only the T3 tunnel (`ssh -L 3773:127.0.0.1:3773 olaf@vps`). The final redirect page fails to load in the laptop browser; copy the full address from the browser bar and paste it into the terminal where `orka t3 login` runs (a TTY is needed for the paste).
+
 #### orka doctor: the t3 section
 
 When the `t3` binary is on PATH or the backend is t3, `orka doctor` prints `t3 version`, `t3 service status`, `t3 mcp` (reachable at `t3.url`), `t3 token` (the mint works), `t3 tools` (the eight required tools are in `tools/list`, missing ones named) and `t3 credential` (present or absent, expiry, the ceiling; warns 3 days before expiry and when expired). It never starts, restarts or installs the t3 server and never prints a token. Details: [doctor.md](doctor.md#the-t3-section).

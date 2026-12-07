@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -253,4 +253,55 @@ test("reachable reports the cli probe", async () => {
   const r = await bk.reachable();
   assert.equal(r.ok, false);
   assert.match(r.why, /ECONNREFUSED/);
+});
+
+// D1 fallback: the credential file is the real one, read from a tmp XDG_STATE_HOME.
+async function credSetup(contents) {
+  const dir = mkdtempSync(join(tmpdir(), "orka-t3fb-"));
+  const env = { XDG_STATE_HOME: dir };
+  if (contents !== null) {
+    const { fullAccessPath } = await import("../lib/t3/cli.mjs");
+    const file = fullAccessPath(env);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, JSON.stringify(contents));
+  }
+  const { pickCredential } = await import("../lib/t3/cli.mjs");
+  const fake = await startFakeT3({});
+  const warnings = [];
+  const mk = () => createT3Backend({
+    env,
+    warn: (l) => warnings.push(l),
+    config: { url: fake.url, baseDir: null, provider: "claudeAgent" },
+    cli: { pickCredential: async (o) => ({ ...(await pickCredential(o)), getToken: async () => "tok-test" }), projectAdd: async () => ({ id: "proj-1" }), reachable: async () => ({ ok: true }) },
+  });
+  return { fake, mk, warnings };
+}
+
+test("fallback: expired credential launches approval-required with exactly one tokenless warning", async () => {
+  const SECRET = "SECRET-FULL-ACCESS-TOKEN";
+  const { fake, mk, warnings } = await credSetup({ token: SECRET, expiresAt: new Date(Date.now() - 86400000).toISOString() });
+  try {
+    const bk = mk();
+    for (const t of ["a", "b"]) assert.equal((await bk.start({ projectId: "p1", title: t, prompt: "x" })).runtimeMode, "approval-required");
+    assert.equal(fake.calls.filter((c) => c.name === "t3_thread_launch").every((c) => c.args.runtimeMode === "approval-required"), true);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /expired/);
+    assert.ok(!warnings[0].includes(SECRET) && !warnings[0].includes("\n"));
+  } finally {
+    await fake.close();
+  }
+});
+
+test("fallback: valid credential launches full-access with no warning; absent file is silent", async () => {
+  const ok = await credSetup({ token: "tok", expiresAt: new Date(Date.now() + 5 * 86400000).toISOString() });
+  const none = await credSetup(null);
+  try {
+    assert.equal((await ok.mk().start({ projectId: "p1", title: "a", prompt: "x" })).runtimeMode, "full-access");
+    assert.deepEqual(ok.warnings, []);
+    assert.equal((await none.mk().start({ projectId: "p1", title: "a", prompt: "x" })).runtimeMode, "approval-required");
+    assert.deepEqual(none.warnings, []);
+  } finally {
+    await ok.fake.close();
+    await none.fake.close();
+  }
 });

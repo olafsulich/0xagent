@@ -9,7 +9,7 @@
     "orca": "./bin/orca.mjs"
   },
   "scripts": {
-    "test": "node --import ./scripts/hermetic-env.mjs --test",
+    "test": "node --import ./scripts/hermetic-env.mjs --test --test-concurrency=3",
     "lint": "node scripts/lint.mjs",
     "install-bin": "bash scripts/install.sh"
   },

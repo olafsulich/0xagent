@@ -63,7 +63,7 @@ switch (req.method) {
 
 // A repo with orka init, hc and herdr stubs on PATH, and a state file of live terminals.
 // herdr is a stub that logs: a call to it on the hc backend, or from the herdr backend tests, shows in herdrCalls().
-export function scratch({ backend = "hc" } = {}) {
+export function scratch({ backend = "hc", reposDir } = {}) {
   const base = mkdtempSync(join(tmpdir(), "orka-hyg-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const bin = join(base, "bin");
@@ -81,7 +81,7 @@ export function scratch({ backend = "hc" } = {}) {
   writeFileSync(join(bin, "herdr"), `#!/bin/sh\necho "herdr $*" >> "${herdrLog}"\ncase "$*" in "pane list"*) cat "${base}/herdr-panes.json" 2>/dev/null || echo '{"result":{"panes":[]}}';; *) echo '{}';; esac\n`);
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["hc", "herdr", "agent-browser"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, FAKE_HC_JOBSDIR: join(repo, ".orka", "jobs"), ORKA_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROC_ROOT: proc, ORKA_CLAUDE_TMP: join(base, "claude-tmp"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, FAKE_HC_JOBSDIR: join(repo, ".orka", "jobs"), ORKA_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROC_ROOT: proc, ORKA_REPOS_DIR: reposDir || join(base, "repos"), ORKA_CLAUDE_TMP: join(base, "claude-tmp"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
   for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
@@ -98,8 +98,8 @@ export function scratch({ backend = "hc" } = {}) {
     return { address: `t${i + 1}`, name: o.agent || null, argv: ["claude"], ...(o.cwd === null ? {} : { cwd: o.cwd || join(base, "elsewhere") }), labels: { orka_pane: o.pane, ...(o.ws ? { orka_ws: o.ws } : {}), ...(o.agent ? { orka_agent: o.agent } : {}) }, state: "live", status: { app: "claude-code", state: o.state || "idle" }, screen: "" };
   }) }));
   const livePanes = () => terminals().filter((t) => t.state === "live").map((t) => t.labels.orka_pane);
-  // herdr backend: what `herdr pane list` reports.
-  const setHerdrPanes = (panes) => writeFileSync(join(base, "herdr-panes.json"), JSON.stringify({ result: { panes: panes.map((pane_id) => ({ pane_id })) } }));
+  // herdr backend: what `herdr pane list` reports; a pane is an id or { pane, ws } (its workspace_id).
+  const setHerdrPanes = (panes) => writeFileSync(join(base, "herdr-panes.json"), JSON.stringify({ result: { panes: panes.map((p) => (typeof p === "string" ? { pane_id: p } : { pane_id: p.pane, ...(p.ws !== undefined ? { workspace_id: p.ws } : {}) })) } }));
   return { base, bin, repo, proc, env, state, backend, orka, hcCalls, herdrCalls, terminals, setTerminals, livePanes, setHerdrPanes, log, jobsDir: join(repo, ".orka", "jobs") };
 }
 

@@ -24,7 +24,8 @@ function scratch() {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  stub("herdr", "echo '{}'");
+  // `pane list` answers with no panes: sweep closes a workspace only after reading the pane listing.
+  stub("herdr", `case "$*" in "pane list"*) echo '{"result":{"panes":[]}}';; *) echo '{}';; esac`);
   stub("agent-browser", `case "$*" in *"session list"*) echo '{"success":true,"data":{"sessions":["$LIVE"]}}';; esac`);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: run, AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_CLAUDE_TMP: join(base, "claude-tmp") };

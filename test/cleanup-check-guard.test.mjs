@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { mayClosePane, proveUnowned } from "../lib/hygiene.mjs";
+import * as repos from "../lib/repos.mjs";
 import { fakePaneProcess, makeJob, scratch } from "./fixtures/hygiene-fakes.mjs";
 
 // Every pane here is a fake hc terminal; nothing real is ever killed. The class under test: a pane-closing
@@ -14,9 +17,11 @@ const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
 // Repo A (the one that runs cleanup) and repo B with a running job whose lead pane is hp-b-lead, sitting
 // in B's job worktree. B's hc is never used: its panes are listed by A's backend, as on a shared host.
 function twoRepos({ tagged = false, bCwd } = {}) {
-  const a = scratch();
+  const reposDir = mkdtempSync(join(tmpdir(), "orka-registry-"));
+  process.on("exit", () => rmSync(reposDir, { recursive: true, force: true }));
+  const a = scratch({ reposDir });
   const ownA = makeJob(a, "running");
-  const b = scratch();
+  const b = scratch({ reposDir });
   const runB = makeJob(b, "running", { pane: "hp-b-lead" });
   const wt = join(b.repo, ".orka", "worktrees", runB.id);
   mkdirSync(wt, { recursive: true });
@@ -37,15 +42,16 @@ test("S2: --include-unowned in repo A never closes the UNTAGGED lead pane of rep
   assert.equal(runB.read().status, "running");
 });
 
-test("S2 with the pane's cwd unknown: not closed, and reported as not attributable", () => {
+test("S2 with the pane's cwd unknown: owned by B's record, so not closed; an unnamed pane with no cwd is reported as not attributable", () => {
   const { a, runB, ownA, panes } = twoRepos({ bCwd: null });
-  a.setTerminals(panes());
+  a.setTerminals(panes([{ pane: "hp-nocwd", cwd: null }]));
   const check = a.orka(["cleanup", "--check"]);
-  assert.match(check.stdout, /cannot be attributed[^\n]*\n {2}pane hp-b-lead \(its cwd is unknown\)/);
+  assert.match(check.stdout, /cannot be attributed[^\n]*\n {2}pane hp-nocwd \(its cwd is unknown\)/);
+  assert.doesNotMatch(check.stdout, /hp-b-lead/, "B's record names it");
   const r = a.orka(["cleanup", "--include-unowned"]);
-  assert.match(r.stdout, /kept pane hp-b-lead: not proven unowned \(its cwd is unknown\)/);
+  assert.match(r.stdout, /kept pane hp-nocwd: not proven unowned \(its cwd is unknown\)/);
   assert.deepEqual(killed(a), []);
-  assert.deepEqual(a.livePanes().sort(), [ownA.pane, "hp-b-lead"].sort());
+  assert.deepEqual(a.livePanes().sort(), [ownA.pane, "hp-b-lead", "hp-nocwd"].sort());
   assert.equal(runB.read().status, "running");
 });
 
@@ -177,7 +183,7 @@ test("path sweep workspace close: a stale done job's workspace is not closed whi
   assert.doesNotMatch(dry.stdout, /would close workspace/);
   const r = t.orka(["cleanup"]);
   assert.match(r.stdout, /refused to close workspace w-shared: job .* \(running\) uses it too/);
-  assert.match(r.stdout, /refused to close workspace w-other: its pane hp-in-w-other: job .* \(running\) names it/);
+  assert.match(r.stdout, /refused to close workspace w-other: its pane hp-in-w-other is not recorded as job .*'s/);
   assert.deepEqual(t.livePanes().sort(), [run.pane, "hp-in-w-other", run2.pane].sort());
   assert.equal(old.read().workspaceClosed, undefined);
   assert.equal(old2.read().workspaceClosed, undefined);
@@ -196,4 +202,142 @@ test("path sweep leftover kill: tagged processes of a running job are never list
   const r = t.orka(["cleanup"]);
   assert.doesNotMatch(r.stdout, /leftover pid 970/);
   assert.deepEqual(t.livePanes(), [run.pane]);
+});
+
+// ---- the per-user repo registry (lib/repos.mjs) ----
+
+test("C6: an untagged lead pane of a registered repo's running job, cwd outside every orka tree, is owned and survives --include-unowned", () => {
+  const { a, runB, ownA, panes } = twoRepos({ bCwd: join(tmpdir(), "nowhere-near-orka") });
+  a.setTerminals(panes(["stranger"]));
+  const check = a.orka(["cleanup", "--check"]);
+  assert.doesNotMatch(check.stdout, /hp-b-lead/, "named by B's record: not listed as unowned");
+  const r = a.orka(["cleanup", "--include-unowned"]);
+  assert.doesNotMatch(r.stdout, /closed unowned pane hp-b-lead/);
+  assert.deepEqual(a.livePanes().sort(), [ownA.pane, "hp-b-lead"].sort());
+  assert.deepEqual(killed(a), ["t3"], "only the stranger");
+  assert.equal(runB.read().status, "running");
+});
+
+test("registry unreadable: --include-unowned closes nothing and says so", () => {
+  const a = scratch();
+  const own = makeJob(a, "running");
+  a.setTerminals([own.pane, "stranger"]);
+  const file = join(a.base, "not-a-dir");
+  writeFileSync(file, "x");
+  const r = a.orka(["cleanup", "--include-unowned"], { ORKA_REPOS_DIR: file });
+  assert.match(r.stdout, /cannot read the repo registry; unowned panes left alone/);
+  assert.deepEqual(killed(a), []);
+  const check = a.orka(["cleanup", "--check"], { ORKA_REPOS_DIR: file });
+  assert.match(check.stdout, /cannot be attributed[^\n]*\n {2}pane stranger \(the repo registry cannot be read\)/);
+  assert.equal(a.livePanes().length, 2);
+});
+
+test("registry: two writers at once keep both repos; register is idempotent; gone repos and damaged entries are handled", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "orka-registry-"));
+  const reposRoot = mkdtempSync(join(tmpdir(), "orka-registry-repos-"));
+  process.on("exit", () => {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(reposRoot, { recursive: true, force: true });
+  });
+  const make = (who) => Array.from({ length: 30 }, (_, i) => {
+    const r = join(reposRoot, `${who}-${i}`);
+    mkdirSync(join(r, ".orka"), { recursive: true });
+    return r;
+  });
+  const [A, B] = [make("a"), make("b")];
+  const lib = join(import.meta.dirname, "..", "lib", "repos.mjs");
+  const writer = (list) => new Promise((done, fail) => {
+    const code = `import(${JSON.stringify(lib)}).then((m) => { for (const r of JSON.parse(process.argv[1])) m.register(r); })`;
+    const c = spawn(process.execPath, ["-e", code, JSON.stringify(list)], { env: { ...process.env, ORKA_REPOS_DIR: dir }, stdio: "ignore" });
+    c.on("exit", (n) => (n === 0 ? done() : fail(new Error(`writer exit ${n}`))));
+  });
+  await Promise.all([writer([...A, ...B.slice(0, 5)]), writer([...B, ...A.slice(0, 5)])]);
+  const env = { ORKA_REPOS_DIR: dir };
+  const got = repos.list(env);
+  assert.equal(got.ok, true);
+  assert.deepEqual(got.repos.sort(), [...A, ...B].sort(), "both writers' repos are there, once");
+  assert.equal(repos.register(A[0], env), true, "idempotent");
+  assert.equal(repos.list(env).repos.length, 60);
+  rmSync(A[1], { recursive: true, force: true });
+  assert.equal(repos.list(env, { exists: existsSync }).repos.length, 59, "a repo that is gone is skipped");
+  const damaged = join(dir, "damaged.json");
+  writeFileSync(damaged, "{nope");
+  assert.equal(repos.list(env).ok, false, "a damaged entry makes the registry unreadable");
+  rmSync(damaged);
+  assert.equal(repos.list({ ORKA_REPOS_DIR: join(dir, "missing") }).ok, true);
+  const file = join(dir, "file");
+  writeFileSync(file, "x");
+  assert.equal(repos.list({ ORKA_REPOS_DIR: file }).ok, false);
+});
+
+// ---- workspace close (sweep), hc and herdr ----
+
+const staleDone = (t, patch = {}) => makeJob(t, "done", { workspace: "hw-shared", finished: hoursAgo(30), pane: "hp-a-lead", ...patch });
+const wsClosed = (t) => t.herdrCalls().filter((c) => /^herdr workspace close/.test(c));
+
+test("C9: plain cleanup (hc) does not close a done job's workspace that holds another repo's untagged running pane", () => {
+  const t = scratch();
+  const done = staleDone(t);
+  t.setTerminals([{ pane: "hp-a-lead", ws: "hw-shared" }, { pane: "hp-b-lead", ws: "hw-shared", cwd: null }]);
+  const r = t.orka(["cleanup"]);
+  assert.match(r.stdout, /refused to close workspace hw-shared: its pane hp-b-lead is not recorded as job .*'s/);
+  assert.doesNotMatch(r.stdout, /closed workspace/);
+  assert.deepEqual(t.livePanes(), ["hp-b-lead"], "the done job's own pane closes, the stranger stays");
+  assert.equal(done.read().workspaceClosed, undefined);
+});
+
+test("C11: herdr cleanup with an unreadable pane listing does not close the workspace", () => {
+  const t = scratch({ backend: "herdr" });
+  const done = staleDone(t);
+  writeFileSync(join(t.base, "herdr-panes.json"), "{}");
+  const r = t.orka(["cleanup"]);
+  assert.match(r.stdout, /refused to close workspace hw-shared: the pane listing cannot be read/);
+  assert.deepEqual(wsClosed(t), []);
+  assert.equal(done.read().workspaceClosed, undefined);
+});
+
+test("C12c: herdr cleanup does not close a workspace that holds a pane of another repo's job (unregistered, untagged)", () => {
+  const t = scratch({ backend: "herdr" });
+  const done = staleDone(t);
+  t.setHerdrPanes([{ pane: "hp-a-lead", ws: "hw-shared" }, { pane: "hp-b-w1", ws: "hw-shared" }]);
+  const r = t.orka(["cleanup"]);
+  assert.match(r.stdout, /refused to close workspace hw-shared: its pane hp-b-w1 is not recorded/);
+  assert.deepEqual(wsClosed(t), []);
+  assert.equal(done.read().workspaceClosed, undefined);
+});
+
+test("C12c': a listing that never says which workspace a pane is in does not prove the workspace empty of strangers", () => {
+  const t = scratch({ backend: "herdr" });
+  staleDone(t);
+  t.setHerdrPanes(["hp-a-lead", "hp-b-w1"]);
+  assert.match(t.orka(["cleanup"]).stdout, /does not say which pane is in which workspace/);
+  assert.deepEqual(wsClosed(t), []);
+});
+
+test("a registered repo's running job that uses the same workspace id keeps it open", () => {
+  const reposDir = mkdtempSync(join(tmpdir(), "orka-registry-"));
+  process.on("exit", () => rmSync(reposDir, { recursive: true, force: true }));
+  const a = scratch({ backend: "herdr", reposDir });
+  const b = scratch({ backend: "herdr", reposDir });
+  staleDone(a);
+  makeJob(b, "running", { workspace: "hw-shared" });
+  a.setHerdrPanes([{ pane: "hp-a-lead", ws: "hw-shared" }]);
+  const r = a.orka(["cleanup"]);
+  assert.match(r.stdout, /refused to close workspace hw-shared: job .* \(running\) uses it too/);
+  assert.deepEqual(wsClosed(a), []);
+});
+
+test("the done job's own workspace still closes when every pane in it is its own (hc and herdr)", () => {
+  const t = scratch();
+  const done = staleDone(t, { workers: [{ name: "w1", pane: "hp-a-w1", role: "builder" }] });
+  t.setTerminals([{ pane: "hp-a-lead", ws: "hw-shared" }, { pane: "hp-a-w1", ws: "hw-shared" }]);
+  const r = t.orka(["cleanup"]);
+  assert.match(r.stdout, /closed workspace hw-shared/);
+  assert.ok(done.read().workspaceClosed);
+  const h = scratch({ backend: "herdr" });
+  const hd = staleDone(h);
+  h.setHerdrPanes([{ pane: "hp-a-lead", ws: "hw-shared" }]);
+  assert.match(h.orka(["cleanup"]).stdout, /closed workspace hw-shared/);
+  assert.deepEqual(wsClosed(h), ["herdr workspace close hw-shared"]);
+  assert.ok(hd.read().workspaceClosed);
 });

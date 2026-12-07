@@ -30,6 +30,7 @@ import * as lifecycle from "../lib/lifecycle.mjs";
 import * as autonomy from "../lib/autonomy.mjs";
 import * as agentsMap from "../lib/agents.mjs";
 import * as ports from "../lib/ports.mjs";
+import * as repoRegistry from "../lib/repos.mjs";
 import * as specs from "../lib/spec.mjs";
 import * as term from "../lib/term.mjs";
 import * as backends from "../lib/backend/index.mjs";
@@ -378,6 +379,7 @@ function requireRepo(start) {
   const { primary } = gitMeta(start);
   if (!existsSync(configPath(primary))) fail(`not an orka repo: ${primary}\nrun: orka init`);
   activeRepo = primary;
+  repoRegistry.register(primary);
   return primary;
 }
 
@@ -5707,8 +5709,11 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
   return count;
 }
 
-// May sweep close the workspace of this finished job? Its record, read fresh, must still be done, stopped or
-// failed, and no job that is not finished, in this repo or in another repo found by tagged panes, may name the same workspace.
+// May sweep close the workspace of this finished job? Closing it closes every pane in it, so all must hold:
+// its record, read fresh, is still done, stopped or failed; no unfinished job of this repo, of a registered repo
+// or of a repo found by tagged panes uses the same workspace id; the backend's pane listing is readable and says
+// which pane is in which workspace; and every pane listed in it is provably this job's own (named by its record)
+// and named by no unfinished job. A listing that cannot be read, or a pane nobody can vouch for, refuses.
 function mayCloseWorkspace(repo, jobs, job, log) {
   const fresh = readJobRecord(repo, job.id);
   const refuse = (why) => {
@@ -5717,12 +5722,20 @@ function mayCloseWorkspace(repo, jobs, job, log) {
   };
   if (!fresh) return refuse(`the record of job ${job.id} cannot be read`);
   if (!hygiene.FINISHED.has(fresh.status)) return refuse(`job ${job.id} is ${fresh.status}`);
-  const others = [...loadAllJobs(repo), ...paneAttribution(repo, jobs).foreign.map((e) => e.job)];
+  const others = [
+    ...loadAllJobs(repo),
+    ...paneAttribution(repo, jobs).foreign.map((e) => e.job),
+    ...registeredRepos(repo).repos.flatMap((d) => loadAllJobs(d)),
+  ];
   const sharer = others.find((o) => o.id !== job.id && !hygiene.FINISHED.has(o.status) && o.workspace && o.workspace === job.workspace);
   if (sharer) return refuse(`job ${sharer.id} (${sharer.status}) uses it too`);
-  // Closing the workspace closes every pane in it: none may be a pane an unfinished job names.
   const seen = backendPanes(fresh, new Map());
-  for (const p of (seen?.list || []).filter((x) => x?.pane_id && x.workspace_id === job.workspace)) {
+  if (!seen) return refuse("the pane listing cannot be read");
+  const listed = seen.list.filter((x) => x?.pane_id);
+  if (listed.length && !listed.some((x) => x.workspace_id !== undefined)) return refuse("the pane listing does not say which pane is in which workspace");
+  const own = hygiene.claimedBy([fresh]).panes;
+  for (const p of listed.filter((x) => x.workspace_id === job.workspace)) {
+    if (!own.has(p.pane_id) && !(p.terminal_id && own.has(p.terminal_id))) return refuse(`its pane ${p.pane_id} is not recorded as job ${job.id}'s`);
     const got = hygiene.mayClosePane(p.pane_id, { job: fresh, jobs: others });
     if (!got.ok) return refuse(`its pane ${p.pane_id}: ${got.why}`);
   }
@@ -5786,6 +5799,13 @@ function readJobRecord(repo, id) {
   }
 }
 
+// Other repos whose job records count for ownership: those of the per-user registry (lib/repos.mjs) that still
+// exist. ok is false when the registry cannot be read.
+function registeredRepos(repo) {
+  const got = repoRegistry.list(process.env, { exists: (r) => existsSync(configPath(r)) });
+  return { ok: got.ok, repos: got.repos.map((r) => resolve(r)).filter((r) => r !== resolve(repo)) };
+}
+
 // The guard every pane close in cleanup goes through (docs/pane-hygiene.md). May this pane be closed now?
 // job: the record the pane is attributed to, read fresh from jobRepo (null for a pane no record names); repos:
 // other repos whose records count too. Refused, and logged, when that job or any job of those repos that names the
@@ -5801,7 +5821,7 @@ function mayClosePane(pane, { repo, job = null, jobRepo = repo, repos = [], assu
     }
     if (assumeFinished) fresh = { ...fresh, status: "done" };
   }
-  const dirs = [...new Set([repo, jobRepo, ...repos].map((d) => resolve(d)))];
+  const dirs = [...new Set([repo, jobRepo, ...repos, ...registeredRepos(repo).repos].map((d) => resolve(d)))];
   const got = hygiene.mayClosePane(pane, { job: fresh, jobs: dirs.flatMap((d) => loadAllJobs(d)) });
   if (!got.ok) log(`cleanup: refused to close pane ${pane}: ${got.why}`);
   return got.ok;
@@ -5838,7 +5858,8 @@ function orkaRootOf(cwd) {
 // tagged panes and of repos the listed panes' cwds walk up to, then hygiene.proveUnowned over the listing.
 // Returns { unowned, kept, repos, jobs }; repos are the other repos whose records count for the close guard.
 function proveUnownedPanes(repo, jobs, attr, listed) {
-  const extra = new Set(attr.foreign.map((e) => resolve(e.repo)));
+  const registry = registeredRepos(repo);
+  const extra = new Set([...attr.foreign.map((e) => resolve(e.repo)), ...registry.repos]);
   for (const p of listed) {
     const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
     if (root && resolve(root) !== resolve(repo)) extra.add(resolve(root));
@@ -5856,7 +5877,7 @@ function proveUnownedPanes(repo, jobs, attr, listed) {
       }
     }
   }
-  return { ...hygiene.proveUnowned(listed, { jobs: all, orkaRootOf, taggedCwds }), repos: [...extra], jobs: all };
+  return { ...hygiene.proveUnowned(listed, { jobs: all, orkaRootOf, taggedCwds, registryOk: registry.ok }), repos: [...extra], jobs: all };
 }
 
 // orka cleanup: close the panes finished jobs left open (orchestrator included, since done and stop close it
@@ -5908,7 +5929,8 @@ function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
     }
   }
   if (includeUnowned) {
-    if (!attr.tagged) log("cleanup: cannot read the process table; unowned panes left alone");
+    if (!registeredRepos(repo).ok) log("cleanup: cannot read the repo registry; unowned panes left alone");
+    else if (!attr.tagged) log("cleanup: cannot read the process table; unowned panes left alone");
     else if (attr.untied.length) log(`cleanup: ${attr.untied.length} tagged pane(s) have no job record anywhere (pid ${attr.untied.map((p) => p.pid).join(", ")}); unowned panes left alone`);
     else {
       const done = new Set();

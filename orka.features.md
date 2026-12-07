@@ -190,3 +190,7 @@
   - the "not orka's" section lists other repos' running and done panes (report only, exit 0); docs/pane-hygiene.md says tagged panes of another repo's job are listed under "orka-tagged panes not tied to any known job", but code excludes them when their record exists
   - a `failed` job keeps its orchestrator pane at done/stop time; cleanup closes it later
   - the two probes need the hermetic preload: plain `node` inherits pane GIT_CONFIG_* and the scratch commit fails with "not an orka repo"
+
+## pane-hygiene
+- Keep in mind:
+  - Backend pane lists carry no pid/cwd, so other repos' panes are found only via tagged /proc processes' cwd; an untagged pane of another repo with no live tagged process looks unowned to --include-unowned.

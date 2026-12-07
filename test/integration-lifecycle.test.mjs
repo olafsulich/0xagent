@@ -105,7 +105,7 @@ async function until(fn, ms = 15000) {
   return false;
 }
 
-test("finish closes browsers and worker panes but not the workspace or orchestrator pane", async () => {
+test("finish closes browsers, worker panes and the orchestrator pane (last) but not the workspace", async () => {
   const box = scratch();
   const job = await newJob(box);
   patch(job.path, { status: "running", signoff: { round: 1, at: "2026-10-23T00:00:00Z" }, workspace: "w-1", pane: "p-lead", agent: "lead", workers: [{ name: "w1", pane: "p-w1" }] });
@@ -114,7 +114,8 @@ test("finish closes browsers and worker panes but not the workspace or orchestra
   const calls = box.calls();
   assert.ok(calls.includes("herdr pane close p-w1"));
   assert.ok(!calls.some((c) => c.startsWith("herdr workspace close")));
-  assert.ok(!calls.includes("herdr pane close p-lead"));
+  assert.ok(calls.includes("herdr pane close p-lead"));
+  assert.ok(calls.indexOf("herdr pane close p-lead") > calls.indexOf("herdr pane close p-w1"), "orchestrator closes after the worker pane");
   assert.equal(read(job.path).workspaceClosed, undefined);
 });
 

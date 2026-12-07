@@ -16,3 +16,8 @@ for (const key of Object.keys(process.env)) if (leaked(key)) delete process.env[
 // No test may reach the real t3 binary or the live t3 server: an empty ORKA_T3_BIN makes orka doctor skip its t3 section.
 // Tests of that section pass their own fake binary.
 process.env.ORKA_T3_BIN = "";
+// Short polling defaults for the suite: orka's real waits (1 s prompt poll, 5 s prompt backoff) dominate every test
+// that drives `orka run` / `orka worker` against a stub agent. A test that needs other values sets its own env.
+for (const [key, value] of Object.entries({ ORKA_PROMPT_POLL_MS: "20", ORKA_PROMPT_BACKOFF_MS: "20" })) process.env[key] = value;
+// Reuse compiled bin/orka.mjs across the many CLI spawns (each spawn otherwise recompiles ~7k lines).
+process.env.NODE_COMPILE_CACHE ??= `${process.env.TMPDIR || "/tmp"}/orka-test-compile-cache-${process.getuid?.() ?? 0}`;

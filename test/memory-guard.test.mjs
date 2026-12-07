@@ -4,15 +4,15 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { enqueue, guardLimits, guardVerdict, liveQueue, memAvailableMb, memPressure, orkaPaneCount, swapTotalMb } from "../lib/guard.mjs";
+import { enqueue, guardLimits, guardVerdict, liveQueue, memAvailableMb, memPressure, orkaPaneCount, orkaPanes, swapTotalMb, DEFAULT_LIMITS } from "../lib/guard.mjs";
 
 const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
 
 test("guardLimits: defaults, config, env override, off", () => {
   const none = () => undefined;
-  assert.deepEqual(guardLimits({}, none), { off: false, minAvailableMb: 1024, maxPanes: 20, maxMemPsi: 10, waitMs: 480000, pollMs: 15000 });
-  const cfg = { minAvailableMb: 2048, maxPanes: 6, maxMemPsi: 25, wait: "2m", poll: "5s" };
-  assert.deepEqual(guardLimits(cfg, none), { off: false, minAvailableMb: 2048, maxPanes: 6, maxMemPsi: 25, waitMs: 120000, pollMs: 5000 });
+  assert.deepEqual(guardLimits({}, none), { off: false, minAvailableMb: 1024, perPaneMb: 600, maxPanes: 40, maxMemPsi: 10, waitMs: 480000, pollMs: 15000 });
+  const cfg = { minAvailableMb: 2048, perPaneMb: 300, maxPanes: 6, maxMemPsi: 25, wait: "2m", poll: "5s" };
+  assert.deepEqual(guardLimits(cfg, none), { off: false, minAvailableMb: 2048, perPaneMb: 300, maxPanes: 6, maxMemPsi: 25, waitMs: 120000, pollMs: 5000 });
   assert.equal(guardLimits(cfg, (k) => (k === "MAX_MEM_PSI" ? "0" : undefined)).maxMemPsi, 0);
   const env = { MIN_MEM_MB: "999999", GUARD_WAIT: "1s" };
   const got = guardLimits(cfg, (k) => env[k]);
@@ -25,7 +25,7 @@ test("guardLimits: defaults, config, env override, off", () => {
 test("guardVerdict: memory and panes; an unknown reading never blocks", () => {
   const limits = { minAvailableMb: 1024, maxPanes: 4 };
   assert.deepEqual(guardVerdict({ availableMb: 2000, panes: 3 }, limits), { ok: true, reasons: [] });
-  assert.match(guardVerdict({ availableMb: 500, panes: 3 }, limits).reasons[0], /MemAvailable 500MB < 1024MB/);
+  assert.match(guardVerdict({ availableMb: 500, panes: 3 }, limits).reasons[0], /MemAvailable 500MB - 0MB for one more pane < 1024MB/);
   assert.match(guardVerdict({ availableMb: 2000, panes: 4 }, limits).reasons[0], /4 live panes >= 4/);
   assert.equal(guardVerdict({ availableMb: null, panes: null }, limits).ok, true);
   const psi = { ...limits, maxMemPsi: 10 };
@@ -135,10 +135,10 @@ test("a worker start past the memory limit queues, then gives up and logs it", (
   const t = scratch();
   const r = t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { ORKA_MIN_MEM_MB: "999999", ORKA_GUARD_WAIT: "1s" });
   assert.equal(r.status, 1);
-  assert.match(r.stderr, /memory guard: MemAvailable 4096MB < 999999MB; builder w1 queued/);
+  assert.match(r.stderr, /memory guard: MemAvailable 4096MB - 600MB for one more pane < 999999MB; builder w1 queued/);
   assert.match(r.stderr, /w1 not started after [0-9]+s/);
   const log = t.decisions();
-  assert.match(log, /memory-guard\tqueued builder w1\tMemAvailable 4096MB < 999999MB\t.*\twaiting/);
+  assert.match(log, /memory-guard\tqueued builder w1\tMemAvailable 4096MB - 600MB for one more pane < 999999MB\t.*\twaiting/);
   assert.match(log, /memory-guard\tdid not start builder w1 after [0-9]+s\t.*\tnot started/);
   assert.equal(t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK]).status, 0, "room: starts at once");
 });
@@ -165,7 +165,7 @@ test("a queued worker shows in status and starts once memory frees up", async ()
   const exited = new Promise((res) => child.on("exit", res));
   for (let i = 0; i < 100 && !err.includes("queued"); i++) await new Promise((r) => setTimeout(r, 50));
   const status = t.orka(["status", t.id]).stdout;
-  assert.match(status, /host: memory 200MB available, live panes 1, queue 1 \(guard: min 1024MB, max 20 panes\)/);
+  assert.match(status, /host: memory 200MB available, live panes 1, queue 1 \(guard: min 1024MB, 600MB per pane, max 40 panes\)/);
   assert.match(status, new RegExp(`queued: ${t.id} w1 \\(builder\\) since `));
   assert.match(t.orka(["status"]).stdout, /queue 1/);
   t.meminfo(4096);
@@ -173,4 +173,51 @@ test("a queued worker shows in status and starts once memory frees up", async ()
   assert.match(err, /memory guard: room again after [0-9]+s; starting w1/);
   assert.match(t.decisions(), /memory-guard\tstarted builder w1 after [0-9]+s\troom again\t.*\tstarted/);
   assert.match(t.orka(["status"]).stdout, /queue 0/);
+});
+
+test("defaults: maxPanes 40, perPaneMb 600; perPaneMb from config and env", () => {
+  assert.equal(DEFAULT_LIMITS.maxPanes, 40);
+  assert.equal(DEFAULT_LIMITS.perPaneMb, 600);
+  assert.equal(DEFAULT_LIMITS.minAvailableMb, 1024);
+  assert.equal(guardLimits({ perPaneMb: 800 }, () => undefined).perPaneMb, 800);
+  assert.equal(guardLimits({ perPaneMb: 800 }, (k) => (k === "PANE_MB" ? "250" : undefined)).perPaneMb, 250);
+});
+
+test("guardVerdict: memory is primary; one more pane must not cross the floor; count cap 40", () => {
+  const limits = { ...DEFAULT_LIMITS };
+  assert.equal(guardVerdict({ availableMb: 11000, panes: 20 }, limits).ok, true, "20 live panes with 11 GB free passes");
+  assert.equal(guardVerdict({ availableMb: 1623, panes: 1 }, limits).ok, false, "1623 - 600 < 1024");
+  assert.equal(guardVerdict({ availableMb: 1624, panes: 1 }, limits).ok, true);
+  const r = guardVerdict({ availableMb: 1500, panes: 1 }, limits).reasons[0];
+  assert.match(r, /1500MB/);
+  assert.match(r, /600MB/);
+  assert.match(r, /1024MB/);
+  assert.equal(guardVerdict({ availableMb: 11000, panes: 39 }, limits).ok, true);
+  assert.match(guardVerdict({ availableMb: 11000, panes: 40 }, limits).reasons[0], /40 live panes >= 40/);
+  assert.equal(guardVerdict({ availableMb: 11000, panes: 400 }, { ...limits, maxPanes: 0 }).ok, true, "maxPanes 0 is off");
+  assert.equal(guardVerdict({ availableMb: null, panes: null }, limits).ok, true);
+});
+
+test("orkaPanes reads job and worker; orkaPaneCount skips done panes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "orka-guard-panes-"));
+  fakeProcs(dir, {
+    10: { ppid: 1, cmdline: "herdr server" },
+    11: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j", ORKA_WORKER: "w1" } },
+    12: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j", ORKA_WORKER: "w2" } },
+    13: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j" } },
+    14: { ppid: 10, cmdline: "bash", env: { ORCA_JOB: "old", ORCA_WORKER: "x" } },
+    15: { ppid: 10, cmdline: "bash", env: { HOME: "/h" } },
+  });
+  const byPid = (a, b) => a.pid - b.pid;
+  assert.deepEqual(orkaPanes(dir).sort(byPid), [
+    { pid: 11, job: "j", worker: "w1" },
+    { pid: 12, job: "j", worker: "w2" },
+    { pid: 13, job: "j", worker: null },
+    { pid: 14, job: "old", worker: "x" },
+  ]);
+  assert.equal(orkaPanes(join(dir, "nope")), null);
+  assert.equal(orkaPaneCount(dir), 4, "no isDone counts all");
+  assert.equal(orkaPaneCount(dir, { isDone: ({ job, worker }) => job === "j" && worker === "w1" }), 3);
+  assert.equal(orkaPaneCount(join(dir, "nope"), { isDone: () => true }), null);
+  rmSync(dir, { recursive: true, force: true });
 });

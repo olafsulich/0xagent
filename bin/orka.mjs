@@ -5,9 +5,9 @@
 // Finish wake: when the CLI marks done|failed|stopped, POST {job, status, branch}
 // to the job's wake (orka new --wake, --wake-file or ORKA_WAKE), else to
 // <repo>/.orka/secrets/finish-webhook.env if it exists. No home path for the repo file.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -19,6 +19,7 @@ import * as deps from "../lib/deps.mjs";
 import * as gatesLib from "../lib/gates.mjs";
 import * as doctor from "../lib/doctor.mjs";
 import * as guard from "../lib/guard.mjs";
+import * as hygiene from "../lib/hygiene.mjs";
 import * as context from "../lib/context.mjs";
 import * as handoffHook from "../lib/handoff-hook.mjs";
 import * as inbox from "../lib/inbox.mjs";
@@ -29,6 +30,7 @@ import * as lifecycle from "../lib/lifecycle.mjs";
 import * as autonomy from "../lib/autonomy.mjs";
 import * as agentsMap from "../lib/agents.mjs";
 import * as ports from "../lib/ports.mjs";
+import * as repoRegistry from "../lib/repos.mjs";
 import * as specs from "../lib/spec.mjs";
 import * as term from "../lib/term.mjs";
 import * as backends from "../lib/backend/index.mjs";
@@ -101,8 +103,10 @@ const VALUE_FLAGS = new Set([
   "wake",
   "wake-file",
   "backend",
+  "idle-minutes",
+  "delay-ms",
 ]);
-const BOOL_FLAGS = new Set(["dry-run", "help", "force", "keep", "base", "ui", "stdin", "pr", "push", "no-gate", "fix", "live"]);
+const BOOL_FLAGS = new Set(["dry-run", "help", "force", "keep", "base", "ui", "stdin", "pr", "push", "no-gate", "fix", "live", "check", "include-unowned"]);
 const FINISH_STATUSES = new Set(["done", "failed", "stopped"]);
 // Direction gate: a new-feature job pauses here after planning until orka approve (or orka steer revises the plan).
 const AWAITING = "awaiting-direction";
@@ -375,6 +379,7 @@ function requireRepo(start) {
   const { primary } = gitMeta(start);
   if (!existsSync(configPath(primary))) fail(`not an orka repo: ${primary}\nrun: orka init`);
   activeRepo = primary;
+  repoRegistry.register(primary);
   return primary;
 }
 
@@ -1013,6 +1018,7 @@ function releaseJob(repo, job, opts = {}) {
   const panes = [...(job.workers || []).map((w) => [w, "worker"]), ...(job.retiredLeads || []).map((r) => [r, "old orchestrator"])];
   for (const [w, what] of panes) {
     if (!w.pane || w.closed || w.pane === job.pane) continue;
+    if (!mayClosePane(w.pane, { repo, job, assumeFinished: dry })) continue;
     if (dry) {
       console.log(`cleanup: would close ${what} pane ${w.pane} (${w.name})`);
       continue;
@@ -1031,6 +1037,63 @@ function releaseJob(repo, job, opts = {}) {
   if (dry) return;
   job.cleanup = closed;
   save(repo, job);
+}
+
+// Closes the orchestrator pane of a job that is now done or stopped (docs/pane-hygiene.md). Runs last, after
+// the final status, the finish wake and releaseJob: hc kill then rm, or herdr pane close. A pane that is
+// already gone is not an error, and a second call finds the record and does nothing. --keep skips it. Run
+// from the job's own pane (ORKA_JOB is this job), closing it ends this process, so the record is written
+// first and the close is handed to a detached `orka _closepane` that runs after this command ends.
+function closeOrchestratorPane(repo, job, opts = {}) {
+  if (!job.pane || bkIsT3 || job.backend === "t3") return;
+  if (job.status !== "done" && job.status !== "stopped" && !(opts.dryRun && opts.status)) return;
+  if (opts.keep || job.keep) return;
+  const what = `orchestrator pane ${job.pane}${job.agent ? ` (${job.agent})` : ""}`;
+  if (opts.dryRun) {
+    console.log(`cleanup: would close ${what}`);
+    return;
+  }
+  if (job.cleanup?.orchestrator?.pane === job.pane) return;
+  const inside = brand.env("JOB") === job.id;
+  job.cleanup = { ...(job.cleanup || {}), orchestrator: { pane: job.pane, at: new Date().toISOString(), how: inside ? "deferred" : "closing" } };
+  save(repo, job);
+  if (!inside) return finishOrchestratorClose(repo, job, job.pane);
+  console.log(`cleanup: closing ${what} when this command ends`);
+  try {
+    spawn(process.execPath, [ORKA, "_closepane", job.id, "--pane", job.pane, "--cwd", repo], { detached: true, stdio: "ignore", env: process.env }).unref();
+  } catch (err) {
+    console.log(`cleanup: ${what} not closed (${err?.message || err}); run orka cleanup`);
+    job.cleanup.orchestrator = { at: job.cleanup.orchestrator.at, how: "not closed", failedPane: job.pane };
+    save(repo, job);
+  }
+}
+
+function finishOrchestratorClose(repo, job, pane) {
+  if (!mayClosePane(pane, { repo, job })) {
+    const at = new Date().toISOString();
+    updateJob(repo, job.id, (j) => {
+      j.cleanup = { ...(j.cleanup || {}), orchestrator: { at, how: "not closed", failedPane: pane } };
+    });
+    return;
+  }
+  const got = bk.close(pane);
+  const how = got.code === 0 && !got.json?.error ? "closed" : paneAlive(pane) ? "not closed" : "already gone";
+  console.log(`cleanup: ${how === "closed" ? "closed" : how === "already gone" ? "orchestrator pane already gone:" : "orchestrator pane not closed:"} ${how === "closed" ? "orchestrator pane " : ""}${pane}${how === "not closed" ? "; run orka cleanup" : ""}`);
+  job.cleanup = { ...(job.cleanup || {}), orchestrator: how === "not closed" ? { at: new Date().toISOString(), how, failedPane: pane } : { pane, at: job.cleanup?.orchestrator?.at || new Date().toISOString(), how } };
+  save(repo, job);
+  closeAgentRecord(repo, job, pane);
+}
+
+// Hidden: the detached half of closeOrchestratorPane. Waits for the command that spawned it to end.
+async function cmdClosePane(args) {
+  allowFlags(args, ["cwd", "pane", "delay-ms"]);
+  const repo = requireRepo(args.cwd || process.cwd());
+  const job = load(repo, args._[1]);
+  const pane = args.pane;
+  if (!pane || pane !== job.pane || !FINISH_STATUSES.has(job.status) || job.keep) return;
+  await new Promise((done) => setTimeout(done, Number(args["delay-ms"] ?? 1500)));
+  useBackend(job);
+  finishOrchestratorClose(repo, load(repo, job.id), pane);
 }
 
 // Disk use of a directory in KB (du does not follow symlinks); 0 when unknown.
@@ -2800,6 +2863,8 @@ function closeUnusedDuplicates(repo, job, name, requested, task, role) {
     if (worker.name === name || worker.role !== role) continue;
     if (worker.task !== task && baseName(worker.name) !== baseName(requested)) continue;
     if (!provablyUnused(repo, job, worker)) continue;
+    // The one close of a running job's pane: a duplicate that provably never worked. Another job that names the pane stops it.
+    if (!mayClosePane(worker.pane, { repo, job, assumeFinished: true, log: (m) => console.error(`warning: ${m}`) })) continue;
     const got = bk.close(worker.pane);
     if (got.code !== 0 || got.json?.error) {
       console.error(`warning: could not close unused duplicate pane ${worker.pane} (${worker.name})`);
@@ -3128,12 +3193,24 @@ function guardLimitsOf(repo) {
 
 // Orka's own live panes on this host (ORKA_JOB-tagged pane shells, any repo); Olaf's other Herdr
 // panes do not count. When /proc cannot be read, the panes this repo's running jobs hold.
+// Panes of a job that is not live, and of a worker or verifier that finished, do not count (they are
+// closed when the job is done or stopped, never while it runs): lib/hygiene.mjs paneIsDone.
 function livePaneCount(repo) {
-  const tagged = guard.orkaPaneCount(browsers.procRootOf());
+  const jobs = loadAllJobs(repo);
+  const byId = new Map(jobs.map((j) => [j.id, j]));
+  const workerState = workerStateOf(repo);
+  const tagged = guard.orkaPaneCount(browsers.procRootOf(), { isDone: (p) => hygiene.paneIsDone(p, { jobs: byId, live: LIVE_STATUSES, workerState }) });
   if (tagged !== null) return tagged;
-  return loadAllJobs(repo)
-    .filter((j) => LIVE_STATUSES.has(j.status))
-    .reduce((n, j) => n + (j.pane ? 1 : 0) + (j.workers || []).filter((w) => w.pane && !w.closed && w.pane !== j.pane).length, 0);
+  return hygiene.recordedLivePanes(jobs, { live: LIVE_STATUSES, workerState });
+}
+
+// What the done rule needs to know about a worker: is its result written, and is its agent still busy.
+// The agent is only asked once a result exists.
+function workerStateOf(repo) {
+  return (job, w) => {
+    const resultExists = Boolean(w.result) && wake.wakeKey(w.name, w.result) !== null;
+    return { resultExists, agentStatus: resultExists ? agentStatus(w.name) : "unknown" };
+  };
 }
 
 // Per-job memory on this host (guard.jobMemory) and a status lookup for this repo's jobs.
@@ -3152,7 +3229,7 @@ function hostSample(repo) {
   return { availableMb: guard.memAvailableMb(procRoot), panes: livePaneCount(repo), psi: guard.memPressure(procRoot) };
 }
 
-const sampleText = (s, limits) => `MemAvailable ${s.availableMb ?? "?"}MB (min ${limits.minAvailableMb}MB), live panes ${s.panes ?? "?"}/${limits.maxPanes}${s.psi != null ? `, pressure ${s.psi}%/${limits.maxMemPsi}%` : ""}`;
+const sampleText = (s, limits) => `MemAvailable ${s.availableMb ?? "?"}MB (min ${limits.minAvailableMb}MB, ${limits.perPaneMb}MB per pane), live panes ${s.panes ?? "?"}/${limits.maxPanes}${s.psi != null ? `, pressure ${s.psi}%/${limits.maxMemPsi}%` : ""}`;
 
 // The memory guard. Before a worker or verifier pane starts: when MemAvailable or
 // the live pane count is past its limit, or earlier starts are already queued,
@@ -3208,7 +3285,7 @@ function printHost(repo, jobId = null) {
   const sample = hostSample(repo);
   const queue = guard.liveQueue(guard.queueDir(brand.stateDir(repo)), pidAlive);
   const mem = `${sample.availableMb == null ? "unknown" : `${sample.availableMb}MB available`}${sample.psi != null ? ` (pressure ${sample.psi}%)` : ""}`;
-  const guardNote = limits.off ? "guard off" : `guard: min ${limits.minAvailableMb}MB, max ${limits.maxPanes} panes`;
+  const guardNote = limits.off ? "guard off" : `guard: min ${limits.minAvailableMb}MB, ${limits.perPaneMb}MB per pane, max ${limits.maxPanes} panes`;
   const indent = jobId ? "  " : "";
   console.log(`${indent}host: memory ${mem}, live panes ${sample.panes}, queue ${queue.length} (${guardNote})`);
   const { usage, statusOf } = jobMemoryOf(repo);
@@ -3758,7 +3835,11 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
       continue;
     }
     if (!key) continue;
-    const status = agentStatus(w.name);
+    let status = agentStatus(w.name);
+    // The ai-course gap (hc keeps saying working while a leftover background shell runs): the one wake this result
+    // is still missing goes out once the result has sat unchanged for the settle time. Only here: a working
+    // worker stays live and counted everywhere else, with or without a wake or a steer.
+    if (wake.staleWorking({ status, resultPath: w.result, now })) status = "idle";
     if (status === "working" || status === "blocked") {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${status}` });
       continue;
@@ -4670,6 +4751,7 @@ async function cmdStop(args) {
     const preview = await deliverFinish(repo, { ...job, status: "stopped" }, { dryRun: true });
     for (const line of preview.lines) console.log(`finish webhook: ${line}`);
     releaseJob(repo, job, { dryRun: true, keep: args.keep });
+    closeOrchestratorPane(repo, job, { dryRun: true, keep: args.keep, status: "stopped" });
     return;
   }
   if (!live && job.status !== "queued") {
@@ -4713,6 +4795,7 @@ async function cmdStop(args) {
   console.log(finishLine(wake));
   releaseJob(repo, job, { keep: args.keep });
   if (ownThread) await bk.interrupt(ownThread).catch(() => {});
+  closeOrchestratorPane(repo, job, { keep: args.keep });
 }
 
 // First evidence line per failing check, from this job's verifier result files (current and archived rounds).
@@ -4825,6 +4908,7 @@ async function cmdDone(args) {
     appendSpecLessons(repo, view, { dry: true });
     releaseJob(repo, job, { dryRun: true, keep: args.keep });
     releaseJob(repo, job, { dryRun: true, keep: args.keep, status: failing ? "failed" : "done" });
+    if (!failing) closeOrchestratorPane(repo, job, { dryRun: true, keep: args.keep, status: "done" });
     return;
   }
   if (terminal) {
@@ -4874,6 +4958,8 @@ async function cmdDone(args) {
   releaseJob(repo, job, { keep: args.keep });
   // Last: the lead's own thread runs this command, and interrupting it ends this process.
   if (bkIsT3) await settleT3(repo, job, { keep: args.keep });
+  // Last of all: from the orchestrator's own pane this ends the command that is running.
+  closeOrchestratorPane(repo, job, { keep: args.keep });
 }
 
 function webhookExit(result) {
@@ -5521,13 +5607,13 @@ function reapWatchers(repo, jobs, dry, log = console.log) {
 // then the workspaces idle longer than the threshold. Returns how many things it
 // closed, orphan agent-browser Chrome no job owns included.
 // Only orka cleanup runs it: orka new and orka run never sweep other jobs.
-function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = CLEANUP_BUDGET_MS, orphanMinAgeMs = ORPHAN_BROWSER_HOURS * 3600000 } = {}) {
+function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = CLEANUP_BUDGET_MS, orphanMinAgeMs = ORPHAN_BROWSER_HOURS * 3600000, includeUnowned = false } = {}) {
   const verb = dry ? "would close" : "closed";
   const jobs = loadAllJobs(repo);
   const live = jobs.filter((j) => LIVE_STATUSES.has(j.status));
   const now = Date.now();
   let count = 0;
-  const workspaces = jobs.filter((j) => lifecycle.isStale(j, now, thresholdMs));
+  const workspaces = jobs.filter((j) => lifecycle.isStale(j, now, thresholdMs)).filter((j) => mayCloseWorkspace(repo, jobs, j, log));
   const names = new Set();
   for (const s of [...browserList(), ...jobs.flatMap((j) => j.browserSessions || [])]) {
     const owner = jobs.find((j) => s.startsWith(`${browserPrefix(j)}-`) || s === legacyVerifySession(j));
@@ -5580,6 +5666,7 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
   if (orphanProcs.length) log(`cleanup: ${orphanProcs.filter((p) => p.chromeRoot).length} orphan agent-browser Chrome root(s) older than ${orphanMinAgeMs / 3600000}h, no running job`);
   count += killBrowserProcs(orphanProcs, dry, log).length;
   count += reapWatchers(repo, jobs, dry, log);
+  count += closeFinishedPanes(repo, jobs, { dry, log, includeUnowned });
   let freedKb = 0;
   for (const j of jobs.filter(lifecycle.removableWorktree)) {
     const got = removeWorktree(repo, j, { dry, log });
@@ -5607,6 +5694,8 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
     return count;
   }
   for (const j of workspaces) {
+    // Planned a moment ago: look again, the job may have been resumed since.
+    if (!mayCloseWorkspace(repo, jobs, j, log)) continue;
     // The record first: closing the workspace kills any pane in it.
     j.workspaceClosed = new Date().toISOString();
     save(repo, j);
@@ -5614,9 +5703,333 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
     bk.closeGroup(j.workspace);
   }
   // A fresh look: a pane's own processes may have been reparented while its workspace closed.
-  killLeftovers(findLeftovers(reapIds), false, log);
+  // A job resumed since the plan was made is not finished any more: its processes stay.
+  killLeftovers(findLeftovers(reapIds.filter((id) => ["done", "stopped"].includes(readJobRecord(repo, id)?.status))), false, log);
   for (const s of scratch) removeClaudeScratch(repo, s.job, s.dir, log);
   return count;
+}
+
+// May sweep close the workspace of this finished job? Closing it closes every pane in it, so all must hold:
+// its record, read fresh, is still done, stopped or failed; no unfinished job of this repo, of a registered repo
+// or of a repo found by tagged panes uses the same workspace id; the backend's pane listing is readable and says
+// which pane is in which workspace; and every pane listed in it is provably this job's own (named by its record)
+// and named by no unfinished job. A listing that cannot be read, or a pane nobody can vouch for, refuses.
+function mayCloseWorkspace(repo, jobs, job, log) {
+  const fresh = readJobRecord(repo, job.id);
+  const refuse = (why) => {
+    log(`cleanup: refused to close workspace ${job.workspace}: ${why}`);
+    return false;
+  };
+  if (!fresh) return refuse(`the record of job ${job.id} cannot be read`);
+  if (!hygiene.FINISHED.has(fresh.status)) return refuse(`job ${job.id} is ${fresh.status}`);
+  const others = [
+    ...loadAllJobs(repo),
+    ...paneAttribution(repo, jobs).foreign.map((e) => e.job),
+    ...registeredRepos(repo).repos.flatMap((d) => loadAllJobs(d)),
+  ];
+  const sharer = others.find((o) => o.id !== job.id && !hygiene.FINISHED.has(o.status) && o.workspace && o.workspace === job.workspace);
+  if (sharer) return refuse(`job ${sharer.id} (${sharer.status}) uses it too`);
+  const seen = backendPanes(fresh, new Map());
+  if (!seen) return refuse("the pane listing cannot be read");
+  const listed = seen.list.filter((x) => x?.pane_id);
+  if (listed.length && !listed.some((x) => x.workspace_id !== undefined)) return refuse("the pane listing does not say which pane is in which workspace");
+  const own = hygiene.claimedBy([fresh]).panes;
+  for (const p of listed.filter((x) => x.workspace_id === job.workspace)) {
+    if (!own.has(p.pane_id) && !(p.terminal_id && own.has(p.terminal_id))) return refuse(`its pane ${p.pane_id} is not recorded as job ${job.id}'s`);
+    const got = hygiene.mayClosePane(p.pane_id, { job: fresh, jobs: others });
+    if (!got.ok) return refuse(`its pane ${p.pane_id}: ${got.why}`);
+  }
+  return true;
+}
+
+// The panes a job's backend lists: { ids: Set of pane ids, list: [pane records] }, or null when it cannot say
+// (no backend answer, or a t3 job, which has threads and no panes). One call per backend; cache is per run.
+function backendPanes(job, cache) {
+  if (job.backend === "t3") return null;
+  const name = job.backend || "herdr";
+  if (!cache.has(name)) {
+    useBackend(job);
+    const got = bk.panes({ timeoutMs: 10000 });
+    const list = got.json?.result?.panes;
+    cache.set(name, got.code === 0 && Array.isArray(list) ? { ids: new Set(list.map((p) => p?.pane_id).filter(Boolean)), list } : null);
+  }
+  return cache.get(name);
+}
+
+// One attribution for orka cleanup --check, --dry-run and plain cleanup: the jobs of this repo, plus every job record of
+// each other repo found by any of: a tagged pane's cwd walking up to <repo>/.orka|.orca/jobs/<id>.json, the per-user repo
+// registry (lib/repos.mjs), and the cwd of a listed pane walking up to a directory with .orka/ or .orca/.
+// foreign: [{ repo, job }] every record of those other repos (their panes are theirs, whatever their status);
+// untied: tagged panes whose record is nowhere; tagged: null when /proc cannot be read. listed: the backend's panes.
+function paneAttribution(repo, jobs, listed = []) {
+  const tagged = guard.orkaPanes(browsers.procRootOf());
+  const own = new Set(jobs.map((j) => j.id));
+  const repos = new Set(registeredRepos(repo).repos);
+  const untied = [];
+  for (const p of tagged || []) {
+    if (own.has(p.job)) continue;
+    const dir = recordRepoOf(p);
+    if (dir && resolve(dir) !== resolve(repo)) repos.add(resolve(dir));
+    else untied.push(p);
+  }
+  for (const p of listed) {
+    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    if (root && resolve(root) !== resolve(repo)) repos.add(resolve(root));
+  }
+  const foreign = [...repos].flatMap((dir) => loadAllJobs(dir).filter((j) => !own.has(j.id)).map((job) => ({ repo: dir, job })));
+  if (!tagged) return { tagged: null, foreign, untied: [] };
+  return { tagged, foreign, untied: untied.filter((p) => !foreign.some((e) => e.job.id === p.job)) };
+}
+
+// The panes the backends list, merged: [pane records]; [] when none answered. The backends are those of this repo's jobs
+// and the one a new job here would use (--backend/ORKA_BACKEND/config/default): a repo with no job of its own still
+// has to see the panes of other repos' jobs (verifier-8: a pane's cwd is what leads to its repo).
+function listedPanes(repo, jobs, cache) {
+  const probes = jobs.filter((j) => j.backend !== "t3");
+  if (!probes.some((j) => (j.backend || "herdr") === queuedBackend({ repo }))) probes.push({ backend: queuedBackend({ repo }) });
+  const known = probes.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache)).filter(Boolean);
+  return [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
+}
+
+// The repo that holds the job record of a tagged pane, found from the pane's cwd upward; null when there is none.
+function recordRepoOf(p) {
+  let cwd;
+  try {
+    cwd = readlinkSync(join(browsers.procRootOf(), String(p.pid), "cwd"));
+  } catch {
+    return null;
+  }
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    for (const state of [".orka", ".orca"]) if (existsSync(join(d, state, "jobs", `${p.job}.json`))) return d;
+    if (dirname(d) === d) return null;
+  }
+}
+
+// A job record read without side effects (load() selects the backend); null when it is missing or corrupt.
+function readJobRecord(repo, id) {
+  try {
+    return JSON.parse(readFileSync(jobPath(repo, id), "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+// Other repos whose job records count for ownership: those of the per-user registry (lib/repos.mjs) that still
+// exist. ok is false when the registry cannot be read.
+function registeredRepos(repo) {
+  const got = repoRegistry.list(process.env, { exists: (r) => existsSync(configPath(r)) });
+  return { ok: got.ok, repos: got.repos.map((r) => resolve(r)).filter((r) => r !== resolve(repo)) };
+}
+
+// The guard every pane close in cleanup goes through (docs/pane-hygiene.md). May this pane be closed now?
+// job: the record the pane is attributed to, read fresh from jobRepo (null for a pane no record names); repos:
+// other repos whose records count too. Refused, and logged, when that job or any job of those repos that names the
+// pane is not done, stopped or failed. A record that cannot be read refuses. assumeFinished: dry runs of done/stop,
+// where the status is not saved yet; the other-job check still runs.
+function mayClosePane(pane, { repo, job = null, jobRepo = repo, repos = [], assumeFinished = false, log = console.log }) {
+  let fresh = null;
+  if (job) {
+    fresh = readJobRecord(jobRepo, job.id);
+    if (!fresh) {
+      log(`cleanup: refused to close pane ${pane}: the record of job ${job.id} cannot be read`);
+      return false;
+    }
+    if (assumeFinished) fresh = { ...fresh, status: "done" };
+  }
+  const dirs = [...new Set([repo, jobRepo, ...repos, ...registeredRepos(repo).repos].map((d) => resolve(d)))];
+  const got = hygiene.mayClosePane(pane, { job: fresh, jobs: dirs.flatMap((d) => loadAllJobs(d)) });
+  if (!got.ok) log(`cleanup: refused to close pane ${pane}: ${got.why}`);
+  return got.ok;
+}
+
+// The nearest directory at or above cwd that holds .orka/ or .orca/ (a repo, or a worktree under its state dir);
+// null when none does, undefined when the walk could not be done. A symlinked cwd is checked by both paths.
+function orkaRootOf(cwd) {
+  const walk = (start) => {
+    for (let d = resolve(start); ; d = dirname(d)) {
+      for (const state of [".orka", ".orca"]) {
+        try {
+          statSync(join(d, state));
+          return d;
+        } catch (err) {
+          if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") return undefined;
+        }
+      }
+      if (dirname(d) === d) return null;
+    }
+  };
+  const direct = walk(cwd);
+  if (direct !== null) return direct;
+  let real;
+  try {
+    real = realpathSync(cwd);
+  } catch {
+    return null;
+  }
+  return real === resolve(cwd) ? null : walk(real);
+}
+
+// What the unowned proof needs from one backend listing: every record of this repo, of other repos found through
+// tagged panes and of repos the listed panes' cwds walk up to, then hygiene.proveUnowned over the listing.
+// Returns { unowned, kept, repos, jobs }; repos are the other repos whose records count for the close guard.
+function proveUnownedPanes(repo, jobs, attr, listed) {
+  const registry = registeredRepos(repo);
+  const extra = new Set([...attr.foreign.map((e) => resolve(e.repo)), ...registry.repos]);
+  for (const p of listed) {
+    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    if (root && resolve(root) !== resolve(repo)) extra.add(resolve(root));
+  }
+  const all = [...jobs, ...[...extra].flatMap((d) => loadAllJobs(d).filter((j) => !jobs.some((o) => o.id === j.id)))];
+  let taggedCwds = null;
+  if (attr.tagged) {
+    taggedCwds = [];
+    for (const p of attr.tagged) {
+      try {
+        taggedCwds.push(readlinkSync(join(browsers.procRootOf(), String(p.pid), "cwd")));
+      } catch {
+        taggedCwds = null; // a tagged process whose cwd is unknown could be in any pane
+        break;
+      }
+    }
+  }
+  return { ...hygiene.proveUnowned(listed, { jobs: all, orkaRootOf, taggedCwds, registryOk: registry.ok }), repos: [...extra], jobs: all };
+}
+
+// orka cleanup: close the panes finished jobs left open (orchestrator included, since done and stop close it
+// at once but an older job or a failed close may have left it), of this repo's jobs and of other repos' done jobs
+// found by the shared attribution. A pane closes only through mayClosePane, so a running job's pane never does,
+// tagged or not, in any repo. With includeUnowned also the panes that prove unowned (hygiene.proveUnowned: no tag,
+// cwd outside every orka repo, no record or orka name matches); a pane that cannot be proven is reported and kept.
+// Records are updated so a second pass finds nothing.
+function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
+  const cache = new Map();
+  let count = 0;
+  const closeOne = (job, pane) => {
+    useBackend(job);
+    const got = bk.close(pane);
+    if (got.code === 0 && !got.json?.error) return "closed";
+    return paneAlive(pane) ? "not closed" : "gone";
+  };
+  const attr = paneAttribution(repo, jobs, listedPanes(repo, jobs, cache));
+  const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
+  const entries = [...jobs.map((job) => ({ repo, job })), ...attr.foreign];
+  for (const { repo: jobRepo, job } of entries.filter((e) => hygiene.FINISHED.has(e.job.status) && !e.job.keep && e.job.backend !== "t3")) {
+    const seen = backendPanes(job, cache);
+    for (const p of hygiene.finishedJobPanes([job], seen ? seen.ids : null)) {
+      const label = `${p.role} pane ${p.pane} (${p.name}, ${job.id} ${job.status}${jobRepo === repo ? "" : `, repo ${jobRepo}`})`;
+      if (!mayClosePane(p.pane, { repo, job, jobRepo, repos: otherRepos, log })) continue;
+      if (dry) {
+        log(`cleanup: would close ${label}`);
+        count++;
+        continue;
+      }
+      const how = closeOne(job, p.pane);
+      if (how === "not closed") {
+        log(`cleanup: ${label} not closed`);
+        continue;
+      }
+      const at = new Date().toISOString();
+      const fresh = load(jobRepo, job.id);
+      if (p.role === "orchestrator") fresh.cleanup = { ...(fresh.cleanup || {}), orchestrator: { pane: p.pane, at, how: how === "gone" ? "already gone" : "closed (cleanup)" } };
+      else {
+        const rec = [...(fresh.workers || []), ...(fresh.retiredLeads || [])].find((w) => w?.pane === p.pane);
+        if (rec) rec.closed = at;
+      }
+      save(jobRepo, fresh);
+      closeAgentRecord(jobRepo, fresh, p.pane);
+      if (how === "closed") {
+        log(`cleanup: closed ${label}`);
+        count++;
+      }
+    }
+  }
+  if (includeUnowned) {
+    if (!registeredRepos(repo).ok) log("cleanup: cannot read the repo registry; unowned panes left alone");
+    else if (!attr.tagged) log("cleanup: cannot read the process table; unowned panes left alone");
+    else if (attr.untied.length) log(`cleanup: ${attr.untied.length} tagged pane(s) have no job record anywhere (pid ${attr.untied.map((p) => p.pid).join(", ")}); unowned panes left alone`);
+    else {
+      const done = new Set();
+      // one backend at a time: the first of this repo's jobs on it selects it
+      const byBackend = new Map(jobs.filter((j) => j.backend !== "t3").map((j) => [j.backend || "herdr", j]));
+      for (const job of byBackend.values()) {
+        const seen = backendPanes(job, cache);
+        if (!seen) continue;
+        const proof = proveUnownedPanes(repo, jobs, attr, seen.list);
+        for (const k of proof.kept) if (!done.has(`kept ${k.pane}`) && done.add(`kept ${k.pane}`)) log(`cleanup: kept pane ${k.pane}: not proven unowned (${k.why})`);
+        for (const p of proof.unowned) {
+          if (done.has(p.pane)) continue;
+          done.add(p.pane);
+          if (!mayClosePane(p.pane, { repo, repos: [...new Set([...otherRepos, ...proof.repos])], log })) continue;
+          if (dry) log(`cleanup: would close unowned pane ${p.pane} (--include-unowned)`);
+          else if (closeOne(job, p.pane) === "closed") log(`cleanup: closed unowned pane ${p.pane} (--include-unowned)`);
+          else log(`cleanup: unowned pane ${p.pane} not closed`);
+          count++;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+// orka cleanup --check: what pane hygiene finds, read-only. Exit 1 when anything is stale.
+function cmdCleanupCheck(args, repo) {
+  let cfg = {};
+  try {
+    cfg = JSON.parse(readFileSync(configPath(repo), "utf8"));
+  } catch {
+    // defaults
+  }
+  if (args["idle-minutes"] !== undefined && !(Number(args["idle-minutes"]) >= 0)) fail("--idle-minutes needs a number of minutes, such as 30");
+  const idle = hygiene.idleMinutes(cfg, args["idle-minutes"]);
+  const jobs = loadAllJobs(repo);
+  const cache = new Map();
+  const attr = paneAttribution(repo, jobs, listedPanes(repo, jobs, cache));
+  // the same jobs, the same backends as plain cleanup: this repo's and the other repos' found by the attribution
+  const everyJob = [...jobs, ...attr.foreign.map((e) => e.job)];
+  const answers = everyJob.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache));
+  const known = answers.filter(Boolean);
+  const livePanes = answers.length && known.length === answers.length ? new Set(known.flatMap((a) => [...a.ids])) : answers.length ? null : new Set();
+  const listed = [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
+  const main = mainOf(repo);
+  const proof = known.length ? proveUnownedPanes(repo, jobs, attr, listed) : null;
+  const report = hygiene.classify({
+    jobs,
+    foreignJobs: proof ? proof.jobs.filter((j) => !jobs.some((o) => o.id === j.id)) : attr.foreign.map((e) => e.job),
+    unownedProof: proof,
+    livePanes,
+    listed: known.length ? listed : null,
+    tagged: attr.tagged ? attr.untied : null,
+    now: Date.now(),
+    idleMs: idle * 60000,
+    lastActivity: lifecycle.lastActivity,
+    unwoken: (job) => unwokenResults(job),
+    worktreeExists: (job) => existsSync(job.worktree),
+    mergedBranch: (job) => {
+      const b = brand.jobBranch(job);
+      if (b === main) return null;
+      return git(repo, ["branch", "--merged", main, "--list", b]).out.trim() ? b : null;
+    },
+  });
+  // What plain cleanup would refuse (mayClosePane) is not listed as stale either: one rule for check and close.
+  const jobOf = new Map(everyJob.map((j) => [j.id, j]));
+  const repoOf = new Map([...jobs.map((j) => [j.id, repo]), ...attr.foreign.map((e) => [e.job.id, e.repo])]);
+  const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
+  report.finished = report.finished.filter((p) => mayClosePane(p.pane, { repo, job: jobOf.get(p.job), jobRepo: repoOf.get(p.job) || repo, repos: otherRepos, log: () => {} }));
+  report.found = report.finished.length + report.untied.length + report.idle.length + report.leftovers.length;
+  for (const line of hygiene.reportLines(report, { idleMinutes: idle })) console.log(line);
+  if (report.found) process.exitCode = 1;
+}
+
+// Workers of a job whose result file is written and for which the orchestrator was never woken.
+function unwokenResults(job) {
+  const owner = new Map((job.workers || []).filter((w) => w?.result).map((w) => [w.result, w.name]));
+  return (job.workers || [])
+    .filter((w) => w?.name && w.result && !w.retired && owner.get(w.result) === w.name)
+    .filter((w) => {
+      const key = wake.wakeKey(w.name, w.result);
+      return key && !job.wakes?.[key];
+    })
+    .map((w) => w.name);
 }
 
 const findLeftovers = (ids) => lifecycle.findJobLeftovers(ids, { procRoot: browsers.procRootOf(), isBrowser: browsers.isBrowserProcess });
@@ -5876,15 +6289,17 @@ function watchTick(repo, id) {
 }
 
 function cmdCleanup(args) {
-  allowFlags(args, ["cwd", "dry-run", "older-than", "orphan-hours"]);
+  allowFlags(args, ["cwd", "dry-run", "older-than", "orphan-hours", "check", "idle-minutes", "include-unowned"]);
   const repo = requireRepo(args.cwd || process.cwd());
+  if (args.check) return cmdCleanupCheck(args, repo);
+  if (args["idle-minutes"] !== undefined) fail("--idle-minutes belongs to orka cleanup --check");
   let orphanMinAgeMs = (Number(brand.env("ORPHAN_BROWSER_HOURS")) || ORPHAN_BROWSER_HOURS) * 3600000;
   if (args["orphan-hours"] !== undefined) {
     const hours = Number(args["orphan-hours"]);
     if (!Number.isFinite(hours) || hours < 0) fail("--orphan-hours needs a number of hours, such as 2");
     orphanMinAgeMs = hours * 3600000;
   }
-  sweep(repo, { dry: Boolean(args["dry-run"]), thresholdMs: staleThreshold(repo, args["older-than"]), orphanMinAgeMs });
+  sweep(repo, { dry: Boolean(args["dry-run"]), thresholdMs: staleThreshold(repo, args["older-than"]), orphanMinAgeMs, includeUnowned: Boolean(args["include-unowned"]) });
 }
 
 // The watcher's webhook post: the needs-input payload to the job's finish webhook, never to <id>.finish.json.
@@ -6857,7 +7272,8 @@ function help() {
   orka log <id> <phase> <decision> <why> <evidence> <result>   (appends a row to .orka/jobs/<id>/decisions.tsv)
   orka done <id> [reason] [--give-up "<reason>"] [--dry-run] [--keep] [--cwd <repo>]
            (refused until orka approve signed off the job in review; --give-up and orka stop always work)
-  orka cleanup [--dry-run] [--older-than <12h>] [--orphan-hours <2>] [--cwd <repo>]
+  orka cleanup [--dry-run] [--older-than <12h>] [--orphan-hours <2>] [--include-unowned] [--cwd <repo>]
+  orka cleanup --check [--idle-minutes <30>] [--cwd <repo>]   (pane hygiene report, read-only; exit 1 when anything is stale)
   orka reap <id> [--worker <name>] [--dry-run] [--cwd <repo>]   (closes browsers only; panes stay)
   orka doctor [--job <id>] [--fix] [--cwd <repo>]   (environment check with a fix per problem; read-only, --fix
            only relinks the job's node_modules; runs by itself on a blocked verdict or a pane that did not start)
@@ -6987,7 +7403,14 @@ cleanup (delayed, not close-everything)
   workers and the verifier (herdr pane close). What was closed is stored in job.cleanup.
   On done only, it also removes the worktree (git worktree remove, never --force; a worktree with uncommitted
   changes is kept). The branch always stays. A steer on a done job checks the branch out again.
-  The orchestrator pane and the Herdr workspace stay open so Olaf can still steer. The record and branch always stay.
+  On done and stop the orchestrator pane closes too (last, after the finish wake; hc kill then rm, herdr pane close;
+  --keep skips it). The Herdr workspace stays open. The record and branch always stay.
+  orka cleanup --check [--idle-minutes 30] only reports (docs/pane-hygiene.md): panes of done, stopped and failed jobs,
+  orka-tagged panes of no known job, orchestrators of running jobs idle past the limit with a worker result nobody
+  woke them for ("hygiene": {"idleMinutes": 30} in .orka/config.json), worktrees and merged branches of finished jobs,
+  and, in their own section, panes no job names ("not orka's"). Exit 1 when anything but that last section is found.
+  Plain orka cleanup also closes the panes of finished jobs, orchestrator included; a running job is never touched;
+  --include-unowned closes the panes no job names too.
   orka cleanup [--dry-run] [--older-than 12h] closes the workspace of jobs that are finished (done, failed,
   stopped) and idle longer than the threshold (default 12h; or "staleAfter": "<duration>" in .orka/config.json).
   Idle is measured from the latest of finished, steer, verifier and follow-up round times. A job is only closed once.
@@ -7008,8 +7431,8 @@ Shared dependencies
 Memory guard
   orka worker checks MemAvailable, memory pressure (PSI) and Orka's live panes (ORKA_JOB-tagged pane shells
   on the host, not Olaf's other Herdr panes) before it starts a pane. When tight it queues (.orka/queue/)
-  and waits, then refuses past the limit. "memoryGuard": {"minAvailableMb":1024,"maxPanes":20,"maxMemPsi":10,"wait":"8m","poll":"15s"}
-  in .orka/config.json, or ORKA_MIN_MEM_MB, ORKA_MAX_PANES, ORKA_MAX_MEM_PSI, ORKA_GUARD_WAIT, ORKA_GUARD_POLL, ORKA_MEMORY_GUARD=off.
+  and waits, then refuses past the limit. "memoryGuard": {"minAvailableMb":1024,"perPaneMb":600,"maxPanes":40,"maxMemPsi":10,"wait":"8m","poll":"15s"}
+  in .orka/config.json, or ORKA_MIN_MEM_MB, ORKA_PANE_MB, ORKA_MAX_PANES, ORKA_MAX_MEM_PSI, ORKA_GUARD_WAIT, ORKA_GUARD_POLL, ORKA_MEMORY_GUARD=off.
   Logged to decisions.tsv; orka status shows memory, live panes and the queue. No disk guard.
 
 Follow-up rounds
@@ -7069,6 +7492,7 @@ async function main() {
   else if (cmd === "reap") cmdReap(args);
   else if (cmd === "doctor") await cmdDoctor(args);
   else if (cmd === "watch") await cmdWatch(args);
+  else if (cmd === "_closepane") await cmdClosePane(args);
   else if (cmd === "spec") cmdSpec(args);
   else if (cmd === "autonomy") cmdAutonomy(args);
   else if (cmd === "push") cmdPush(args);

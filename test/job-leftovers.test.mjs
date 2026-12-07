@@ -82,8 +82,10 @@ function sandbox() {
   const repo = join(base, "repo");
   const bin = join(base, "bin");
   for (const d of [repo, bin, join(base, "home"), join(base, "run"), join(base, "claude-tmp")]) mkdirSync(d, { recursive: true });
+  // `pane list` answers with no panes: sweep closes a workspace only after reading the pane listing.
+  const LIST = `case "$*" in "pane list"*) echo '{"result":{"panes":[]}}';; *) echo '{}';; esac`;
   for (const name of ["herdr", "agent-browser"]) {
-    writeFileSync(join(bin, name), `#!/bin/sh\necho '{}'\n`);
+    writeFileSync(join(bin, name), `#!/bin/sh\n${LIST}\n`);
     chmodSync(join(bin, name), 0o755);
   }
   execFileSync("git", ["init", "-q"], { cwd: repo });

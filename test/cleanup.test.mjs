@@ -24,7 +24,8 @@ function scratch() {
     writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $*" >> "${log}"\n${body}\n`);
     chmodSync(join(bin, name), 0o755);
   };
-  stub("herdr", "echo '{}'");
+  // `pane list` answers with no panes: sweep closes a workspace only after reading the pane listing.
+  stub("herdr", `case "$*" in "pane list"*) echo '{"result":{"panes":[]}}';; *) echo '{}';; esac`);
   stub("agent-browser", `case "$*" in *"session list"*) echo '{"success":true,"data":{"sessions":["$LIVE"]}}';; esac`);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: run, AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_CLAUDE_TMP: join(base, "claude-tmp") };
@@ -55,7 +56,7 @@ function makeJob(t, status, extra = {}) {
 const hoursAgo = (h) => new Date(Date.now() - h * 3600 * 1000).toISOString();
 const read = (j) => JSON.parse(readFileSync(j.path, "utf8"));
 
-test("done closes browsers and worker panes, keeps the workspace and orchestrator pane", () => {
+test("done closes browsers, worker panes and the orchestrator pane, keeps the workspace", () => {
   const t = scratch();
   const j = makeJob(t, "running", {
     patch: {
@@ -78,9 +79,12 @@ test("done closes browsers and worker panes, keeps the workspace and orchestrato
   // The session has no live daemon or Chrome: its state is deleted, agent-browser is not run.
   assert.ok(!calls.some((c) => c.startsWith("agent-browser")));
   assert.ok(!calls.some((c) => c.startsWith("herdr workspace close")));
-  assert.ok(!calls.includes("herdr pane close p-lead"));
+  // The orchestrator pane closes last (docs/pane-hygiene.md), after every worker pane.
+  assert.ok(calls.includes("herdr pane close p-lead"));
+  assert.ok(calls.indexOf("herdr pane close p-lead") > calls.indexOf("herdr pane close p-v"));
   const job = read(j);
   assert.equal(job.status, "done");
+  assert.equal(job.cleanup.orchestrator.pane, "p-lead");
   assert.equal(job.workspaceClosed, undefined);
   assert.deepEqual(job.cleanup.browsers, [`${j.prefix}-w1`]);
   assert.deepEqual(job.cleanup.panes.map((p) => p.name), ["w1", "verifier"]);

@@ -167,3 +167,51 @@ test("a running job of a second repo is never stale here; a tagged pane with no 
   assert.match(r.stdout, /not tied to any known job \(1\):\n {2}pid 801 job lost-job/);
   assert.deepEqual(kills(t), []);
 });
+
+// verifier-4 probe: repo A runs --include-unowned while repo B has a running job with a lead pane.
+test("--include-unowned never closes a pane of another repo's running job, found by its tagged process", () => {
+  const a = scratch();
+  const ownA = makeJob(a, "running");
+  const b = scratch();
+  const runB = makeJob(b, "running", { pane: "hp-b-lead" });
+  fakePaneProcess(a.proc, 900, { job: runB.id, cwd: b.repo });
+  a.setTerminals([ownA.pane, "hp-b-lead", "stranger"]);
+  const check = a.orka(["cleanup", "--check"]);
+  assert.match(check.stdout, /not orka's[^\n]*\n {2}pane stranger \(idle\)/);
+  assert.doesNotMatch(check.stdout, /hp-b-lead/);
+  const r = a.orka(["cleanup", "--include-unowned"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stdout, /hp-b-lead/);
+  assert.deepEqual(a.livePanes().sort(), [ownA.pane, "hp-b-lead"].sort(), "only the untagged pane without a record closes");
+  assert.equal(runB.read().status, "running");
+  assert.equal(a.hcCalls().filter((c) => /^terminal\.(kill|rm)$/.test(c.method) && c.params.terminal === "t2").length, 0);
+});
+
+test("a tagged pane with no record anywhere is reported, and no unowned pane is closed while one exists", () => {
+  const t = scratch();
+  const j = makeJob(t, "running");
+  mkdirSync(join(t.base, "nowhere"));
+  fakePaneProcess(t.proc, 901, { job: "lost-job", cwd: join(t.base, "nowhere") });
+  t.setTerminals([j.pane, "stranger"]);
+  assert.match(t.orka(["cleanup", "--check"]).stdout, /not tied to any known job \(1\):\n {2}pid 901 job lost-job/);
+  const r = t.orka(["cleanup", "--include-unowned"]);
+  assert.match(r.stdout, /1 tagged pane\(s\) have no job record anywhere/);
+  assert.deepEqual(kills(t), []);
+  assert.equal(t.livePanes().length, 2);
+});
+
+test("a done job of another repo: its panes are listed under finished jobs, not not-orka's, and plain cleanup closes them", () => {
+  const a = scratch();
+  makeJob(a, "running");
+  const b = scratch();
+  const doneB = makeJob(b, "done", { pane: "hp-b-done" });
+  fakePaneProcess(a.proc, 902, { job: doneB.id, cwd: b.repo });
+  a.setTerminals(["hp-b-done"]);
+  const check = a.orka(["cleanup", "--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, new RegExp(`panes of finished jobs \\(1\\):\\n {2}${doneB.id} \\[done\\] orchestrator`));
+  assert.doesNotMatch(check.stdout, /not orka's/);
+  assert.match(a.orka(["cleanup"]).stdout, /closed orchestrator pane hp-b-done/);
+  assert.deepEqual(a.livePanes(), []);
+  assert.equal(doneB.read().cleanup.orchestrator.pane, "hp-b-done");
+});

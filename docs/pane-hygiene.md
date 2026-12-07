@@ -41,7 +41,7 @@ Read-only. It closes, kills and writes nothing. Exit 1 when anything is found, 0
 | Section | What it lists |
 |---|---|
 | panes of finished jobs | panes a `done`, `stopped` or `failed` job still has open (orchestrator, workers, verifier, orchestrators replaced by a handoff). A `--keep` job is skipped. |
-| orka-tagged panes not tied to any known job | `/proc` panes tagged `ORKA_JOB` whose job id has no record in this repo (another repo's job, or a deleted record). Reported by pid, never closed. |
+| orka-tagged panes not tied to any known job | `/proc` panes tagged `ORKA_JOB` whose job record is found nowhere: not in this repo and not in any repo the pane's cwd walks up to (`<repo>/.orka/jobs/<id>.json` or `.orca`). Reported by pid, never closed. A pane whose record sits in another repo belongs to that repo's job, whatever its status. |
 | orchestrators idle over N min with an unread worker result | the orchestrator of a `running` job, idle longer than N minutes (`job.updated` and the other activity times), while a worker result file exists that `job.wakes` has no entry for. |
 | worktrees and merged branches of finished jobs | a worktree that still exists for a finished job, and a job branch already merged into the main branch. An unmerged branch is the job's result and is not listed. |
 | not orka's (owned by another tool) | panes the backend lists that no job of this repo names. They do not make the check exit 1. |
@@ -58,4 +58,6 @@ A running job's worker or verifier pane is never listed.
 
 Plain `orka cleanup` does what [cleanup.md](cleanup.md) describes and, in addition, closes the panes `--check` lists under "panes of finished jobs": orchestrator, workers, verifier and old orchestrators of every `done`, `stopped` or `failed` job that is not `--keep`. It records each close on the job (`job.cleanup.orchestrator`, `worker.closed`), so a second pass finds nothing. A running job is never touched. `--dry-run` lists `would close ...` lines.
 
-Panes under "not orka's" are never closed, unless you pass `--include-unowned`. That flag closes every pane the backend lists that no job of this repo names, so use it only when you know that nothing else, such as Olaf's own panes, is open in that backend. Orka-tagged panes of unknown jobs are reported by pid only and are not closed by any flag.
+Panes under "not orka's" are never closed, unless you pass `--include-unowned`. That flag closes a backend pane only when no job record names it, in this repo or in any repo a tagged pane's cwd leads to, so a running job of another repo is never touched. It closes nothing while a tagged pane has no record anywhere (that pane could be one of the unowned ones) or when `/proc` cannot be read; it says so. Use it only when you know nothing else, such as Olaf's own panes, is open in that backend. Orka-tagged panes of unknown jobs are reported by pid only and are not closed by any flag.
+
+Panes of a done, stopped or failed job of another repo (found through the same tag and cwd attribution) are listed under "panes of finished jobs", and plain `orka cleanup` closes them and updates that job's record. Panes of another repo's running job are neither reported nor closed.

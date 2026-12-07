@@ -36,22 +36,36 @@ test("wakeTick sends none when the result is younger than the settle time", () =
   assert.equal(j.read().wakes, undefined);
 });
 
-test("workersLive is false for the stale-working worker once it has been woken, true while the result is young", () => {
-  const stale = fixture(10);
-  assert.match(stale.t.orka(["wake", stale.j.id, "--live"]).stdout, /workers live: true/, "not woken yet");
-  stale.t.orka(["wake", stale.j.id]);
-  assert.match(stale.t.orka(["wake", stale.j.id, "--live"]).stdout, /workers live: false/);
-  const young = fixture(1);
-  assert.match(young.t.orka(["wake", young.j.id, "--live"]).stdout, /workers live: true/);
+test("workersLive stays true for a working worker, woken or not, young result or old", () => {
+  for (const age of [10, 1]) {
+    const { t, j } = fixture(age);
+    assert.match(t.orka(["wake", j.id, "--live"]).stdout, /workers live: true/, `not woken, ${age} min`);
+    t.orka(["wake", j.id]);
+    assert.match(t.orka(["wake", j.id, "--live"]).stdout, /workers live: true/, `woken, ${age} min`);
+  }
 });
 
-test("the pane cap treats a stale-working worker with a result as finished", () => {
-  for (const [age, panes] of [[10, 1], [1, 2]]) {
+test("the pane cap counts a working worker whatever the age of its result", () => {
+  for (const age of [10, 1]) {
     const { t, j } = fixture(age);
     fakePaneProcess(t.proc, 10, { job: j.id });
     fakePaneProcess(t.proc, 11, { job: j.id, worker: "w1" });
-    assert.match(t.orka(["status"]).stdout, new RegExp(`live panes ${panes}\\b`), `result ${age} min old`);
+    assert.match(t.orka(["status"]).stdout, /live panes 2\b/, `result ${age} min old`);
   }
+});
+
+// The verifier-4 probe: a woken result 60 min old, status working, no steer entry (orka worker relaunch writes none).
+test("a woken worker that is working again stays live and counted without any steer entry", () => {
+  const { t, j, sends } = fixture(60);
+  t.orka(["wake", j.id]);
+  assert.equal(sends().length, 1);
+  assert.deepEqual(j.read().steers || [], []);
+  assert.match(t.orka(["wake", j.id, "--live"]).stdout, /workers live: true/);
+  t.orka(["wake", j.id]);
+  assert.equal(sends().length, 1, "no extra wake");
+  fakePaneProcess(t.proc, 10, { job: j.id });
+  fakePaneProcess(t.proc, 11, { job: j.id, worker: "w1" });
+  assert.match(t.orka(["status"]).stdout, /live panes 2\b/);
 });
 
 // The verifier's probe: a re-tasked worker (woken result, then a steer, status working) is really working.

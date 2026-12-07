@@ -5781,9 +5781,13 @@ function paneAttribution(repo, jobs, listed = []) {
   return { tagged, foreign, untied: untied.filter((p) => !foreign.some((e) => e.job.id === p.job)) };
 }
 
-// The panes the backends of these jobs list, merged: [pane records]; [] when none answered.
-function listedPanes(jobs, cache) {
-  const known = jobs.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache)).filter(Boolean);
+// The panes the backends list, merged: [pane records]; [] when none answered. The backends are those of this repo's jobs
+// and the one a new job here would use (--backend/ORKA_BACKEND/config/default): a repo with no job of its own still
+// has to see the panes of other repos' jobs (verifier-8: a pane's cwd is what leads to its repo).
+function listedPanes(repo, jobs, cache) {
+  const probes = jobs.filter((j) => j.backend !== "t3");
+  if (!probes.some((j) => (j.backend || "herdr") === queuedBackend({ repo }))) probes.push({ backend: queuedBackend({ repo }) });
+  const known = probes.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache)).filter(Boolean);
   return [...new Map(known.flatMap((a) => a.list).filter((p) => p?.pane_id).map((p) => [p.pane_id, p])).values()];
 }
 
@@ -5906,7 +5910,7 @@ function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
     if (got.code === 0 && !got.json?.error) return "closed";
     return paneAlive(pane) ? "not closed" : "gone";
   };
-  const attr = paneAttribution(repo, jobs, listedPanes(jobs, cache));
+  const attr = paneAttribution(repo, jobs, listedPanes(repo, jobs, cache));
   const otherRepos = [...new Set(attr.foreign.map((e) => e.repo))];
   const entries = [...jobs.map((job) => ({ repo, job })), ...attr.foreign];
   for (const { repo: jobRepo, job } of entries.filter((e) => hygiene.FINISHED.has(e.job.status) && !e.job.keep && e.job.backend !== "t3")) {
@@ -5979,7 +5983,7 @@ function cmdCleanupCheck(args, repo) {
   const idle = hygiene.idleMinutes(cfg, args["idle-minutes"]);
   const jobs = loadAllJobs(repo);
   const cache = new Map();
-  const attr = paneAttribution(repo, jobs, listedPanes(jobs, cache));
+  const attr = paneAttribution(repo, jobs, listedPanes(repo, jobs, cache));
   // the same jobs, the same backends as plain cleanup: this repo's and the other repos' found by the attribution
   const everyJob = [...jobs, ...attr.foreign.map((e) => e.job)];
   const answers = everyJob.filter((j) => j.backend !== "t3").map((j) => backendPanes(j, cache));

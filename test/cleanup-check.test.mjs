@@ -148,3 +148,22 @@ test("classify: pure categories, with unknown pane lists never failing the check
   assert.equal(idleMinutes({ hygiene: { idleMinutes: "no" } }), 30);
   assert.match(reportLines(r).join("\n"), /panes of finished jobs \(2\)/);
 });
+
+test("a running job of a second repo is never stale here; a tagged pane with no record anywhere still is", () => {
+  const t = scratch();
+  const other = join(t.base, "other");
+  mkdirSync(join(other, ".orka", "jobs"), { recursive: true });
+  mkdirSync(join(other, ".orka", "worktrees", "remote-job"), { recursive: true });
+  writeFileSync(join(other, ".orka", "jobs", "remote-job.json"), JSON.stringify({ id: "remote-job", status: "running" }));
+  fakePaneProcess(t.proc, 800, { job: "remote-job", cwd: join(other, ".orka", "worktrees", "remote-job") });
+  let r = t.orka(["cleanup", "--check"]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(r.stdout, /remote-job/);
+  assert.match(r.stdout, /hygiene: clean/);
+  mkdirSync(join(t.base, "nowhere"));
+  fakePaneProcess(t.proc, 801, { job: "lost-job", cwd: join(t.base, "nowhere") });
+  r = t.orka(["cleanup", "--check"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /not tied to any known job \(1\):\n {2}pid 801 job lost-job/);
+  assert.deepEqual(kills(t), []);
+});

@@ -53,3 +53,21 @@ test("the pane cap treats a stale-working worker with a result as finished", () 
     assert.match(t.orka(["status"]).stdout, new RegExp(`live panes ${panes}\\b`), `result ${age} min old`);
   }
 });
+
+// The verifier's probe: a re-tasked worker (woken result, then a steer, status working) is really working.
+test("a worker steered after its woken result stays live, counted and unwoken while it works", () => {
+  const { t, j } = fixture(60);
+  t.orka(["wake", j.id]);
+  const job = j.read();
+  assert.equal(Object.keys(job.wakes).length, 1);
+  job.steers = [{ to: "w1", at: new Date(Date.now() - 5 * 60000).toISOString(), delivery: "sent", text: "next task" }];
+  writeFileSync(j.path, JSON.stringify(job));
+  const sent = () => t.hcCalls().filter((c) => c.method === "terminal.send" && c.params.terminal === "t1").length;
+  const before = sent();
+  assert.match(t.orka(["wake", j.id, "--live"]).stdout, /workers live: true/);
+  t.orka(["wake", j.id]);
+  assert.equal(sent(), before, "no extra wake");
+  fakePaneProcess(t.proc, 10, { job: j.id });
+  fakePaneProcess(t.proc, 11, { job: j.id, worker: "w1" });
+  assert.match(t.orka(["status"]).stdout, /live panes 2\b/);
+});

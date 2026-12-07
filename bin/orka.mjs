@@ -7,7 +7,7 @@
 // <repo>/.orka/secrets/finish-webhook.env if it exists. No home path for the repo file.
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -3192,13 +3192,22 @@ function livePaneCount(repo) {
   return hygiene.recordedLivePanes(jobs, { live: LIVE_STATUSES, workerState });
 }
 
+// The ai-course gap only: a worker still "working" with an old result and no steer after that result ended its turn.
+// A worker steered after its result (re-tasked) is really working, so it stays working.
+function settledWorking(repo, job, w, status, now = Date.now()) {
+  if (status !== "working" || !w?.result) return status;
+  if (!wake.staleWorking({ status, resultPath: w.result, now })) return status;
+  if (wake.steerAfterResult(job, w.name, w.result, jobDir(repo, job.id))) return status;
+  return "idle";
+}
+
 // What the done rule needs to know about a worker: is its result written, and is its agent still busy.
 // The agent is only asked once a result exists.
 function workerStateOf(repo) {
   return (job, w) => {
     const resultExists = Boolean(w.result) && wake.wakeKey(w.name, w.result) !== null;
     let status = resultExists ? agentStatus(w.name) : "unknown";
-    if (status === "working" && wake.staleWorking({ status, resultPath: w.result })) status = "idle";
+    status = settledWorking(repo, job, w, status);
     return { resultExists, agentStatus: status };
   };
 }
@@ -3790,7 +3799,7 @@ function workersLive(repo, id) {
     if (!w?.name || w.retired || w.closed) continue;
     let status = agentStatus(w.name);
     // hc keeps saying working while a leftover background shell runs; a result written long ago says the worker ended.
-    if (status === "working" && w.result && wake.staleWorking({ status, resultPath: w.result })) status = "idle";
+    status = settledWorking(repo, job, w, status);
     if (status === "working" || status === "blocked") return true;
     if (!w.result || owner.get(w.result) !== w.name) continue;
     const key = wake.wakeKey(w.name, w.result);
@@ -3828,7 +3837,7 @@ function wakeTick(repo, id, { log = console.log, dry = false, graceMs = WAKE_GRA
     }
     if (!key) continue;
     let status = agentStatus(w.name);
-    if (status === "working" && wake.staleWorking({ status, resultPath: w.result, now })) status = "idle";
+    status = settledWorking(repo, job, w, status, now);
     if (status === "working" || status === "blocked") {
       seen.push({ kind: "wake", worker: w.name, state: `waiting: ${w.name} is ${status}` });
       continue;
@@ -5790,7 +5799,7 @@ function cmdCleanupCheck(args, repo) {
     jobs,
     livePanes,
     listed: known.length ? listed : null,
-    tagged: guard.orkaPanes(browsers.procRootOf()),
+    tagged: guard.orkaPanes(browsers.procRootOf())?.filter((p) => !jobRecordElsewhere(p)),
     now: Date.now(),
     idleMs: idle * 60000,
     lastActivity: lifecycle.lastActivity,
@@ -5804,6 +5813,22 @@ function cmdCleanupCheck(args, repo) {
   });
   for (const line of hygiene.reportLines(report, { idleMinutes: idle })) console.log(line);
   if (report.found) process.exitCode = 1;
+}
+
+// A tagged pane belongs to a job of another repo when its cwd sits under that repo's state dir (or the repo itself)
+// and the repo holds the job's record: <dir>/.orka/jobs/<id>.json or <dir>/.orca/jobs/<id>.json. Such a pane is that repo's
+// business, never stale here, whatever the job's status.
+function jobRecordElsewhere(p) {
+  let cwd;
+  try {
+    cwd = readlinkSync(join(browsers.procRootOf(), String(p.pid), "cwd"));
+  } catch {
+    return false;
+  }
+  for (let d = resolve(cwd); ; d = dirname(d)) {
+    for (const state of [".orka", ".orca"]) if (existsSync(join(d, state, "jobs", `${p.job}.json`))) return true;
+    if (dirname(d) === d) return false;
+  }
 }
 
 // Workers of a job whose result file is written and for which the orchestrator was never woken.

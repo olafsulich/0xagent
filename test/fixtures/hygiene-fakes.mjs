@@ -2,7 +2,7 @@
 // request from a state file, as in test/hc-backend.test.mjs, and logs every request with the status
 // every job file (FAKE_HC_JOBSDIR) had at that moment, so a test can assert the status write came first.
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -113,11 +113,12 @@ export function makeJob(t, status, patch = {}) {
 }
 
 // A pane process in the fake /proc: an ORKA_JOB-tagged shell that is a child of the herdr server.
-export function fakePaneProcess(procRoot, pid, { job, worker = null }) {
+export function fakePaneProcess(procRoot, pid, { job, worker = null, cwd = null }) {
   const dir = join(procRoot, String(pid));
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "environ"), `ORKA_JOB=${job}\0${worker ? `ORKA_WORKER=${worker}\0` : ""}`);
   writeFileSync(join(dir, "status"), "PPid: 1\n");
+  if (cwd) symlinkSync(cwd, join(dir, "cwd"));
   mkdirSync(join(procRoot, "1"), { recursive: true });
   writeFileSync(join(procRoot, "1", "cmdline"), "herdr\0server\0");
   writeFileSync(join(procRoot, "1", "environ"), "");

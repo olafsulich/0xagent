@@ -1,5 +1,5 @@
-// orka steer on a t3 thread with a pending question: text that names an option answers it (bk.respond), any other
-// text is sent as a message (which declines a pending approval, spike/32). Fake adapter through ORKA_T3_ADAPTER.
+// 0xagent steer on a t3 thread with a pending question: text that names an option answers it (bk.respond), any other
+// text is sent as a message (which declines a pending approval, spike/32). Fake adapter through OXAGENT_T3_ADAPTER.
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 const ADAPTER = join(import.meta.dirname, "fixtures", "t3-watch-adapter.mjs");
 const bases = [];
 process.on("exit", () => {
@@ -15,7 +15,7 @@ process.on("exit", () => {
 });
 
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-t3-steer-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-t3-steer-"));
   bases.push(base);
   const bin = join(base, "bin");
   const repo = join(base, "repo");
@@ -24,15 +24,15 @@ function scratch() {
   writeFileSync(join(bin, "claude"), `#!/bin/sh\necho "Options:"\necho "  --model <model>   Model alias (e.g. 'sonnet', 'haiku' or 'opus') or full name."\n`);
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), ORKA_T3_ADAPTER: ADAPTER, T3W_DIR: t3, ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND", "ORCA_BACKEND", "T3CODE_THREAD_ID", "ORKA_WORKER"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), OXAGENT_T3_ADAPTER: ADAPTER, T3W_DIR: t3, OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND", "T3CODE_THREAD_ID", "OXAGENT_WORKER"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  assert.equal(orka(["init"]).status, 0);
-  const id = orka(["new", "--title", "t3 steer", "--goal", "g", "--no-gate", "--backend", "t3"]).stdout.trim();
-  assert.equal(orka(["run", id]).status, 0);
-  const file = join(repo, ".orka", "jobs", `${id}.json`);
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  assert.equal(oxagent(["init"]).status, 0);
+  const id = oxagent(["new", "--title", "t3 steer", "--goal", "g", "--no-gate", "--backend", "t3"]).stdout.trim();
+  assert.equal(oxagent(["run", id]).status, 0);
+  const file = join(repo, ".0xagent", "jobs", `${id}.json`);
   const calls = () => {
     try {
       return readFileSync(join(t3, "calls.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
@@ -48,7 +48,7 @@ function scratch() {
     fn(job);
     writeFileSync(file, JSON.stringify(job, null, 2));
   };
-  return { orka, id, callsOf, put, jobOf, edit, lead: "th-1" };
+  return { oxagent, id, callsOf, put, jobOf, edit, lead: "th-1" };
 }
 
 const ask = (extra = {}) => ({ question: "Which color?", shown: true, popup: null, kind: "question", requestId: "req-1", options: [{ label: "red", description: "Choose red" }, { label: "blue", description: "Choose blue" }], link: null, ...extra });
@@ -56,7 +56,7 @@ const ask = (extra = {}) => ({ question: "Which color?", shown: true, popup: nul
 test("steer text 'Blue' against options red/blue answers the question with 'blue'", () => {
   const t = scratch();
   t.put("question.json", { [t.lead]: ask() });
-  const got = t.orka(["steer", t.id, "  Blue "]);
+  const got = t.oxagent(["steer", t.id, "  Blue "]);
   assert.equal(got.status, 0, got.stderr);
   assert.match(got.stdout, /answered .*: blue/);
   assert.deepEqual(t.callsOf("respond"), [{ threadId: t.lead, requestId: "req-1", answer: "blue" }]);
@@ -69,7 +69,7 @@ test("steer text 'Blue' against options red/blue answers the question with 'blue
 test("text that matches no option goes through bk.prompt as before", () => {
   const t = scratch();
   t.put("question.json", { [t.lead]: ask() });
-  const got = t.orka(["steer", t.id, "green please"]);
+  const got = t.oxagent(["steer", t.id, "green please"]);
   assert.equal(got.status, 0, got.stderr);
   assert.deepEqual(t.callsOf("respond"), []);
   const [p] = t.callsOf("prompt");
@@ -80,9 +80,9 @@ test("text that matches no option goes through bk.prompt as before", () => {
 
 test("with no pending question the text is a message; an approval is declined by the plain reply", () => {
   const t = scratch();
-  assert.equal(t.orka(["steer", t.id, "blue"]).status, 0);
+  assert.equal(t.oxagent(["steer", t.id, "blue"]).status, 0);
   t.put("question.json", { [t.lead]: ask({ kind: "approval", requestId: null, question: "Run rm -rf build?", options: [] }) });
-  assert.equal(t.orka(["steer", t.id, "no, do not"]).status, 0);
+  assert.equal(t.oxagent(["steer", t.id, "no, do not"]).status, 0);
   assert.deepEqual(t.callsOf("respond"), []);
   assert.equal(t.callsOf("prompt").length, 2);
 });
@@ -91,7 +91,7 @@ test("a refused answer falls back to sending the text; a worker steer answers th
   const t = scratch();
   t.put("question.json", { [t.lead]: ask() });
   t.put("respond.json", { ok: false, error: "request already resolved" });
-  const got = t.orka(["steer", t.id, "red"]);
+  const got = t.oxagent(["steer", t.id, "red"]);
   assert.equal(got.status, 0, got.stderr);
   assert.equal(t.callsOf("respond").length, 1);
   assert.equal(t.callsOf("prompt").length, 1);
@@ -103,7 +103,7 @@ test("a worker steer answers the worker's own question", () => {
     j.workers = [{ name: "w1", threadId: "th-w1", kind: "claude", role: "builder", task: "t" }];
   });
   t.put("question.json", { "th-w1": ask({ requestId: "req-w" }) });
-  const got = t.orka(["steer", t.id, "--to", "w1", "RED"]);
+  const got = t.oxagent(["steer", t.id, "--to", "w1", "RED"]);
   assert.equal(got.status, 0, got.stderr);
   assert.deepEqual(t.callsOf("respond"), [{ threadId: "th-w1", requestId: "req-w", answer: "red" }]);
 });

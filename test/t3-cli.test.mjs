@@ -31,8 +31,8 @@ test("mintToken failure does not leak a token", async () => {
 });
 
 test("tokenPath uses XDG_RUNTIME_DIR, else tmpdir", () => {
-  assert.equal(tokenPath({ XDG_RUNTIME_DIR: "/run/u" }), "/run/u/orka-t3/token");
-  assert.match(tokenPath({}), /orka-t3-.*[\\/]token$/);
+  assert.equal(tokenPath({ XDG_RUNTIME_DIR: "/run/u" }), "/run/u/0xagent-t3/token");
+  assert.match(tokenPath({}), /0xagent-t3-.*[\\/]token$/);
 });
 
 test("token file mode 600, dir 700, cached reuse, refresh re-mints", async () => {
@@ -86,8 +86,8 @@ function writeFull(s, body) {
 }
 
 test("fullAccessPath", () => {
-  assert.equal(fullAccessPath({ XDG_STATE_HOME: "/st" }), "/st/orka-t3/full-access.json");
-  assert.equal(fullAccessPath({ HOME: "/h" }), "/h/.local/state/orka-t3/full-access.json");
+  assert.equal(fullAccessPath({ XDG_STATE_HOME: "/st" }), "/st/0xagent-t3/full-access.json");
+  assert.equal(fullAccessPath({ HOME: "/h" }), "/h/.local/state/0xagent-t3/full-access.json");
 });
 
 test("pickCredential: valid future file -> full-access", async () => {

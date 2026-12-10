@@ -1,5 +1,5 @@
 {
-  "name": "orka",
-  "description": "Skills orka loads into its agent panes (claude --plugin-dir, pi --skill).",
+  "name": "0xagent",
+  "description": "Skills 0xagent loads into its agent panes (claude --plugin-dir, pi --skill).",
   "version": "0.0.1"
 }

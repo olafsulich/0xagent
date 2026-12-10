@@ -1,5 +1,5 @@
-// Per-job backend choice: --backend on orka new and orka run, ORKA_BACKEND, the repo config's
-// "backend" and "t3" block, the t3 refusal, and orka doctor's view of every source.
+// Per-job backend choice: --backend on 0xagent new and 0xagent run, OXAGENT_BACKEND, the repo config's
+// "backend" and "t3" block, the t3 refusal, and 0xagent doctor's view of every source.
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -9,9 +9,9 @@ import test from "node:test";
 import * as backends from "../lib/backend/index.mjs";
 import * as doctor from "../lib/doctor.mjs";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
-// A minimal fake hc: enough of herdr-core's JSON-RPC for orka run to start a lead.
+// A minimal fake hc: enough of herdr-core's JSON-RPC for 0xagent run to start a lead.
 const FAKE_HC = `#!/usr/bin/env node
 const fs = require("node:fs");
 const stateFile = process.env.FAKE_HC_STATE;
@@ -40,7 +40,7 @@ switch (req.method) {
 `;
 
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-backend-choice-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-backend-choice-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const bin = join(base, "bin");
   const run = join(base, "run");
@@ -57,50 +57,50 @@ function scratch() {
   writeFileSync(join(bin, "herdr"), `#!/bin/sh\necho "herdr $*" >> "${base}/herdr.log"\necho '{"error":{"message":"herdr called"}}'\nexit 1\n`);
   writeFileSync(join(bin, "pi"), `#!/bin/sh\necho 1.4.0\n`);
   for (const n of ["hc", "claude", "agent-browser", "herdr", "pi"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, ORKA_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_READY_WAIT_MS: "3000", ORKA_PROMPT_WAIT_MS: "3000", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND", "ORCA_BACKEND"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, OXAGENT_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_READY_WAIT_MS: "3000", OXAGENT_PROMPT_WAIT_MS: "3000", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args, extra = {}) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
-  assert.equal(orka(["init"]).status, 0);
-  const configFile = join(repo, ".orka", "config.json");
+  const oxagent = (args, extra = {}) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
+  assert.equal(oxagent(["init"]).status, 0);
+  const configFile = join(repo, ".0xagent", "config.json");
   const baseConfig = JSON.parse(readFileSync(configFile, "utf8"));
   const config = (extra) => writeFileSync(configFile, JSON.stringify({ ...baseConfig, ...extra }, null, 2));
-  const jobOf = (id) => JSON.parse(readFileSync(join(repo, ".orka", "jobs", `${id}.json`), "utf8"));
+  const jobOf = (id) => JSON.parse(readFileSync(join(repo, ".0xagent", "jobs", `${id}.json`), "utf8"));
   let n = 0;
   const newJob = (args = [], extra = {}) => {
-    const got = orka(["new", "--title", `bc ${++n}`, "--goal", "g", "--no-gate", ...args], extra);
+    const got = oxagent(["new", "--title", `bc ${++n}`, "--goal", "g", "--no-gate", ...args], extra);
     assert.equal(got.status, 0, got.stderr);
     return got.stdout.trim();
   };
   const hcCalls = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean);
   const herdrCalls = () => (existsSync(join(base, "herdr.log")) ? readFileSync(join(base, "herdr.log"), "utf8") : "");
-  return { base, repo, env, orka, config, jobOf, newJob, hcCalls, herdrCalls };
+  return { base, repo, env, oxagent, config, jobOf, newJob, hcCalls, herdrCalls };
 }
 
-test("resolveBackend: flag beats ORKA_BACKEND beats config beats hc", () => {
+test("resolveBackend: flag beats OXAGENT_BACKEND beats config beats hc", () => {
   const r = (o) => backends.resolveBackend(o);
   assert.equal(r({ env: {} }).name, "hc");
   assert.equal(r({ env: {} }).source, "default");
-  assert.deepEqual(r({ env: {}, config: { backend: "herdr" } }), { ...r({ env: {}, config: { backend: "herdr" } }), name: "herdr", source: '.orka/config.json "backend"' });
-  assert.equal(r({ env: { ORKA_BACKEND: "HC" }, config: { backend: "herdr" } }).name, "hc");
-  assert.equal(r({ env: { ORKA_BACKEND: "hc" }, config: { backend: "herdr" } }).source, "ORKA_BACKEND");
-  assert.equal(r({ flag: "herdr", env: { ORKA_BACKEND: "hc" }, config: { backend: "hc" } }).name, "herdr");
-  assert.equal(r({ flag: "herdr", env: { ORKA_BACKEND: "hc" } }).source, "--backend");
-  assert.equal(r({ env: { ORCA_BACKEND: "herdr" } }).name, "herdr", "the legacy ORCA_BACKEND still counts");
+  assert.deepEqual(r({ env: {}, config: { backend: "herdr" } }), { ...r({ env: {}, config: { backend: "herdr" } }), name: "herdr", source: '.0xagent/config.json "backend"' });
+  assert.equal(r({ env: { OXAGENT_BACKEND: "HC" }, config: { backend: "herdr" } }).name, "hc");
+  assert.equal(r({ env: { OXAGENT_BACKEND: "hc" }, config: { backend: "herdr" } }).source, "OXAGENT_BACKEND");
+  assert.equal(r({ flag: "herdr", env: { OXAGENT_BACKEND: "hc" }, config: { backend: "hc" } }).name, "herdr");
+  assert.equal(r({ flag: "herdr", env: { OXAGENT_BACKEND: "hc" } }).source, "--backend");
+  assert.equal(r({ env: { ORKA_BACKEND: "herdr" } }).source, "default", "the old ORKA_BACKEND is not read");
   for (const [o, source] of [
     [{ flag: "t3", env: {} }, "--backend"],
-    [{ env: { ORKA_BACKEND: "t3" } }, "ORKA_BACKEND"],
-    [{ env: {}, config: { backend: "t3" } }, '.orka/config.json "backend"'],
+    [{ env: { OXAGENT_BACKEND: "t3" } }, "OXAGENT_BACKEND"],
+    [{ env: {}, config: { backend: "t3" } }, '.0xagent/config.json "backend"'],
   ]) assert.deepEqual([r(o).name, r(o).source], ["t3", source], "t3 is accepted by the parser");
   assert.throws(() => r({ flag: "tmux", env: {} }), { message: '--backend must be one of hc, t3, herdr, got "tmux"' });
-  assert.throws(() => r({ env: { ORKA_BACKEND: "x" } }), { message: 'ORKA_BACKEND must be one of hc, t3, herdr, got "x"' });
-  assert.throws(() => r({ env: {}, config: { backend: 3 } }), { message: '.orka/config.json "backend" must be one of hc, t3, herdr, got "3"' });
+  assert.throws(() => r({ env: { OXAGENT_BACKEND: "x" } }), { message: 'OXAGENT_BACKEND must be one of hc, t3, herdr, got "x"' });
+  assert.throws(() => r({ env: {}, config: { backend: 3 } }), { message: '.0xagent/config.json "backend" must be one of hc, t3, herdr, got "3"' });
   // A bad lower source does not stop a higher one; strict false reports the winner's error.
-  assert.equal(r({ flag: "hc", env: { ORKA_BACKEND: "x" } }).name, "hc");
-  const soft = r({ env: { ORKA_BACKEND: "x" }, strict: false });
+  assert.equal(r({ flag: "hc", env: { OXAGENT_BACKEND: "x" } }).name, "hc");
+  const soft = r({ env: { OXAGENT_BACKEND: "x" }, strict: false });
   assert.equal(soft.name, "");
-  assert.match(soft.error, /ORKA_BACKEND must be one of hc, t3, herdr/);
+  assert.match(soft.error, /OXAGENT_BACKEND must be one of hc, t3, herdr/);
   assert.deepEqual(backends.BACKENDS, ["hc", "herdr"], "t3 is a choice, not a built backend");
 });
 
@@ -125,45 +125,45 @@ test("t3Config: defaults, types and unknown keys", () => {
   ]) assert.throws(() => backends.t3Config(block), re, JSON.stringify(block));
 });
 
-test("orka new and run: a bad t3 config block or backend name fails, naming the source and the choices", () => {
+test("0xagent new and run: a bad t3 config block or backend name fails, naming the source and the choices", () => {
   const t = scratch();
   t.config({ t3: { url: "http://h:1", access: "supervised" } });
-  let got = t.orka(["new", "--title", "a", "--goal", "g"]);
+  let got = t.oxagent(["new", "--title", "a", "--goal", "g"]);
   assert.notEqual(got.status, 0);
-  assert.match(got.stderr, /\.orka\/config\.json "t3" has unknown key\(s\) access/);
+  assert.match(got.stderr, /\.0xagent\/config\.json "t3" has unknown key\(s\) access/);
   t.config({ t3: { baseDir: 7 } });
-  assert.match(t.orka(["new", "--title", "a", "--goal", "g"]).stderr, /"t3.baseDir" must be/);
+  assert.match(t.oxagent(["new", "--title", "a", "--goal", "g"]).stderr, /"t3.baseDir" must be/);
   t.config({ t3: { url: "http://127.0.0.1:3773", baseDir: null, provider: "claudeAgent" } });
   const id = t.newJob();
   t.config({ backend: "screen" });
-  got = t.orka(["run", id]);
+  got = t.oxagent(["run", id]);
   assert.notEqual(got.status, 0);
-  assert.match(got.stderr, /\.orka\/config\.json "backend" must be one of hc, t3, herdr, got "screen"/);
-  got = t.orka(["run", id], { ORKA_BACKEND: "zellij" });
-  assert.match(got.stderr, /ORKA_BACKEND must be one of hc, t3, herdr, got "zellij"/);
-  got = t.orka(["new", "--title", "b", "--goal", "g", "--backend", "tmux"]);
+  assert.match(got.stderr, /\.0xagent\/config\.json "backend" must be one of hc, t3, herdr, got "screen"/);
+  got = t.oxagent(["run", id], { OXAGENT_BACKEND: "zellij" });
+  assert.match(got.stderr, /OXAGENT_BACKEND must be one of hc, t3, herdr, got "zellij"/);
+  got = t.oxagent(["new", "--title", "b", "--goal", "g", "--backend", "tmux"]);
   assert.match(got.stderr, /--backend must be one of hc, t3, herdr, got "tmux"/);
-  got = t.orka(["run", id, "--backend", "tmux"]);
+  got = t.oxagent(["run", id, "--backend", "tmux"]);
   assert.match(got.stderr, /--backend must be one of hc, t3, herdr, got "tmux"/);
   assert.equal(t.jobOf(id).status, "queued");
   assert.deepEqual(t.hcCalls(), []);
 });
 
-test("orka new stores only a --backend; ORKA_BACKEND and config are left to orka run", () => {
+test("0xagent new stores only a --backend; OXAGENT_BACKEND and config are left to 0xagent run", () => {
   const t = scratch();
   t.config({ backend: "t3" });
-  const flagged = t.newJob(["--backend", "HERDR"], { ORKA_BACKEND: "hc" });
-  assert.equal(t.jobOf(flagged).backend, "herdr", "the flag beats ORKA_BACKEND and config");
-  const plain = t.newJob([], { ORKA_BACKEND: "herdr" });
+  const flagged = t.newJob(["--backend", "HERDR"], { OXAGENT_BACKEND: "hc" });
+  assert.equal(t.jobOf(flagged).backend, "herdr", "the flag beats OXAGENT_BACKEND and config");
+  const plain = t.newJob([], { OXAGENT_BACKEND: "herdr" });
   assert.equal("backend" in t.jobOf(plain), false, "no flag: nothing stored, resolved at run");
   assert.equal("t3" in t.jobOf(flagged), false);
   assert.equal("t3" in t.jobOf(plain), false);
 });
 
-test("orka run: run --backend > stored --backend > ORKA_BACKEND > config > hc", () => {
+test("0xagent run: run --backend > stored --backend > OXAGENT_BACKEND > config > hc", () => {
   const t = scratch();
   const runOn = (id, args = [], env = {}) => {
-    const got = t.orka(["run", id, ...args], env);
+    const got = t.oxagent(["run", id, ...args], env);
     return { got, job: t.jobOf(id) };
   };
   // default: hc, and the job starts.
@@ -180,38 +180,38 @@ test("orka run: run --backend > stored --backend > ORKA_BACKEND > config > hc", 
   ({ job } = runOn(id));
   assert.equal(job.backend, "herdr");
   assert.match(t.herdrCalls(), /herdr /);
-  // ORKA_BACKEND beats config.
+  // OXAGENT_BACKEND beats config.
   id = t.newJob();
-  ({ got, job } = runOn(id, [], { ORKA_BACKEND: "hc" }));
+  ({ got, job } = runOn(id, [], { OXAGENT_BACKEND: "hc" }));
   assert.equal(got.status, 0, got.stderr);
   assert.equal(job.backend, "hc");
-  // a stored orka new --backend beats ORKA_BACKEND.
+  // a stored 0xagent new --backend beats OXAGENT_BACKEND.
   t.config({});
   id = t.newJob(["--backend", "herdr"]);
-  ({ job } = runOn(id, [], { ORKA_BACKEND: "hc" }));
+  ({ job } = runOn(id, [], { OXAGENT_BACKEND: "hc" }));
   assert.equal(job.backend, "herdr");
-  // orka run --backend overrides the stored one before start, and beats ORKA_BACKEND and config.
+  // 0xagent run --backend overrides the stored one before start, and beats OXAGENT_BACKEND and config.
   t.config({ backend: "herdr" });
   id = t.newJob(["--backend", "herdr"]);
-  ({ got, job } = runOn(id, ["--backend", "hc"], { ORKA_BACKEND: "herdr" }));
+  ({ got, job } = runOn(id, ["--backend", "hc"], { OXAGENT_BACKEND: "herdr" }));
   assert.equal(got.status, 0, got.stderr);
   assert.equal(job.backend, "hc");
   assert.equal(job.status, "running");
-  // job.backend stays the source for later commands: orka status works with ORKA_BACKEND changed.
-  const status = t.orka(["status", id], { ORKA_BACKEND: "herdr" });
+  // job.backend stays the source for later commands: 0xagent status works with OXAGENT_BACKEND changed.
+  const status = t.oxagent(["status", id], { OXAGENT_BACKEND: "herdr" });
   assert.equal(status.status, 0, status.stderr);
 });
 
-test("t3 from the flag, ORKA_BACKEND or config is accepted; an unreachable t3 refuses orka run before anything starts", () => {
+test("t3 from the flag, OXAGENT_BACKEND or config is accepted; an unreachable t3 refuses 0xagent run before anything starts", () => {
   const t = scratch();
   // A stub t3 adapter that reports itself unreachable: nothing here may reach a real t3 server.
   const down = join(t.base, "t3-down.mjs");
   writeFileSync(down, `export function createT3Backend() { return { caps: {}, async reachable() { return { ok: false, why: "t3 is down (stub)" }; } }; }\n`);
-  const seam = { ORKA_T3_ADAPTER: down };
+  const seam = { OXAGENT_T3_ADAPTER: down };
   const cases = [
-    { name: "orka new --backend", newArgs: ["--backend", "t3"] },
-    { name: "orka run --backend", runArgs: ["--backend", "t3"] },
-    { name: "ORKA_BACKEND", env: { ORKA_BACKEND: "t3" } },
+    { name: "0xagent new --backend", newArgs: ["--backend", "t3"] },
+    { name: "0xagent run --backend", runArgs: ["--backend", "t3"] },
+    { name: "OXAGENT_BACKEND", env: { OXAGENT_BACKEND: "t3" } },
     { name: "config", config: { backend: "t3" } },
   ];
   for (const c of cases) {
@@ -220,56 +220,56 @@ test("t3 from the flag, ORKA_BACKEND or config is accepted; an unreachable t3 re
     const id = t.newJob(c.newArgs || [], env);
     if (c.newArgs) assert.equal(t.jobOf(id).backend, "t3", c.name);
     const before = t.jobOf(id);
-    const got = t.orka(["run", id, ...(c.runArgs || [])], env);
+    const got = t.oxagent(["run", id, ...(c.runArgs || [])], env);
     assert.notEqual(got.status, 0, c.name);
-    assert.equal(got.stderr.trim().split("\n").at(-1).replace(/^orka: /, ""), "t3 is down (stub)", `${c.name}: ${got.stderr}`);
+    assert.equal(got.stderr.trim().split("\n").at(-1).replace(/^0xagent: /, ""), "t3 is down (stub)", `${c.name}: ${got.stderr}`);
     const job = t.jobOf(id);
     assert.equal(job.status, "queued", c.name);
     assert.equal(job.worktree, "", c.name);
     assert.equal(job.pane, "", c.name);
     assert.deepEqual(job, before, `${c.name}: the refused run changed nothing on the job`);
     assert.equal("t3" in job, false, c.name);
-    assert.equal(existsSync(join(t.repo, ".orka", "worktrees", id)), false, c.name);
+    assert.equal(existsSync(join(t.repo, ".0xagent", "worktrees", id)), false, c.name);
   }
   assert.deepEqual(t.hcCalls(), [], "nothing started on hc");
   assert.equal(t.herdrCalls(), "", "nothing started on herdr");
   // A t3 job can still be moved to hc at run.
   t.config({});
   const id = t.newJob(["--backend", "t3"]);
-  const got = t.orka(["run", id, "--backend", "hc"]);
+  const got = t.oxagent(["run", id, "--backend", "hc"]);
   assert.equal(got.status, 0, got.stderr);
   assert.equal(t.jobOf(id).backend, "hc");
 });
 
-test("orka doctor lists each source's backend and which wins", () => {
+test("0xagent doctor lists each source's backend and which wins", () => {
   const t = scratch();
   const line = (got) => got.stdout.split("\n").find((l) => / backend: /.test(l)) || "";
   t.config({ backend: "t3" });
-  let got = t.orka(["doctor"], { ORKA_BACKEND: "herdr" });
+  let got = t.oxagent(["doctor"], { OXAGENT_BACKEND: "herdr" });
   let l = line(got);
   assert.match(l, /^\s+ok\s+backend: /, got.stdout);
   assert.match(l, /--backend n\/a/);
-  assert.match(l, /ORKA_BACKEND herdr/);
-  assert.match(l, /\.orka\/config\.json "backend" t3/);
+  assert.match(l, /OXAGENT_BACKEND herdr/);
+  assert.match(l, /\.0xagent\/config\.json "backend" t3/);
   assert.match(l, /default hc/);
-  assert.match(l, /wins: ORKA_BACKEND -> herdr/);
-  got = t.orka(["doctor"]);
+  assert.match(l, /wins: OXAGENT_BACKEND -> herdr/);
+  got = t.oxagent(["doctor"]);
   l = line(got);
-  assert.match(l, /ok\s+backend: .*ORKA_BACKEND unset.*wins: \.orka\/config\.json "backend" -> t3$/, got.stdout);
+  assert.match(l, /ok\s+backend: .*OXAGENT_BACKEND unset.*wins: \.0xagent\/config\.json "backend" -> t3$/, got.stdout);
   t.config({});
-  l = line(t.orka(["doctor"]));
-  assert.match(l, /ok\s+backend: --backend n\/a \(per command\), ORKA_BACKEND unset, \.orka\/config\.json "backend" unset, default hc; wins: default -> hc/);
+  l = line(t.oxagent(["doctor"]));
+  assert.match(l, /ok\s+backend: --backend n\/a \(per command\), OXAGENT_BACKEND unset, \.0xagent\/config\.json "backend" unset, default hc; wins: default -> hc/);
   t.config({ backend: "hc", t3: { allow: ["Bash"] } });
-  got = t.orka(["doctor"], { ORKA_BACKEND: "nope" });
+  got = t.oxagent(["doctor"], { OXAGENT_BACKEND: "nope" });
   l = line(got);
-  assert.match(l, /FAIL\s+backend: .*ORKA_BACKEND invalid \("nope"\).*\.orka\/config\.json "backend" hc.*wins: ORKA_BACKEND -> invalid/, got.stdout);
+  assert.match(l, /FAIL\s+backend: .*OXAGENT_BACKEND invalid \("nope"\).*\.0xagent\/config\.json "backend" hc.*wins: OXAGENT_BACKEND -> invalid/, got.stdout);
   assert.match(l, /unknown key\(s\) allow/);
   assert.equal(got.status, 1);
 });
 
 test("doctor.backendCheck renders sources without a probe", () => {
-  const { sources } = backends.resolveBackend({ env: { ORKA_BACKEND: "hc" }, config: { backend: "herdr" } });
+  const { sources } = backends.resolveBackend({ env: { OXAGENT_BACKEND: "hc" }, config: { backend: "herdr" } });
   const c = doctor.backendCheck({ sources });
   assert.equal(c.status, "ok");
-  assert.equal(c.detail, '--backend n/a (per command), ORKA_BACKEND hc, .orka/config.json "backend" herdr, default hc; wins: ORKA_BACKEND -> hc');
+  assert.equal(c.detail, '--backend n/a (per command), OXAGENT_BACKEND hc, .0xagent/config.json "backend" herdr, default hc; wins: OXAGENT_BACKEND -> hc');
 });

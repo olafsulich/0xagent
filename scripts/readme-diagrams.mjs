@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Render the README step diagrams with diagram-framework: node scripts/readme-diagrams.mjs [<step> ...]
-// Each docs/img/readme/src/<step>/index.html is copied into <framework>/clips/orka-readme-<step>/ for the run,
+// Each docs/img/readme/src/<step>/index.html is copied into <framework>/clips/0xagent-readme-<step>/ for the run,
 // rendered as one still at its last frame, and the PNG lands at docs/img/readme/<step>.png. The copy is removed after.
 // One step at a time: every render starts and closes its own browser.
 import { spawnSync } from "node:child_process";
@@ -27,7 +27,7 @@ for (const step of steps) {
     console.error(`readme-diagrams: ${step} has no duration in Clip.create`);
     process.exit(1);
   }
-  const name = `orka-readme-${step}`;
+  const name = `0xagent-readme-${step}`;
   const clipDir = join(framework, "clips", name);
   const outDir = join(framework, "out", name);
   const at = (duration - 0.05).toFixed(2);

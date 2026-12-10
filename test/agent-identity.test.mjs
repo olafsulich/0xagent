@@ -12,10 +12,10 @@ const HOOK = join(LIB, "handoff-hook.mjs");
 const GUARD = join(LIB, "orchestrator-guard.mjs");
 const JOB_ID = "20261206000000000-t3-job";
 
-// A job dir like orka's (<base>/jobs/<id> next to <id>.json), a worktree, and a T3 map with a lead
+// A job dir like 0xagent's (<base>/jobs/<id> next to <id>.json), a worktree, and a T3 map with a lead
 // thread and a worker thread. The job record has no session ids yet: a T3 agent is found by the map.
 function box() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "orka-ident-")));
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "0xagent-ident-")));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const jobDir = join(base, "jobs", JOB_ID);
   const jobFile = join(base, "jobs", `${JOB_ID}.json`);
@@ -37,10 +37,10 @@ function box() {
   return { base, jobDir, jobFile, configFile, worktree, transcript, home: join(base, "home") };
 }
 
-// Only T3CODE_THREAD_ID reaches a T3 agent: no ORKA_* / ORCA_* in the child env.
+// Only T3CODE_THREAD_ID reaches a T3 agent: no OXAGENT_* (or old ORKA_*/ORCA_*) in the child env.
 function t3Env(thread, extra = {}) {
   const env = { PATH: process.env.PATH, T3CODE_THREAD_ID: thread, ...extra };
-  for (const key of Object.keys(env)) assert.doesNotMatch(key, /^OR[CK]A_/);
+  for (const key of Object.keys(env)) assert.doesNotMatch(key, /^(OXAGENT|ORKA|ORCA)_/);
   return env;
 }
 
@@ -57,12 +57,12 @@ test("resolveIdentity: the map gives job and role from T3CODE_THREAD_ID alone; e
   assert.equal(resolveIdentity({ env: { T3CODE_THREAD_ID: "thread-verify" }, jobDir: b.jobDir }).role, "verifier");
   assert.equal(resolveIdentity({ env: { T3CODE_THREAD_ID: "nope" }, jobDir: b.jobDir }), null);
   assert.equal(resolveIdentity({ env: {}, jobDir: b.jobDir }), null);
-  const env = resolveIdentity({ env: { ORKA_JOB: "j9", ORKA_WORKER: "builder", T3CODE_THREAD_ID: "thread-lead" }, jobDir: b.jobDir });
+  const env = resolveIdentity({ env: { OXAGENT_JOB: "j9", OXAGENT_WORKER: "builder", T3CODE_THREAD_ID: "thread-lead" }, jobDir: b.jobDir });
   assert.deepEqual([env.job, env.worker, env.role, env.source], ["j9", "builder", "worker", "env"]);
-  assert.equal(resolveIdentity({ env: { ORCA_JOB: "j9", ORCA_WORKER: "orchestrator" }, jobDir: b.jobDir }).role, "orchestrator");
+  assert.equal(resolveIdentity({ env: { ORKA_JOB: "j9", ORKA_WORKER: "orchestrator" }, jobDir: b.jobDir }), null, "old ORKA_* names are not read");
   // The verifier role is read from the job record when the map has no record of that worker.
   rmSync(agentsFile(b.jobDir));
-  const v = resolveIdentity({ env: { ORKA_JOB: JOB_ID, ORKA_WORKER: "verifier" }, jobDir: b.jobDir });
+  const v = resolveIdentity({ env: { OXAGENT_JOB: JOB_ID, OXAGENT_WORKER: "verifier" }, jobDir: b.jobDir });
   assert.deepEqual([v.role, v.key], ["verifier", null]);
 });
 
@@ -124,11 +124,11 @@ test("handoff hook with only T3CODE_THREAD_ID: finds the worker by the map and r
 test("hc: an env identity records its session in the live record of its worker name, and changes no decision", () => {
   const b = box();
   recordAgent(b.jobDir, "pane-7", { worker: "builder", role: "worker", backend: "hc", pane: "pane-7" });
-  const env = { PATH: process.env.PATH, HOME: b.home, ORKA_JOB: JOB_ID, ORKA_WORKER: "builder", T3CODE_THREAD_ID: "thread-lead" };
+  const env = { PATH: process.env.PATH, HOME: b.home, OXAGENT_JOB: JOB_ID, OXAGENT_WORKER: "builder", T3CODE_THREAD_ID: "thread-lead" };
   const r = spawnSync(process.execPath, [HOOK, "claude", b.jobFile, b.jobDir, b.configFile], { input: JSON.stringify({ session_id: "hc-s", transcript_path: b.transcript("hc-s") }), encoding: "utf8", env });
   assert.deepEqual([r.status, r.stdout], [0, ""], "the job record does not know hc-s, so no ask: hc matching is by session as before");
   assert.equal(readAgents(b.jobDir)["pane-7"].sessionId, "hc-s");
   assert.equal(readAgents(b.jobDir)["thread-lead"].sessionId, undefined, "env wins over the thread id");
-  const lead = spawnSync(process.execPath, [GUARD, "claude", b.jobDir, b.worktree], { input: JSON.stringify(edit(b)), encoding: "utf8", env: { ...env, ORKA_WORKER: "orchestrator" } });
+  const lead = spawnSync(process.execPath, [GUARD, "claude", b.jobDir, b.worktree], { input: JSON.stringify(edit(b)), encoding: "utf8", env: { ...env, OXAGENT_WORKER: "orchestrator" } });
   assert.equal(lead.status, 2);
 });

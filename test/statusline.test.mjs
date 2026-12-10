@@ -10,7 +10,7 @@ const SCRIPT = join(import.meta.dirname, "..", "lib", "statusline.mjs");
 const INPUT = { session_id: "s1", model: { id: "claude-haiku-5-5" }, context_window: { context_window_size: 1000000, used_percentage: 12, current_usage: { input_tokens: 10, cache_read_input_tokens: 110000, cache_creation_input_tokens: 9990 } } };
 
 function home() {
-  const base = mkdtempSync(join(tmpdir(), "orka-statusline-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-statusline-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   return base;
 }

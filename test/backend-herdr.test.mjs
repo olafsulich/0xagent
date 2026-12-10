@@ -16,7 +16,7 @@ function recorder(name, { reachable = true } = {}) {
     term: {
       backend: () => name,
       hcReachable: () => reachable,
-      hcUnreachable: () => "herdr-core is not running (no socket). ORKA_BACKEND=herdr orka run <id>.",
+      hcUnreachable: () => "herdr-core is not running (no socket). OXAGENT_BACKEND=herdr 0xagent run <id>.",
       call(args, opts) {
         calls.push({ args, timeoutMs: opts.timeoutMs, env: opts.env });
         return { code: 0, text: "{}", json: { result: {} } };
@@ -30,7 +30,7 @@ const RAW = { code: 0, text: "{}", json: { result: {} } };
 // method call -> [argv, timeoutMs] the term layer must get, and what the method returns (default:
 // term.call's raw result).
 const CASES = [
-  [(b) => b.openGroup({ cwd: "/w", label: "orka x", env: ["PATH=/p", "ORKA_JOB=j"] }), ["workspace", "create", "--cwd", "/w", "--label", "orka x", "--no-focus", "--env", "PATH=/p", "--env", "ORKA_JOB=j"], 30000],
+  [(b) => b.openGroup({ cwd: "/w", label: "0xagent x", env: ["PATH=/p", "OXAGENT_JOB=j"] }), ["workspace", "create", "--cwd", "/w", "--label", "0xagent x", "--no-focus", "--env", "PATH=/p", "--env", "OXAGENT_JOB=j"], 30000],
   [(b) => b.split({ pane: "p1", direction: "right", cwd: "/w", env: ["PATH=/p", "A=1"] }), ["pane", "split", "--pane", "p1", "--direction", "right", "--cwd", "/w", "--no-focus", "--env", "PATH=/p", "--env", "A=1"], 30000],
   [(b) => b.split({ pane: "p1", direction: "down", cwd: "/w", env: [] }), ["pane", "split", "--pane", "p1", "--direction", "down", "--cwd", "/w", "--no-focus"], 30000],
   [(b) => b.start({ name: "jx", kind: "claude", pane: "p2", extra: ["--model", "sonnet", "--session-id", "s1"] }, { timeoutMs: 90000 }), ["agent", "start", "jx", "--kind", "claude", "--pane", "p2", "--timeout", "60000", "--", "--model", "sonnet", "--session-id", "s1"], 90000],
@@ -61,7 +61,7 @@ for (const name of ["hc", "herdr"]) {
   test(`herdr adapter on ${name}: each method passes the exact argv and timeout to the term layer`, () => {
     for (const [run, argv, timeoutMs, expected = RAW] of CASES) {
       const r = recorder(name);
-      const env = { PATH: "/orka/bin" };
+      const env = { PATH: "/0xagent/bin" };
       const got = run(createHerdrBackend({ term: r.term, env: () => env }));
       assert.deepEqual(got, expected, `${argv}: returns term.call's raw result unless the method parses it`);
       assert.equal(r.calls.length, 1, String(argv));
@@ -110,8 +110,8 @@ test("backend index: every interface method is on the adapter; select picks hc o
   }
 });
 
-test("no herdr argv or term.call outside lib/backend/ in orka.mjs and watch.mjs", () => {
-  for (const file of ["bin/orka.mjs", "lib/watch.mjs"]) {
+test("no herdr argv or term.call outside lib/backend/ in 0xagent.mjs and watch.mjs", () => {
+  for (const file of ["bin/0xagent.mjs", "lib/watch.mjs"]) {
     const src = readFileSync(join(ROOT, file), "utf8");
     assert.doesNotMatch(src, /term\.call/, file);
     assert.doesNotMatch(src, /\[\s*"(pane|agent|workspace)",\s*"/, file);
@@ -239,11 +239,11 @@ test("caps true (hc, herdr): terminal() passes through to the adapter", () => {
   assert.equal(t.trustDialog("p1"), true);
 });
 
-test("orka.mjs and watch.mjs never read the screen or send keys for trust, nudge, activity, popups or questions", () => {
-  for (const file of ["bin/orka.mjs", "lib/watch.mjs"]) {
+test("0xagent.mjs and watch.mjs never read the screen or send keys for trust, nudge, activity, popups or questions", () => {
+  for (const file of ["bin/0xagent.mjs", "lib/watch.mjs"]) {
     const src = readFileSync(join(ROOT, file), "utf8");
     assert.doesNotMatch(src, /unsubmittedInput|trustDialogShown|TRUST_DIALOG|paneShowsActivity|extractQuestion|paneShowsQuestion|matchHousekeeping|\bbk\.(?:submit|keys)\(/, file);
   }
-  const orka = readFileSync(join(ROOT, "bin/orka.mjs"), "utf8");
-  assert.doesNotMatch(orka, /bk\.(trustDialog|nudge|screenUnused|dismiss)\(/, "core goes through backends.terminal(), which checks caps");
+  const oxagent = readFileSync(join(ROOT, "bin/0xagent.mjs"), "utf8");
+  assert.doesNotMatch(oxagent, /bk\.(trustDialog|nudge|screenUnused|dismiss)\(/, "core goes through backends.terminal(), which checks caps");
 });

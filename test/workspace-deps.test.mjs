@@ -9,7 +9,7 @@ import * as doctor from "../lib/doctor.mjs";
 
 // main and wt: the same workspace repo (root manifest, lockfile, apps/web depending on packages/core).
 function workspace({ kind = "pnpm", workspaces } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-ws-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-ws-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const main = join(base, "main");
   const wt = join(base, "wt");
@@ -34,7 +34,7 @@ function workspace({ kind = "pnpm", workspaces } = {}) {
 }
 
 const plainRepo = () => {
-  const base = mkdtempSync(join(tmpdir(), "orka-ws-plain-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-ws-plain-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   return base;
 };
@@ -160,7 +160,7 @@ test("doctor depsCheck: a workspace worktree without its install fails with the 
   const before = check();
   assert.equal(before.status, "fail");
   assert.match(before.detail, /pnpm workspace worktree has no install \(missing node_modules, apps\/web\/node_modules\)/);
-  assert.equal(before.fix, `run pnpm install --frozen-lockfile --prefer-offline in ${d.wt}, or orka doctor --job j1 --fix`);
+  assert.equal(before.fix, `run pnpm install --frozen-lockfile --prefer-offline in ${d.wt}, or 0xagent doctor --job j1 --fix`);
   // Root installed but a package still lacks its node_modules: still missing.
   mkdirSync(join(d.wt, "node_modules"));
   assert.match(check().detail, /missing apps\/web\/node_modules\)/);
@@ -174,7 +174,7 @@ test("doctor depsCheck: a failed worktreeSetup is reported", () => {
   const got = doctor.depsCheck({ repo: d.main, worktree: d.wt, plan: planDeps(d.main, d.wt, undefined, { setup: "make deps" }), jobId: "j1", workspace: workspaceMissing(d.wt), last });
   assert.equal(got.status, "fail");
   assert.match(got.detail, /the last worktreeSetup run failed/);
-  assert.equal(got.fix, `run worktreeSetup (make deps) in ${d.wt}, or orka doctor --job j1 --fix`);
+  assert.equal(got.fix, `run worktreeSetup (make deps) in ${d.wt}, or 0xagent doctor --job j1 --fix`);
   // Installed by hand afterwards: the old failure is only a warning.
   mkdirSync(join(d.wt, "node_modules"));
   mkdirSync(join(d.wt, "apps", "web", "node_modules"));
@@ -184,7 +184,7 @@ test("doctor depsCheck: a failed worktreeSetup is reported", () => {
 
 // A pnpm workspace repo with a job worktree; pnpm is a stub that records its args, cwd and CI.
 function workspaceJob() {
-  const base = mkdtempSync(join(tmpdir(), "orka-ws-cli-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-ws-cli-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -204,30 +204,30 @@ function workspaceJob() {
   g(["add", "."]);
   g(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"]);
   mkdirSync(join(repo, "node_modules", ".pnpm"), { recursive: true });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
-  const orka = (args) => spawnSync("timeout", ["60", process.execPath, ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
-  const id = orka(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
-  const wt = join(repo, ".orka", "worktrees", id);
-  g(["worktree", "add", "-q", "-b", `orka/${id}`, wt, "HEAD"]);
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off" };
+  const oxagent = (args) => spawnSync("timeout", ["60", process.execPath, OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
+  const id = oxagent(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
+  const wt = join(repo, ".0xagent", "worktrees", id);
+  g(["worktree", "add", "-q", "-b", `0xagent/${id}`, wt, "HEAD"]);
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   writeFileSync(path, JSON.stringify({ ...job, worktree: wt }));
   symlinkSync(join(repo, "node_modules"), join(wt, "node_modules"));
   const config = (extra) => {
-    const cfgPath = join(repo, ".orka", "config.json");
+    const cfgPath = join(repo, ".0xagent", "config.json");
     writeFileSync(cfgPath, JSON.stringify({ ...JSON.parse(readFileSync(cfgPath, "utf8")), ...extra }));
   };
-  return { repo, wt, id, orka, config, calls: () => readFileSync(log, "utf8"), read: () => JSON.parse(readFileSync(path, "utf8")) };
+  return { repo, wt, id, oxagent, config, calls: () => readFileSync(log, "utf8"), read: () => JSON.parse(readFileSync(path, "utf8")) };
 }
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
-test("orka doctor --fix: a workspace worktree drops the link and runs pnpm install in the worktree with CI=true", () => {
+test("0xagent doctor --fix: a workspace worktree drops the link and runs pnpm install in the worktree with CI=true", () => {
   const t = workspaceJob();
-  const before = t.orka(["doctor", "--job", t.id]);
+  const before = t.oxagent(["doctor", "--job", t.id]);
   assert.match(before.stdout, /pnpm workspace worktree has no install \(missing node_modules, apps\/web\/node_modules\)/);
-  const r = t.orka(["doctor", "--job", t.id, "--fix"]);
+  const r = t.oxagent(["doctor", "--job", t.id, "--fix"]);
   assert.match(r.stderr, /deps: pnpm workspace: packages need an install of their own \(replaces the link to main\); running pnpm install --frozen-lockfile --prefer-offline/);
   assert.match(t.calls(), new RegExp(`^pnpm install --frozen-lockfile --prefer-offline cwd=${t.wt} CI=true$`, "m"));
   assert.ok(!lstatSync(join(t.wt, "node_modules")).isSymbolicLink());
@@ -235,23 +235,23 @@ test("orka doctor --fix: a workspace worktree drops the link and runs pnpm insta
   assert.deepEqual(readdirSync(join(t.repo, "node_modules")), [".pnpm"], "main's node_modules is untouched");
 });
 
-test("orka doctor --fix: an empty real root node_modules with a package missing its own is installed in place; doctor ok after", () => {
+test("0xagent doctor --fix: an empty real root node_modules with a package missing its own is installed in place; doctor ok after", () => {
   const t = workspaceJob();
   rmSync(join(t.wt, "node_modules"));
   mkdirSync(join(t.wt, "node_modules"));
-  const before = t.orka(["doctor", "--job", t.id]);
+  const before = t.oxagent(["doctor", "--job", t.id]);
   assert.match(before.stdout, /pnpm workspace worktree has no install \(missing apps\/web\/node_modules\)/);
-  const r = t.orka(["doctor", "--job", t.id, "--fix"]);
+  const r = t.oxagent(["doctor", "--job", t.id, "--fix"]);
   assert.match(r.stderr, /incomplete: missing apps\/web\/node_modules\); running pnpm install --frozen-lockfile --prefer-offline/);
   assert.match(t.calls(), new RegExp(`^pnpm install --frozen-lockfile --prefer-offline cwd=${t.wt} CI=true$`, "m"));
   assert.match(r.stdout, /pnpm workspace: installed in the worktree/);
-  assert.equal(t.orka(["doctor", "--job", t.id]).stdout.includes("installed in the worktree"), true);
+  assert.equal(t.oxagent(["doctor", "--job", t.id]).stdout.includes("installed in the worktree"), true);
 });
 
-test("orka doctor --fix: worktreeSetup from .orka/config.json runs instead of the install; a failing hook is reported", () => {
+test("0xagent doctor --fix: worktreeSetup from .0xagent/config.json runs instead of the install; a failing hook is reported", () => {
   const t = workspaceJob();
   t.config({ worktreeSetup: "echo hook cwd=$(pwd) >> hook.log; exit 3" });
-  const r = t.orka(["doctor", "--job", t.id, "--fix"]);
+  const r = t.oxagent(["doctor", "--job", t.id, "--fix"]);
   assert.match(r.stderr, /deps: worktreeSetup failed \(exit 3/);
   assert.equal(readFileSync(join(t.wt, "hook.log"), "utf8"), `hook cwd=${t.wt}\n`);
   assert.equal(t.calls(), "", "pnpm install never ran");

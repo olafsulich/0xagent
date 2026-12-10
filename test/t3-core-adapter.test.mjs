@@ -1,5 +1,5 @@
-// orka core on the real lib/backend/t3.mjs with an injected fake MCP client and fake CLI: nothing here
-// reaches a t3 server (never 3773). The adapter is loaded through the ORKA_T3_ADAPTER seam by a module
+// 0xagent core on the real lib/backend/t3.mjs with an injected fake MCP client and fake CLI: nothing here
+// reaches a t3 server (never 3773). The adapter is loaded through the OXAGENT_T3_ADAPTER seam by a module
 // that adds the fakes; the MCP tool calls the real adapter makes are logged and checked.
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 const ROOT = join(import.meta.dirname, "..");
-const ORKA = join(ROOT, "bin", "orka.mjs");
+const OXAGENT = join(ROOT, "bin", "0xagent.mjs");
 const REAL = pathToFileURL(join(ROOT, "lib", "backend", "t3.mjs")).href;
 
 const SEAM = `import { appendFileSync, readFileSync } from "node:fs";
@@ -37,7 +37,7 @@ export function createT3Backend(opts) { return real({ ...opts, client, cli }); }
 `;
 
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-t3-core-real-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-t3-core-real-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const bin = join(base, "bin");
   const repo = join(base, "repo");
@@ -50,23 +50,23 @@ function scratch() {
   writeFileSync(adapter, SEAM);
   const log = join(base, "mcp.log");
   writeFileSync(log, "");
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), ORKA_T3_ADAPTER: adapter, T3_FAKE_MCP_LOG: log, ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND", "ORCA_BACKEND", "T3CODE_THREAD_ID", "ORKA_WORKER"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), OXAGENT_T3_ADAPTER: adapter, T3_FAKE_MCP_LOG: log, OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND", "T3CODE_THREAD_ID", "OXAGENT_WORKER"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  assert.equal(orka(["init"]).status, 0);
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  assert.equal(oxagent(["init"]).status, 0);
   const tools = () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-  const jobOf = (id) => JSON.parse(readFileSync(join(repo, ".orka", "jobs", `${id}.json`), "utf8"));
-  return { repo, orka, tools, jobOf };
+  const jobOf = (id) => JSON.parse(readFileSync(join(repo, ".0xagent", "jobs", `${id}.json`), "utf8"));
+  return { repo, oxagent, tools, jobOf };
 }
 
 test("new -> run -> worker -> steer -> done on the real t3 adapter (fake MCP client)", () => {
   const t = scratch();
-  const made = t.orka(["new", "--title", "real adapter", "--goal", "g", "--no-gate", "--backend", "t3"]);
+  const made = t.oxagent(["new", "--title", "real adapter", "--goal", "g", "--no-gate", "--backend", "t3"]);
   assert.equal(made.status, 0, made.stderr);
   const id = made.stdout.trim();
-  const run = t.orka(["run", id]);
+  const run = t.oxagent(["run", id]);
   assert.equal(run.status, 0, run.stderr);
   const job = t.jobOf(id);
   assert.equal(job.t3.projectId, "proj-real");
@@ -77,12 +77,12 @@ test("new -> run -> worker -> steer -> done on the real t3 adapter (fake MCP cli
   assert.ok(pre.includes("*"), "allow-all hook on *");
   assert.ok(pre.some((m) => /Edit/.test(m)), "lead guard on Edit|Write");
   assert.ok(existsSync(join(job.worktree, ".claude", "skills", "handoff", "SKILL.md")), "handoff skill copied");
-  const w = t.orka(["worker", "--job", id, "--name", "builder", "--task", "SCOPE: a ACCEPTANCE: b"]);
+  const w = t.oxagent(["worker", "--job", id, "--name", "builder", "--task", "SCOPE: a ACCEPTANCE: b"]);
   assert.equal(w.status, 0, w.stderr);
   assert.equal(t.jobOf(id).workers[0].threadId, "mcp:t2");
-  const steer = t.orka(["steer", id, "--to", "builder", "faster"]);
+  const steer = t.oxagent(["steer", id, "--to", "builder", "faster"]);
   assert.equal(steer.status, 0, steer.stderr);
-  const done = t.orka(["done", id, "--give-up", "scratch"]);
+  const done = t.oxagent(["done", id, "--give-up", "scratch"]);
   assert.equal(done.status, 0, done.stderr);
   const calls = t.tools();
   const launches = calls.filter((c) => c.name === "t3_thread_launch");

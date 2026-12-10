@@ -4,9 +4,9 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { enqueue, guardLimits, guardVerdict, liveQueue, memAvailableMb, memPressure, orkaPaneCount, orkaPanes, swapTotalMb, DEFAULT_LIMITS } from "../lib/guard.mjs";
+import { enqueue, guardLimits, guardVerdict, liveQueue, memAvailableMb, memPressure, oxagentPaneCount, oxagentPanes, swapTotalMb, DEFAULT_LIMITS } from "../lib/guard.mjs";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 test("guardLimits: defaults, config, env override, off", () => {
   const none = () => undefined;
@@ -36,7 +36,7 @@ test("guardVerdict: memory and panes; an unknown reading never blocks", () => {
 });
 
 test("swapTotalMb and memPressure read meminfo and PSI; null when missing", () => {
-  const dir = mkdtempSync(join(tmpdir(), "orka-guard-psi-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-guard-psi-"));
   writeFileSync(join(dir, "meminfo"), "MemTotal: 8000000 kB\nSwapTotal:       2097152 kB\n");
   mkdirSync(join(dir, "pressure"));
   writeFileSync(join(dir, "pressure", "memory"), "some avg10=3.25 avg60=1.00 avg300=0.10 total=1\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=1\n");
@@ -48,7 +48,7 @@ test("swapTotalMb and memPressure read meminfo and PSI; null when missing", () =
 });
 
 test("memAvailableMb reads meminfo; the queue is oldest first and drops dead waiters", () => {
-  const dir = mkdtempSync(join(tmpdir(), "orka-guard-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-guard-"));
   writeFileSync(join(dir, "meminfo"), "MemTotal: 8000000 kB\nMemAvailable:    2097152 kB\n");
   assert.equal(memAvailableMb(dir), 2048);
   assert.equal(memAvailableMb(join(dir, "nope")), null);
@@ -72,25 +72,26 @@ function fakeProcs(root, procs) {
   }
 }
 
-test("orkaPaneCount counts only ORKA_JOB-tagged pane shells, once per pane", () => {
-  const dir = mkdtempSync(join(tmpdir(), "orka-guard-proc-"));
+test("oxagentPaneCount counts only OXAGENT_JOB-tagged pane shells, once per pane", () => {
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-guard-proc-"));
   fakeProcs(dir, {
     10: { ppid: 1, cmdline: "/home/x/.local/bin/herdr server" },
-    11: { ppid: 10, cmdline: "/bin/bash", env: { ORKA_JOB: "j1" } },
-    12: { ppid: 11, cmdline: "claude --model opus", env: { ORKA_JOB: "j1" } },
-    13: { ppid: 10, cmdline: "/bin/bash", env: { ORCA_JOB: "old", ORCA_WORKER: "w" } },
+    11: { ppid: 10, cmdline: "/bin/bash", env: { OXAGENT_JOB: "j1" } },
+    12: { ppid: 11, cmdline: "claude --model opus", env: { OXAGENT_JOB: "j1" } },
+    13: { ppid: 10, cmdline: "/bin/bash", env: { OXAGENT_JOB: "j2", OXAGENT_WORKER: "w" } },
+    17: { ppid: 10, cmdline: "/bin/bash", env: { ORKA_JOB: "old" } },
     14: { ppid: 10, cmdline: "/bin/bash", env: { HOME: "/home/x" } },
     15: { ppid: 14, cmdline: "claude", env: { HOME: "/home/x" } },
-    16: { ppid: 1, cmdline: "agent-browser-chrome", env: { ORKA_JOB: "j1" } },
+    16: { ppid: 1, cmdline: "agent-browser-chrome", env: { OXAGENT_JOB: "j1" } },
   });
-  assert.equal(orkaPaneCount(dir), 2, "two tagged panes; Olaf's own pane and a detached tagged browser do not count");
-  assert.equal(orkaPaneCount(join(dir, "nope")), null);
+  assert.equal(oxagentPaneCount(dir), 2, "two tagged panes; Olaf's own pane, an old ORKA_JOB pane and a detached tagged browser do not count");
+  assert.equal(oxagentPaneCount(join(dir, "nope")), null);
   rmSync(dir, { recursive: true, force: true });
 });
 
-// orka worker against a herdr stub; memory comes from a fake meminfo (ORKA_PROC_ROOT).
+// 0xagent worker against a herdr stub; memory comes from a fake meminfo (OXAGENT_PROC_ROOT).
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-guard-cli-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-guard-cli-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -111,68 +112,68 @@ esac
   execFileSync("git", ["init", "-q"], { cwd: repo });
   const meminfo = (mb) => writeFileSync(join(proc, "meminfo"), `MemAvailable: ${mb * 1024} kB\n`);
   meminfo(4096);
-  // One orka pane and one of Olaf's own panes: the guard counts 1.
+  // One 0xagent pane and one of Olaf's own panes: the guard counts 1.
   fakeProcs(proc, {
     10: { ppid: 1, cmdline: "herdr server" },
-    11: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j" } },
+    11: { ppid: 10, cmdline: "bash", env: { OXAGENT_JOB: "j" } },
     12: { ppid: 10, cmdline: "bash" },
   });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_PROMPT_POLL_MS: "50", ORKA_PROC_ROOT: proc, ORKA_GUARD_POLL: "0.2s" };
-  const orka = (args, extra = {}) => spawnSync("timeout", ["60", process.execPath, ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
-  orka(["init"]);
-  const id = orka(["new", "--kind", "pi", "--title", "g", "--goal", "g", "--no-gate"]).stdout.trim();
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_PROMPT_POLL_MS: "50", OXAGENT_PROC_ROOT: proc, OXAGENT_GUARD_POLL: "0.2s" };
+  const oxagent = (args, extra = {}) => spawnSync("timeout", ["60", process.execPath, OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
+  oxagent(["init"]);
+  const id = oxagent(["new", "--kind", "pi", "--title", "g", "--goal", "g", "--no-gate"]).stdout.trim();
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   Object.assign(job, { status: "running", pane: "p-1", agent: "orch", worktree: join(repo, "wt") });
   writeFileSync(path, JSON.stringify(job));
-  const decisions = () => readFileSync(join(repo, ".orka", "jobs", id, "decisions.tsv"), "utf8");
-  return { repo, id, orka, env, meminfo, decisions };
+  const decisions = () => readFileSync(join(repo, ".0xagent", "jobs", id, "decisions.tsv"), "utf8");
+  return { repo, id, oxagent, env, meminfo, decisions };
 }
 
 const TASK = "SCOPE: a ACCEPTANCE: b";
 
 test("a worker start past the memory limit queues, then gives up and logs it", () => {
   const t = scratch();
-  const r = t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { ORKA_MIN_MEM_MB: "999999", ORKA_GUARD_WAIT: "1s" });
+  const r = t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { OXAGENT_MIN_MEM_MB: "999999", OXAGENT_GUARD_WAIT: "1s" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /memory guard: MemAvailable 4096MB - 600MB for one more pane < 999999MB; builder w1 queued/);
   assert.match(r.stderr, /w1 not started after [0-9]+s/);
   const log = t.decisions();
   assert.match(log, /memory-guard\tqueued builder w1\tMemAvailable 4096MB - 600MB for one more pane < 999999MB\t.*\twaiting/);
   assert.match(log, /memory-guard\tdid not start builder w1 after [0-9]+s\t.*\tnot started/);
-  assert.equal(t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK]).status, 0, "room: starts at once");
+  assert.equal(t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", TASK]).status, 0, "room: starts at once");
 });
 
 test("memory pressure over the limit queues a worker start; status shows the pressure", () => {
   const t = scratch();
-  const proc = t.env.ORKA_PROC_ROOT;
+  const proc = t.env.OXAGENT_PROC_ROOT;
   mkdirSync(join(proc, "pressure"), { recursive: true });
   writeFileSync(join(proc, "pressure", "memory"), "some avg10=42.00 avg60=20.00 avg300=5.00 total=1\n");
-  assert.match(t.orka(["status", t.id]).stdout, /host: memory 4096MB available \(pressure 42%\), live panes 1/);
-  const r = t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { ORKA_GUARD_WAIT: "1s" });
+  assert.match(t.oxagent(["status", t.id]).stdout, /host: memory 4096MB available \(pressure 42%\), live panes 1/);
+  const r = t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { OXAGENT_GUARD_WAIT: "1s" });
   assert.equal(r.status, 1);
   assert.match(r.stderr, /memory guard: memory pressure 42% > 10%; builder w1 queued/);
   assert.match(t.decisions(), /memory-guard\tqueued builder w1\tmemory pressure 42% > 10%\t.*pressure 42%\/10%\twaiting/);
-  assert.equal(t.orka(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { ORKA_MAX_MEM_PSI: "0" }).status, 0, "0 turns the check off");
+  assert.equal(t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", TASK], { OXAGENT_MAX_MEM_PSI: "0" }).status, 0, "0 turns the check off");
 });
 
 test("a queued worker shows in status and starts once memory frees up", async () => {
   const t = scratch();
   t.meminfo(200);
-  const child = spawn(process.execPath, [ORKA, "worker", "--job", t.id, "--name", "w1", "--task", TASK, "--cwd", t.repo], { env: { ...t.env, ORKA_GUARD_WAIT: "30s" } });
+  const child = spawn(process.execPath, [OXAGENT, "worker", "--job", t.id, "--name", "w1", "--task", TASK, "--cwd", t.repo], { env: { ...t.env, OXAGENT_GUARD_WAIT: "30s" } });
   let err = "";
   child.stderr.on("data", (d) => (err += d));
   const exited = new Promise((res) => child.on("exit", res));
   for (let i = 0; i < 100 && !err.includes("queued"); i++) await new Promise((r) => setTimeout(r, 50));
-  const status = t.orka(["status", t.id]).stdout;
+  const status = t.oxagent(["status", t.id]).stdout;
   assert.match(status, /host: memory 200MB available, live panes 1, queue 1 \(guard: min 1024MB, 600MB per pane, max 40 panes\)/);
   assert.match(status, new RegExp(`queued: ${t.id} w1 \\(builder\\) since `));
-  assert.match(t.orka(["status"]).stdout, /queue 1/);
+  assert.match(t.oxagent(["status"]).stdout, /queue 1/);
   t.meminfo(4096);
   assert.equal(await exited, 0, err);
   assert.match(err, /memory guard: room again after [0-9]+s; starting w1/);
   assert.match(t.decisions(), /memory-guard\tstarted builder w1 after [0-9]+s\troom again\t.*\tstarted/);
-  assert.match(t.orka(["status"]).stdout, /queue 0/);
+  assert.match(t.oxagent(["status"]).stdout, /queue 0/);
 });
 
 test("defaults: maxPanes 40, perPaneMb 600; perPaneMb from config and env", () => {
@@ -198,26 +199,26 @@ test("guardVerdict: memory is primary; one more pane must not cross the floor; c
   assert.equal(guardVerdict({ availableMb: null, panes: null }, limits).ok, true);
 });
 
-test("orkaPanes reads job and worker; orkaPaneCount skips done panes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "orka-guard-panes-"));
+test("oxagentPanes reads job and worker; oxagentPaneCount skips done panes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-guard-panes-"));
   fakeProcs(dir, {
     10: { ppid: 1, cmdline: "herdr server" },
-    11: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j", ORKA_WORKER: "w1" } },
-    12: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j", ORKA_WORKER: "w2" } },
-    13: { ppid: 10, cmdline: "bash", env: { ORKA_JOB: "j" } },
-    14: { ppid: 10, cmdline: "bash", env: { ORCA_JOB: "old", ORCA_WORKER: "x" } },
+    11: { ppid: 10, cmdline: "bash", env: { OXAGENT_JOB: "j", OXAGENT_WORKER: "w1" } },
+    12: { ppid: 10, cmdline: "bash", env: { OXAGENT_JOB: "j", OXAGENT_WORKER: "w2" } },
+    13: { ppid: 10, cmdline: "bash", env: { OXAGENT_JOB: "j" } },
+    14: { ppid: 10, cmdline: "bash", env: { OXAGENT_JOB: "old", OXAGENT_WORKER: "x" } },
     15: { ppid: 10, cmdline: "bash", env: { HOME: "/h" } },
   });
   const byPid = (a, b) => a.pid - b.pid;
-  assert.deepEqual(orkaPanes(dir).sort(byPid), [
+  assert.deepEqual(oxagentPanes(dir).sort(byPid), [
     { pid: 11, job: "j", worker: "w1" },
     { pid: 12, job: "j", worker: "w2" },
     { pid: 13, job: "j", worker: null },
     { pid: 14, job: "old", worker: "x" },
   ]);
-  assert.equal(orkaPanes(join(dir, "nope")), null);
-  assert.equal(orkaPaneCount(dir), 4, "no isDone counts all");
-  assert.equal(orkaPaneCount(dir, { isDone: ({ job, worker }) => job === "j" && worker === "w1" }), 3);
-  assert.equal(orkaPaneCount(join(dir, "nope"), { isDone: () => true }), null);
+  assert.equal(oxagentPanes(join(dir, "nope")), null);
+  assert.equal(oxagentPaneCount(dir), 4, "no isDone counts all");
+  assert.equal(oxagentPaneCount(dir, { isDone: ({ job, worker }) => job === "j" && worker === "w1" }), 3);
+  assert.equal(oxagentPaneCount(join(dir, "nope"), { isDone: () => true }), null);
   rmSync(dir, { recursive: true, force: true });
 });

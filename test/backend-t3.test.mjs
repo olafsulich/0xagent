@@ -204,19 +204,19 @@ test("the adapter source has no thread delete and no project remove", () => {
 });
 
 test("openGroup: project add, settings hooks, exclude file, handoff skill", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "orka-t3-open-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-t3-open-"));
   try {
     const wt = join(dir, "wt");
     mkdirSync(wt);
     assert.equal(spawnSync("git", ["init", "-q"], { cwd: wt }).status, 0);
-    const jobDir = join(dir, ".orka", "jobs", "job1");
+    const jobDir = join(dir, ".0xagent", "jobs", "job1");
     mkdirSync(jobDir, { recursive: true });
     const added = [];
     const { fake, bk } = await setup({}, { cli: { projectAdd: async (p, o) => { added.push([p, o.title]); return { id: "proj-9" }; } } });
     fake.close();
-    const r = await bk.openGroup({ worktree: wt, jobDir, jobId: "job1", title: "orka job1" });
+    const r = await bk.openGroup({ worktree: wt, jobDir, jobId: "job1", title: "0xagent job1" });
     assert.deepEqual(r, { projectId: "proj-9" });
-    assert.deepEqual(added, [[wt, "orka job1"]]);
+    assert.deepEqual(added, [[wt, "0xagent job1"]]);
     const settings = JSON.parse(readFileSync(join(wt, ".claude", "settings.local.json"), "utf8"));
     const pre = settings.hooks.PreToolUse;
     const allow = pre.find((e) => e.matcher === "*");
@@ -257,7 +257,7 @@ test("reachable reports the cli probe", async () => {
 
 // D1 fallback: the credential file is the real one, read from a tmp XDG_STATE_HOME.
 async function credSetup(contents) {
-  const dir = mkdtempSync(join(tmpdir(), "orka-t3fb-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-t3fb-"));
   const env = { XDG_STATE_HOME: dir };
   if (contents !== null) {
     const { fullAccessPath } = await import("../lib/t3/cli.mjs");

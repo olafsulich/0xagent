@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { orkaPaneCount } from "../lib/guard.mjs";
+import { oxagentPaneCount } from "../lib/guard.mjs";
 import { paneIsDone, recordedLivePanes, workerFinished } from "../lib/hygiene.mjs";
 import { fakePaneProcess, makeJob, scratch } from "./fixtures/hygiene-fakes.mjs";
 
@@ -45,8 +45,8 @@ test("the pane count drops finished workers and the panes of a done job, and kee
   fakePaneProcess(proc, 13, { job: "dn" });
   fakePaneProcess(proc, 14, { job: "dn", worker: "w1" });
   fakePaneProcess(proc, 15, { job: "elsewhere" });
-  assert.equal(orkaPaneCount(proc), 6, "without isDone every pane counts");
-  const counted = orkaPaneCount(proc, { isDone: (p) => paneIsDone(p, { jobs, live: LIVE, workerState: state }) });
+  assert.equal(oxagentPaneCount(proc), 6, "without isDone every pane counts");
+  const counted = oxagentPaneCount(proc, { isDone: (p) => paneIsDone(p, { jobs, live: LIVE, workerState: state }) });
   assert.equal(counted, 3, "run orchestrator, working worker, unknown job");
 });
 
@@ -58,7 +58,7 @@ test("the fallback without /proc applies the same rule to the job records", () =
   assert.equal(recordedLivePanes(records, { live: LIVE, workerState: state }), 2, "orchestrator and the working worker");
 });
 
-test("orka status counts live panes without finished workers or done jobs", () => {
+test("0xagent status counts live panes without finished workers or done jobs", () => {
   const t = scratch();
   const run = makeJob(t, "running", { workers: [{ name: "busy", pane: "p1", role: "builder" }, { name: "fin", pane: "p2", role: "builder", result: join(t.base, "fin.json") }] });
   const dn = makeJob(t, "done");
@@ -68,7 +68,7 @@ test("orka status counts live panes without finished workers or done jobs", () =
   fakePaneProcess(t.proc, 11, { job: run.id, worker: "busy" });
   fakePaneProcess(t.proc, 12, { job: run.id, worker: "fin" });
   fakePaneProcess(t.proc, 13, { job: dn.id });
-  const r = t.orka(["status"]);
+  const r = t.oxagent(["status"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /live panes 2\b/);
 });

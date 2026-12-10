@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Put orka on PATH: symlink <dir>/orka -> <repo>/bin/orka.mjs and the transition alias
-# <dir>/orca -> <repo>/bin/orca.mjs. Idempotent. Usage: scripts/install.sh [dir]
-# (dir defaults to $ORKA_BIN_DIR, then $HOME/bin). Never overwrites a regular file.
+# Put 0xagent on PATH: symlink <dir>/0xagent -> <repo>/bin/0xagent.mjs. Idempotent. Usage: scripts/install.sh [dir]
+# (dir defaults to $OXAGENT_BIN_DIR, then $HOME/bin). Never overwrites a regular file.
 set -euo pipefail
 
 # Resolve this script's real location, following symlinks, so it works from any cwd.
@@ -15,12 +14,12 @@ while [ -L "$src" ]; do
 done
 repo="$(cd -P "$(dirname "$src")/.." && pwd)"
 
-dir="${1:-${ORKA_BIN_DIR:-$HOME/bin}}"
+dir="${1:-${OXAGENT_BIN_DIR:-$HOME/bin}}"
 mkdir -p "$dir"
 dir="$(cd -P "$dir" && pwd)"
 
-names=(orka orca)
-targets=("$repo/bin/orka.mjs" "$repo/bin/orca.mjs")
+names=(0xagent)
+targets=("$repo/bin/0xagent.mjs")
 
 # Check every destination before changing anything, so a refusal leaves no half install.
 for i in "${!names[@]}"; do
@@ -66,5 +65,5 @@ if [ "$on_path" = 0 ]; then
   } >&2
 fi
 
-resolved="$(cd -P "$(dirname "$repo/bin/orka.mjs")" && pwd)/orka.mjs"
-echo "orka: $dir/orka -> $resolved"
+resolved="$(cd -P "$(dirname "$repo/bin/0xagent.mjs")" && pwd)/0xagent.mjs"
+echo "0xagent: $dir/0xagent -> $resolved"

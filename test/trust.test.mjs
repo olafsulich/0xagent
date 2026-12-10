@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
-const DIALOG = `Accessing workspace:\\n\\n /tmp/x/.orka/worktrees/j\\n\\n Quick safety check: Is this a project you created or one you trust? (Like your own code)\\n\\n ❯ No, exit\\n   Yes, I trust this folder\\n\\n Enter to confirm · Esc to cancel`;
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
+const DIALOG = `Accessing workspace:\\n\\n /tmp/x/.0xagent/worktrees/j\\n\\n Quick safety check: Is this a project you created or one you trust? (Like your own code)\\n\\n ❯ No, exit\\n   Yes, I trust this folder\\n\\n Enter to confirm · Esc to cancel`;
 
 // herdr stub. Knobs (files in the box): start-ok (agent start succeeds), dialog (pane read shows the
 // trust dialog), blocked (agent start says "already used ... status=Blocked").
 function scratch(knobs = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-trust-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-trust-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -38,50 +38,50 @@ esac
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_READY_WAIT_MS: "1000", ORKA_PROMPT_WAIT_MS: "500" };
-  delete env.ORKA_JOB;
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  orka(["init"]);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_READY_WAIT_MS: "1000", OXAGENT_PROMPT_WAIT_MS: "500" };
+  delete env.OXAGENT_JOB;
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  oxagent(["init"]);
   const calls = () => readFileSync(log, "utf8").split("\n").filter(Boolean);
   const set = (k, on = true) => (on ? writeFileSync(join(base, k), "") : rmSync(join(base, k), { force: true }));
-  return { base, repo, orka, calls, set };
+  return { base, repo, oxagent, calls, set };
 }
 
-test("orka run in a repo Claude has not trusted fails at once with the repo path and the manual fix, no retry, no 'already used'", () => {
+test("0xagent run in a repo Claude has not trusted fails at once with the repo path and the manual fix, no retry, no 'already used'", () => {
   const t = scratch({ dialog: true });
-  const id = t.orka(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
-  const r = t.orka(["run", id]);
+  const id = t.oxagent(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
+  const r = t.oxagent(["run", id]);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /the orchestrator did not start: Claude Code is waiting on its folder-trust dialog in pane p-root\./);
   assert.match(r.stderr, new RegExp(`Claude has not trusted ${t.repo} yet`));
   assert.match(r.stderr, new RegExp(`One-time fix, by hand: cd ${t.repo} && claude, choose "Yes, I trust this folder", then /exit`));
-  assert.match(r.stderr, /orka does not accept the dialog for you/);
+  assert.match(r.stderr, /0xagent does not accept the dialog for you/);
   assert.doesNotMatch(r.stderr, /already used/);
   assert.equal(t.calls().filter((c) => c.startsWith("herdr agent start")).length, 1, "no second start into the dialog");
   assert.ok(!t.calls().some((c) => /send-keys/.test(c)), "the dialog is never answered");
-  const job = JSON.parse(readFileSync(join(t.repo, ".orka", "jobs", `${id}.json`), "utf8"));
+  const job = JSON.parse(readFileSync(join(t.repo, ".0xagent", "jobs", `${id}.json`), "utf8"));
   assert.equal(job.status, "failed");
   assert.match(job.stopReason, /folder-trust dialog/);
 });
 
 test("a start herdr reports as fine but whose pane shows the dialog fails fast too", () => {
   const t = scratch({ dialog: true, "start-ok": true });
-  const id = t.orka(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
-  const r = t.orka(["run", id]);
+  const id = t.oxagent(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
+  const r = t.oxagent(["run", id]);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /folder-trust dialog in pane p-root/);
   assert.ok(!t.calls().some((c) => c.startsWith("herdr agent prompt")), "no prompt sent into the dialog");
 });
 
-test("orka worker: the trust dialog in the new pane is named, and that pane is closed", () => {
+test("0xagent worker: the trust dialog in the new pane is named, and that pane is closed", () => {
   const t = scratch({ "start-ok": true });
-  const id = t.orka(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
-  const path = join(t.repo, ".orka", "jobs", `${id}.json`);
+  const id = t.oxagent(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
+  const path = join(t.repo, ".0xagent", "jobs", `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   Object.assign(job, { status: "running", pane: "p-root", agent: "orch", worktree: t.repo, workerModel: "haiku" });
   writeFileSync(path, JSON.stringify(job));
   t.set("dialog");
-  const r = t.orka(["worker", "--job", id, "--name", "builder", "--task", "SCOPE: a ACCEPTANCE: b"]);
+  const r = t.oxagent(["worker", "--job", id, "--name", "builder", "--task", "SCOPE: a ACCEPTANCE: b"]);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /worker builder did not start: Claude Code is waiting on its folder-trust dialog in pane p-split/);
   assert.ok(t.calls().includes("herdr pane close p-split"));
@@ -89,8 +89,8 @@ test("orka worker: the trust dialog in the new pane is named, and that pane is c
 
 test("'already used ... status=Blocked' without a visible dialog is explained, not left as a name clash", () => {
   const t = scratch({ blocked: true });
-  const id = t.orka(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
-  const r = t.orka(["run", id]);
+  const id = t.oxagent(["new", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
+  const r = t.oxagent(["run", id]);
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /already used/);
   assert.match(r.stderr, /The agent under that name is blocked on a dialog in its pane, not a name clash/);
@@ -98,8 +98,8 @@ test("'already used ... status=Blocked' without a visible dialog is explained, n
 
 test("a pi job never reads the pane for Claude's dialog", () => {
   const t = scratch({ dialog: true, "start-ok": true });
-  const id = t.orka(["new", "--kind", "pi", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
-  const r = t.orka(["run", id]);
+  const id = t.oxagent(["new", "--kind", "pi", "--title", "t", "--goal", "g", "--no-gate"]).stdout.trim();
+  const r = t.oxagent(["run", id]);
   assert.doesNotMatch(r.stderr, /folder-trust/);
   assert.ok(!t.calls().some((c) => c.startsWith("herdr pane read p-root --source recent")), "no trust probe for pi");
 });

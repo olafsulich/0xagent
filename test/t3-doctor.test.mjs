@@ -30,7 +30,7 @@ async function fakeServer(tools = doctor.T3_REQUIRED_TOOLS) {
 }
 
 function envWith(cred) {
-  const dir = mkdtempSync(join(tmpdir(), "orka-t3doc-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-t3doc-"));
   const env = { ...process.env, XDG_STATE_HOME: dir, T3_FAKE_TOKEN: TOKEN };
   if (cred) {
     const file = fullAccessPath(env);
@@ -57,13 +57,13 @@ test("t3 doctor: all green with a valid full-access credential", async () => {
   }
 });
 
-test("t3 doctor: server down fails t3 mcp without telling orka to start it", async () => {
+test("t3 doctor: server down fails t3 mcp without telling 0xagent to start it", async () => {
   const srv = await fakeServer();
   const url = srv.url;
   await srv.close();
   const got = by(await run(envWith(null), url));
   assert.equal(got["t3 mcp"].status, "fail");
-  assert.match(got["t3 mcp"].fix, /orka never starts, restarts or installs/);
+  assert.match(got["t3 mcp"].fix, /0xagent never starts, restarts or installs/);
   assert.equal(got["t3 tools"].status, "warn");
   assert.match(got["t3 tools"].detail, /skipped/);
 });
@@ -122,27 +122,27 @@ test("t3 doctor: a missing t3 binary fails version and service status, and a hun
   }
 });
 
-test("orka doctor CLI: ORKA_T3_BIN empty prints no t3 lines even with a t3 on PATH; a fake bin probes only the configured fake server", async () => {
+test("0xagent doctor CLI: OXAGENT_T3_BIN empty prints no t3 lines even with a t3 on PATH; a fake bin probes only the configured fake server", async () => {
   const { execFileSync, spawn, spawnSync } = await import("node:child_process");
-  const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
-  const repo = mkdtempSync(join(tmpdir(), "orka-t3cli-"));
+  const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "0xagent-t3cli-"));
   execFileSync("git", ["init", "-q", "-b", "main", repo], { env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null" } });
   const base = { ...process.env, PATH: `${join(import.meta.dirname, "fixtures", "t3-fake")}:${process.env.PATH}`, XDG_STATE_HOME: join(repo, "state") };
-  spawnSync(process.execPath, [ORKA, "init", "--cwd", repo], { encoding: "utf8", env: base });
+  spawnSync(process.execPath, [OXAGENT, "init", "--cwd", repo], { encoding: "utf8", env: base });
   const srv = await fakeServer();
   try {
-    const cfg = join(repo, ".orka", "config.json");
+    const cfg = join(repo, ".0xagent", "config.json");
     writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), t3: { url: srv.url } }));
-    const orka = (env) => new Promise((resolve) => {
-      const child = spawn(process.execPath, [ORKA, "doctor", "--cwd", repo], { env });
+    const oxagent = (env) => new Promise((resolve) => {
+      const child = spawn(process.execPath, [OXAGENT, "doctor", "--cwd", repo], { env });
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       child.on("close", () => resolve(out));
     });
-    const off = await orka({ ...base, ORKA_T3_BIN: "" });
+    const off = await oxagent({ ...base, OXAGENT_T3_BIN: "" });
     assert.ok(!/\bt3 (version|mcp|token|tools|credential)/.test(off), "disabled: no t3 line");
     assert.deepEqual(srv.hits, [], "disabled: the server was never touched");
-    const on = await orka({ ...base, ORKA_T3_BIN: FAKE_T3, T3_FAKE_TOKEN: TOKEN });
+    const on = await oxagent({ ...base, OXAGENT_T3_BIN: FAKE_T3, T3_FAKE_TOKEN: TOKEN });
     assert.match(on, /t3 version: 0\.0\.0-fake/);
     assert.match(on, /ok {4}t3 mcp: .*reachable/);
     assert.match(on, /ok {4}t3 tools: all 8 required tools/);

@@ -1,7 +1,8 @@
 node_modules/
 .DS_Store
 
-# orca (old name of orka): job state, worktrees, and secrets
+# 0xagent: job state, worktrees, and secrets
+.0xagent/
+# state dirs from before the rename (orca, then orka); 0xagent does not read them
 .orca/
-# orka: job state, worktrees, and secrets (.orca/ above is the pre-rename name; this repo still uses it)
 .orka/

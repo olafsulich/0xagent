@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // A real repo with a linked job worktree, herdr and claude stubbed on PATH. Gates are off so a
 // verifier start goes straight to its pane.
 function scratch({ kind = "claude", config = { gates: false } } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-verifier-lock-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-verifier-lock-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -40,34 +40,34 @@ echo "  --model <model>   Model alias (e.g. 'sonnet' or 'opus') or full name."
   writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "node -e 0" } }));
   g(["add", "-A"]);
   g(["commit", "-qm", "base"]);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROMPT_POLL_MS: "50" };
-  const orka = (args) => spawnSync("timeout", ["120", process.execPath, ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  orka(["init"]);
-  const cfgPath = join(repo, ".orka", "config.json");
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_PROMPT_POLL_MS: "50" };
+  const oxagent = (args) => spawnSync("timeout", ["120", process.execPath, OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  oxagent(["init"]);
+  const cfgPath = join(repo, ".0xagent", "config.json");
   writeFileSync(cfgPath, JSON.stringify({ ...JSON.parse(readFileSync(cfgPath, "utf8")), ...config }));
-  const id = orka(["new", "--kind", kind, "--title", "lock", "--goal", "g", "--no-gate"]).stdout.trim();
-  const wt = join(repo, ".orka", "worktrees", id);
-  g(["worktree", "add", "-q", "-b", `orka/${id}`, wt, "HEAD"]);
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
+  const id = oxagent(["new", "--kind", kind, "--title", "lock", "--goal", "g", "--no-gate"]).stdout.trim();
+  const wt = join(repo, ".0xagent", "worktrees", id);
+  g(["worktree", "add", "-q", "-b", `0xagent/${id}`, wt, "HEAD"]);
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   writeFileSync(path, JSON.stringify({ ...read(), status: "running", pane: "p-1", agent: "orch", worktree: wt, baseCommit: g(["rev-parse", "HEAD"]) }));
-  const dir = join(repo, ".orka", "jobs", id);
+  const dir = join(repo, ".0xagent", "jobs", id);
   const writeResult = (body) => {
     mkdirSync(join(dir, "results"), { recursive: true });
     writeFileSync(join(dir, "results", "verifier.json"), JSON.stringify({ name: "verifier", role: "verifier", round: 1, summary: "s", ...body }));
   };
-  const checks = (...steps) => writeFileSync(join(wt, "orka.verify.json"), JSON.stringify({ steps }));
-  const verifier = () => orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "GOAL: x\nACCEPTANCE: it works"]);
-  const builder = () => orka(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x. SCOPE: a. ACCEPTANCE: b."]);
+  const checks = (...steps) => writeFileSync(join(wt, "0xagent.verify.json"), JSON.stringify({ steps }));
+  const verifier = () => oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "GOAL: x\nACCEPTANCE: it works"]);
+  const builder = () => oxagent(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x. SCOPE: a. ACCEPTANCE: b."]);
   const status = (name, value) => writeFileSync(join(base, `status-${name}`), value);
   const calls = () => readFileSync(log, "utf8");
-  return { repo, wt, id, dir, orka, status, calls, read, writeResult, checks, verifier, builder, ctx: join(dir, "context") };
+  return { repo, wt, id, dir, oxagent, status, calls, read, writeResult, checks, verifier, builder, ctx: join(dir, "context") };
 }
 
 const OPEN = ["open", "http://127.0.0.1:29980/"];
 const H1 = { visible: "h1" };
 const READY = { text: "h1", includes: "Ready" };
-const PASS = { verdict: "pass", failures: [], checks: [{ name: "orka verify", outcome: "pass" }] };
+const PASS = { verdict: "pass", failures: [], checks: [{ name: "0xagent verify", outcome: "pass" }] };
 
 test("a claude verifier pane gets its own settings file with the --verifier PreToolUse guard", () => {
   const t = scratch();
@@ -115,7 +115,7 @@ test("the verifier start snapshots the checks file for its round", () => {
   assert.equal(t.verifier().status, 0);
   const snap = JSON.parse(readFileSync(join(t.dir, "verify-snapshot.round-1.json"), "utf8"));
   assert.equal(snap.round, 1);
-  assert.equal(snap.path, join(t.wt, "orka.verify.json"));
+  assert.equal(snap.path, join(t.wt, "0xagent.verify.json"));
   assert.deepEqual(JSON.parse(snap.content), { steps: [OPEN, H1] });
 });
 
@@ -125,14 +125,14 @@ test("a round that drops a check fails with failure checks-ratchet, whatever the
   assert.equal(t.verifier().status, 0);
   t.checks(OPEN, READY); // the verifier removed { visible: "h1" }
   t.writeResult(PASS);
-  const status = t.orka(["status", t.id]);
+  const status = t.oxagent(["status", t.id]);
   assert.equal(status.status, 0, status.stderr);
   const v = t.read().verifier;
   assert.equal(v.verdict, "fail");
   assert.deepEqual(v.history.at(-1).failing, ["checks-ratchet"]);
   assert.match(status.stdout, /verifier: fail, round 1/);
-  const digest = t.orka(["digest", t.id]).stdout;
-  assert.match(digest, /blocking: checks-ratchet: orka\.verify\.json weakened during verifier round 1: .*step 2 dropped or loosened: \{"visible":"h1"\}/);
+  const digest = t.oxagent(["digest", t.id]).stdout;
+  assert.match(digest, /blocking: checks-ratchet: 0xagent\.verify\.json weakened during verifier round 1: .*step 2 dropped or loosened: \{"visible":"h1"\}/);
 });
 
 test("a round that only adds a check keeps its pass", () => {
@@ -141,7 +141,7 @@ test("a round that only adds a check keeps its pass", () => {
   assert.equal(t.verifier().status, 0);
   t.checks(OPEN, H1, READY);
   t.writeResult(PASS);
-  assert.equal(t.orka(["status", t.id]).status, 0);
+  assert.equal(t.oxagent(["status", t.id]).status, 0);
   const v = t.read().verifier;
   assert.equal(v.verdict, "pass");
   assert.deepEqual(v.history.at(-1).failing, []);
@@ -152,7 +152,7 @@ test("a round may author the checks file when none existed", () => {
   assert.equal(t.verifier().status, 0);
   t.checks(OPEN, H1);
   t.writeResult(PASS);
-  t.orka(["status", t.id]);
+  t.oxagent(["status", t.id]);
   assert.equal(t.read().verifier.verdict, "pass");
 });
 
@@ -161,9 +161,9 @@ test("verify: false skips the ratchet (no snapshot)", () => {
   t.checks(OPEN, H1);
   assert.equal(t.verifier().status, 0);
   assert.equal(existsSync(join(t.dir, "verify-snapshot.round-1.json")), false);
-  rmSync(join(t.wt, "orka.verify.json"));
+  rmSync(join(t.wt, "0xagent.verify.json"));
   t.writeResult(PASS);
-  t.orka(["status", t.id]);
+  t.oxagent(["status", t.id]);
   assert.equal(t.read().verifier.verdict, "pass");
 });
 
@@ -175,13 +175,13 @@ test("the wake for a weakened round tells the orchestrator verdict fail and name
   t.writeResult({ ...PASS, summary: "all green" });
   t.status("verifier", "done");
   t.status("orch", "idle");
-  const r = t.orka(["wake", t.id]);
+  const r = t.oxagent(["wake", t.id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /wake verifier: wake sent/);
   const log = t.calls();
   const wake = log.slice(log.indexOf("herdr agent prompt orch "));
-  assert.match(wake, /orka wake: verifier verifier finished \(verdict fail, 1 blocking failure\(s\)\)/);
-  assert.match(wake, /checks-ratchet: orka\.verify\.json weakened during verifier round 1: .*step 2 dropped or loosened/);
+  assert.match(wake, /0xagent wake: verifier verifier finished \(verdict fail, 1 blocking failure\(s\)\)/);
+  assert.match(wake, /checks-ratchet: 0xagent\.verify\.json weakened during verifier round 1: .*step 2 dropped or loosened/);
   assert.match(wake, /all green/);
 });
 
@@ -193,10 +193,10 @@ test("the wake for a round that only added checks still says verdict pass", () =
   t.writeResult(PASS);
   t.status("verifier", "done");
   t.status("orch", "idle");
-  assert.equal(t.orka(["wake", t.id]).status, 0);
+  assert.equal(t.oxagent(["wake", t.id]).status, 0);
   const log = t.calls();
   const wake = log.slice(log.indexOf("herdr agent prompt orch "));
-  assert.match(wake, /orka wake: verifier verifier finished \(verdict pass\)/);
+  assert.match(wake, /0xagent wake: verifier verifier finished \(verdict pass\)/);
   assert.doesNotMatch(wake, /checks-ratchet/);
 });
 
@@ -206,7 +206,7 @@ test("a script checks file edited during the round fails it", () => {
   assert.equal(t.verifier().status, 0);
   writeFileSync(join(t.wt, "check.sh"), "#!/bin/sh\nexit 0\nfalse\n");
   t.writeResult(PASS);
-  t.orka(["status", t.id]);
+  t.oxagent(["status", t.id]);
   const v = t.read().verifier;
   assert.equal(v.verdict, "fail");
   assert.deepEqual(v.history.at(-1).failing, ["checks-ratchet"]);

@@ -120,14 +120,14 @@ test("workersLive that throws counts as not live", async () => {
   assert.equal(h.posts[0].kind, "needs-input");
 });
 
-test("idle while awaiting direction does not post: orka propose already notified", async () => {
+test("idle while awaiting direction does not post: 0xagent propose already notified", async () => {
   const awaiting = { id: "j1", title: "T", status: "awaiting-direction" };
   const h = harness({ statuses: ["idle", "idle", "idle", "unknown", "unknown", "unknown"], panes: ["approach written; waiting"], jobs: [awaiting] });
   await run(h);
   assert.equal(h.posts.length, 0);
 });
 
-test("idle in review does not post: orka review already notified", async () => {
+test("idle in review does not post: 0xagent review already notified", async () => {
   const review = { id: "j1", title: "T", status: "review" };
   const h = harness({ statuses: ["idle", "idle", "idle", "unknown", "unknown", "unknown"], panes: ["waiting for sign-off"], jobs: [review] });
   await run(h);

@@ -56,15 +56,15 @@ test("full sweep throws", async () => {
 test("portEnv", () => {
   const env = portEnv({ port: 20008, ports: [20008, 20009, 20010, 20011] });
   const ports = "20008,20009,20010,20011";
-  assert.deepEqual(env, { ORKA_PORT: "20008", ORKA_PORTS: ports, ORCA_PORT: "20008", ORCA_PORTS: ports, PORT: "20008" });
+  assert.deepEqual(env, { OXAGENT_PORT: "20008", OXAGENT_PORTS: ports, PORT: "20008" });
   assert.deepEqual(portEnv({}), {});
 });
 
 test("expandPortVars", () => {
   const job = { port: 20008, ports: [20008, 20009, 20010, 20011] };
   assert.equal(
-    expandPortVars("http://localhost:${ORKA_PORT}/ {{port}} ${ORKA_PORT_1} ${ORKA_PORT_2} ${ORKA_PORT_9}", job),
-    "http://localhost:20008/ 20008 20008 20009 ${ORKA_PORT_9}",
+    expandPortVars("http://localhost:${OXAGENT_PORT}/ {{port}} ${OXAGENT_PORT_1} ${OXAGENT_PORT_2} ${OXAGENT_PORT_9}", job),
+    "http://localhost:20008/ 20008 20008 20009 ${OXAGENT_PORT_9}",
   );
 });
 

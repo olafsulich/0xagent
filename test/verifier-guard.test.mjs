@@ -10,7 +10,7 @@ import { checkVerifierToolCall, logRefusal, piGuardExtension } from "../lib/orch
 const GUARD = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "orchestrator-guard.mjs");
 
 function setup() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "orka-vguard-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "0xagent-vguard-")));
   const worktree = join(root, "wt");
   const jobDir = join(root, "job");
   mkdirSync(join(worktree, "src"), { recursive: true });
@@ -45,13 +45,14 @@ test("Write to a product file is refused and logs one 'refused Write' row naming
   assert.equal(cells[5], "refused");
 });
 
-test("checks and feature-map files in the worktree are allowed, current and legacy names", () => {
+test("checks and feature-map files in the worktree are allowed; the old orka/orca names are not", () => {
   const s = setup();
-  for (const name of ["orka.verify.json", "orka.features.md", "orca.verify.json", "orca.features.md"]) {
+  for (const name of ["0xagent.verify.json", "0xagent.features.md"]) {
     assert.deepEqual(check(s, "Edit", join(s.worktree, name)), { ok: true }, name);
   }
-  assert.deepEqual(check(s, "Write", "orka.verify.json"), { ok: true });
-  assert.equal(check(s, "Write", join(s.worktree, "src", "orka.verify.json")).ok, false);
+  for (const name of ["orka.verify.json", "orca.features.md"]) assert.equal(check(s, "Edit", join(s.worktree, name)).ok, false, name);
+  assert.deepEqual(check(s, "Write", "0xagent.verify.json"), { ok: true });
+  assert.equal(check(s, "Write", join(s.worktree, "src", "0xagent.verify.json")).ok, false);
 });
 
 test("results/ and notes/ in the job dir are allowed, also nested and relative", () => {
@@ -112,10 +113,10 @@ test("missing jobDir or worktree fails closed", () => {
   assert.equal(checkVerifierToolCall({ tool: "Write", input: {}, worktree: s.worktree, jobDir: s.jobDir }).ok, false);
 });
 
-test("CLI --verifier: exit 2 on a product path, 0 on orka.verify.json and results/; lead mode unchanged", () => {
+test("CLI --verifier: exit 2 on a product path, 0 on 0xagent.verify.json and results/; lead mode unchanged", () => {
   const s = setup();
   assert.equal(run(s, call("Edit", { file_path: join(s.worktree, "src", "a.mjs") }, s.worktree)).status, 2);
-  const ok = run(s, call("Edit", { file_path: join(s.worktree, "orka.verify.json") }, s.worktree));
+  const ok = run(s, call("Edit", { file_path: join(s.worktree, "0xagent.verify.json") }, s.worktree));
   assert.equal(ok.status, 0);
   assert.equal(ok.stderr, "");
   assert.equal(run(s, call("Write", { file_path: join(s.jobDir, "results", "verifier.json") }, s.worktree)).status, 0);
@@ -127,9 +128,9 @@ test("CLI --verifier: exit 2 on a product path, 0 on orka.verify.json and result
     encoding: "utf8",
   });
   assert.equal(r.status, 2);
-  // without --verifier, the lead rule applies: job dir write allowed, worktree orka.verify.json refused
+  // without --verifier, the lead rule applies: job dir write allowed, worktree 0xagent.verify.json refused
   assert.equal(run(s, call("Write", { file_path: join(s.jobDir, "job.json") }, s.worktree), []).status, 0);
-  assert.equal(run(s, call("Edit", { file_path: join(s.worktree, "orka.verify.json") }, s.worktree), []).status, 2);
+  assert.equal(run(s, call("Edit", { file_path: join(s.worktree, "0xagent.verify.json") }, s.worktree), []).status, 2);
 });
 
 test("CLI --verifier passes garbage stdin", () => {
@@ -157,7 +158,7 @@ test("piGuardExtension verifier:true blocks product writes and allows results/ a
   });
   assert.equal(handler({ toolName: "read", input: { path: join(s.worktree, "src", "x.js") } }, { cwd: s.worktree }), undefined);
   assert.equal(handler({ toolName: "write", input: { path: join(s.jobDir, "results", "v.json") } }, { cwd: s.worktree }), undefined);
-  assert.equal(handler({ toolName: "edit", input: { path: "orka.verify.json" } }, { cwd: s.worktree }), undefined);
+  assert.equal(handler({ toolName: "edit", input: { path: "0xagent.verify.json" } }, { cwd: s.worktree }), undefined);
   assert.equal(existsSync(s.log), false);
   const got = handler({ toolName: "write", input: { path: "src/x.js" } }, { cwd: s.worktree });
   assert.equal(got.block, true);

@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // herdr and claude are stubs on PATH; herdr logs its arguments, so the verifier prompt can be read back.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-stall-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-stall-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -40,19 +40,19 @@ esac
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
-  return { repo, log, orka };
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off" };
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
+  return { repo, log, oxagent };
 }
 
-// A running claude job. orka status folds results/verifier.json into job.verifier.
+// A running claude job. 0xagent status folds results/verifier.json into job.verifier.
 function makeJob(t, ...flags) {
-  const r = t.orka(["new", "--kind", "claude", "--title", "st", "--goal", "g", "--no-gate", ...flags]);
+  const r = t.oxagent(["new", "--kind", "claude", "--title", "st", "--goal", "g", "--no-gate", ...flags]);
   assert.equal(r.status, 0, r.stderr);
   const id = r.stdout.trim();
-  const path = join(t.repo, ".orka", "jobs", `${id}.json`);
-  const results = join(t.repo, ".orka", "jobs", id, "results");
+  const path = join(t.repo, ".0xagent", "jobs", `${id}.json`);
+  const results = join(t.repo, ".0xagent", "jobs", id, "results");
   mkdirSync(results, { recursive: true });
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   const write = (patch) => writeFileSync(path, JSON.stringify({ ...read(), ...patch }));
@@ -71,16 +71,16 @@ const FIVE_FAILS = [
   ["review-fix-2-scene5-return-path-accent"],
   ["v3-framing-punch-ins", "v3-dot-stills"],
   ["review-fix-1-centring-and-slicing"],
-].map((failing, i) => ({ round: i + 1, verdict: "fail", failing, warnings: ["orca-verify"], at: `2026-10-17T10:${10 + i}:00.000Z` }));
+].map((failing, i) => ({ round: i + 1, verdict: "fail", failing, warnings: ["0xagent-verify"], at: `2026-10-17T10:${10 + i}:00.000Z` }));
 
-// Feeds rounds 1..n through orka status (one round at a time) and returns the stall seen after each round.
+// Feeds rounds 1..n through 0xagent status (one round at a time) and returns the stall seen after each round.
 function stallsPerRound(t, job, rounds) {
   const out = [];
   for (const h of rounds) {
     const state = job.read().verifier || { history: [] };
     job.write({ verifier: { ...state, rounds: h.round, verdict: null, history: state.history.filter((x) => x.round < h.round) } });
     writeFileSync(join(job.results, "verifier.json"), result(h.round, h.verdict, h.failing));
-    t.orka(["status", job.id]);
+    t.oxagent(["status", job.id]);
     out.push(job.read().verifier.stall);
   }
   return out;
@@ -104,9 +104,9 @@ test("default: consecutive fail rounds with disjoint checks stall by round 3 (ki
   assert.equal(s[4].kind, "rounds");
   assert.deepEqual(s[4].rounds, [3, 4, 5]);
   assert.deepEqual(s[4].checks, ["review-fix-2-scene5-return-path-accent", "v3-framing-punch-ins", "v3-dot-stills", "review-fix-1-centring-and-slicing"]);
-  const out = t.orka(["status", job.id]).stdout;
+  const out = t.oxagent(["status", job.id]).stdout;
   assert.match(out, /stall: rounds 3-5 all failed \(.*v3-dot-stills.*\).*class sweep/);
-  assert.match(out, /orka strategy /);
+  assert.match(out, /0xagent strategy /);
 });
 
 test("a shared check still stalls at round 2 with kind checks and the old checks/rounds fields", () => {
@@ -118,7 +118,7 @@ test("a shared check still stalls at round 2 with kind checks and the old checks
   ]);
   assert.equal(s[0], null);
   assert.deepEqual(s[1], { kind: "checks", checks: ["scrub"], rounds: [1, 2] });
-  assert.match(t.orka(["status", job.id]).stdout, /stall: scrub failed in rounds 1 and 2; change strategy/);
+  assert.match(t.oxagent(["status", job.id]).stdout, /stall: scrub failed in rounds 1 and 2; change strategy/);
 });
 
 test("kind checks wins when the shared check also spans K fail rounds", () => {
@@ -151,12 +151,12 @@ test("a pass round resets the consecutive-fail count", () => {
 test("--stall-after needs an integer >= 2", () => {
   const t = scratch();
   for (const bad of ["1", "0", "-3", "x", "2.5"]) {
-    const r = t.orka(["new", "--kind", "claude", "--title", "bad", "--goal", "g", "--stall-after", bad]);
+    const r = t.oxagent(["new", "--kind", "claude", "--title", "bad", "--goal", "g", "--stall-after", bad]);
     assert.notEqual(r.status, 0, bad);
     assert.match(r.stderr, /--stall-after needs an integer >= 2/);
   }
-  assert.notEqual(t.orka(["new", "--kind", "claude", "--title", "bad", "--goal", "g", "--stall-after"]).status, 0);
-  assert.equal(t.orka(["new", "--kind", "claude", "--title", "ok", "--goal", "g", "--stall-after", "2"]).status, 0);
+  assert.notEqual(t.oxagent(["new", "--kind", "claude", "--title", "bad", "--goal", "g", "--stall-after"]).status, 0);
+  assert.equal(t.oxagent(["new", "--kind", "claude", "--title", "ok", "--goal", "g", "--stall-after", "2"]).status, 0);
 });
 
 // The verifier prompt herdr received when round 4 starts, after rounds 1-3 are recorded from history and the result file.
@@ -166,7 +166,7 @@ function verifierPrompt(thirdVerdict, thirdChecks) {
   const history = FIVE_FAILS.slice(0, 2).map(({ round, verdict, failing, warnings, at }) => ({ round, verdict, failing, warnings, at }));
   job.write({ verifier: { rounds: 3, verdict: null, history } });
   writeFileSync(join(job.results, "verifier.json"), result(3, thirdVerdict, thirdChecks));
-  const r = t.orka(["worker", "--job", job.id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
+  const r = t.oxagent(["worker", "--job", job.id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
   assert.equal(r.status, 0, r.stderr);
   const log = readFileSync(t.log, "utf8");
   return log.slice(log.indexOf("herdr agent prompt"));
@@ -186,7 +186,7 @@ test("the verifier prompt has no class sweep for a kind checks stall", () => {
   const job = makeJob(t);
   job.write({ verifier: { rounds: 2, verdict: null, history: [{ round: 1, verdict: "fail", failing: ["scrub"], warnings: [] }] } });
   writeFileSync(join(job.results, "verifier.json"), result(2, "fail", ["scrub"]));
-  assert.equal(t.orka(["worker", "--job", job.id, "--name", "verifier", "--role", "verifier", "--task", "t"]).status, 0);
+  assert.equal(t.oxagent(["worker", "--job", job.id, "--name", "verifier", "--role", "verifier", "--task", "t"]).status, 0);
   const log = readFileSync(t.log, "utf8");
   const prompt = log.slice(log.indexOf("herdr agent prompt"));
   assert.match(prompt, /Evidence standard/, "the prompt was captured");
@@ -194,11 +194,11 @@ test("the verifier prompt has no class sweep for a kind checks stall", () => {
 });
 
 test("FEATURE_FLOW tells the orchestrator how to react to both stall kinds", () => {
-  const src = readFileSync(ORKA, "utf8");
+  const src = readFileSync(OXAGENT, "utf8");
   const line = src.split("\n").find((l) => l.includes("after each verifier round. If it reports a stall"));
   assert.ok(line, "stall line present");
   assert.match(line, /kind "checks" \(the same check failing two rounds in a row\)/);
   assert.match(line, /kind "rounds" \(.*consecutive fail rounds, --stall-after/);
   assert.match(line, /class sweep/);
-  assert.match(src, /orka strategy \$\{job\.id\} --premise "/, "change-strategy instruction still follows");
+  assert.match(src, /0xagent strategy \$\{job\.id\} --premise "/, "change-strategy instruction still follows");
 });

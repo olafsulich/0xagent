@@ -8,13 +8,13 @@ import { join } from "node:path";
 import test from "node:test";
 
 const ROOT = join(import.meta.dirname, "..");
-const ORKA = join(ROOT, "bin", "orka.mjs");
+const OXAGENT = join(ROOT, "bin", "0xagent.mjs");
 const ADAPTER = join(import.meta.dirname, "fixtures", "t3-watch-adapter.mjs");
 const GAP = /worker \w+ ended after a steer without a new result/;
 
 // ---- hc: fake herdr, pane gone = no pane-<name> file ----
 function hc() {
-  const base = mkdtempSync(join(tmpdir(), "orka-gap-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-gap-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -35,14 +35,13 @@ esac
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["herdr", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q"], { cwd: repo });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROMPT_POLL_MS: "10", ORKA_PROMPT_WAIT_MS: "300", ORKA_READY_WAIT_MS: "1500", ORKA_WAKE_GRACE_MS: "0" };
-  delete env.ORKA_JOB;
-  delete env.ORCA_JOB;
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  orka(["init"]);
-  const id = orka(["new", "--kind", "pi", "--title", "w", "--goal", "g", "--no-gate"]).stdout.trim();
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
-  const dir = join(repo, ".orka", "jobs", id);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_PROMPT_POLL_MS: "10", OXAGENT_PROMPT_WAIT_MS: "300", OXAGENT_READY_WAIT_MS: "1500", OXAGENT_WAKE_GRACE_MS: "0" };
+  delete env.OXAGENT_JOB;
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  oxagent(["init"]);
+  const id = oxagent(["new", "--kind", "pi", "--title", "w", "--goal", "g", "--no-gate"]).stdout.trim();
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
+  const dir = join(repo, ".0xagent", "jobs", id);
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   const patch = (fn) => {
     const j = read();
@@ -65,7 +64,7 @@ esac
     utimesSync(resultPath, when / 1000, when / 1000);
   };
   const steer = (when) => patch((j) => j.steers.push({ at: new Date(when).toISOString(), message: "again", to: "w1", from: "orchestrator", delivery: "delivered" }));
-  const wakeOnce = () => orka(["wake", id]).stdout;
+  const wakeOnce = () => oxagent(["wake", id]).stdout;
   return { read, agent, gone, prompts, writeResult, steer, wakeOnce, status: (n, s) => writeFileSync(join(st, `status-${n}`), s) };
 }
 
@@ -85,7 +84,7 @@ test("hc: woken result, later steer, pane gone -> one gap wake; a second tick se
   const got = t.prompts();
   assert.equal(got.length, 2);
   assert.match(got[1], GAP);
-  assert.match(got[1], /^orka wake: worker w1 ended after a steer without a new result \(pane gone\)/);
+  assert.match(got[1], /^0xagent wake: worker w1 ended after a steer without a new result \(pane gone\)/);
   assert.equal(t.read().wakes.afterSteer.w1.mode, "now");
   t.status("orch", "idle");
   t.wakeOnce();
@@ -117,7 +116,7 @@ test("hc: a result rewritten after the steer gets only the finish wake", () => {
   t.wakeOnce();
   const got = t.prompts();
   assert.equal(got.length, 2);
-  assert.match(got[1], /^orka wake: worker w1 finished/);
+  assert.match(got[1], /^0xagent wake: worker w1 finished/);
   assert.equal(got.filter((p) => GAP.test(p)).length, 0);
   assert.equal(t.read().wakes.afterSteer, undefined);
 });
@@ -136,7 +135,7 @@ test("hc: no steer after the result and the pane gone -> no wake", () => {
 
 // ---- t3: the fake adapter ----
 function t3(extraEnv = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-gap-t3-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-gap-t3-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const bin = join(base, "bin");
   const repo = join(base, "repo");
@@ -146,17 +145,17 @@ function t3(extraEnv = {}) {
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["hc", "herdr"]) writeFileSync(join(bin, n), "#!/bin/sh\nexit 1\n");
   for (const n of ["hc", "claude", "agent-browser", "herdr"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), ORKA_T3_ADAPTER: ADAPTER, T3W_DIR: dir3, ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", ORKA_WAKE_GRACE_MS: "0", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extraEnv };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND", "ORCA_BACKEND", "T3CODE_THREAD_ID", "ORKA_WORKER"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), OXAGENT_T3_ADAPTER: ADAPTER, T3W_DIR: dir3, OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_WAKE_GRACE_MS: "0", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extraEnv };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND", "T3CODE_THREAD_ID", "OXAGENT_WORKER"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  assert.equal(orka(["init"]).status, 0);
-  const id = orka(["new", "--title", "t3 gap", "--goal", "g", "--no-gate", "--backend", "t3"]).stdout.trim();
-  assert.equal(orka(["run", id]).status, 0);
-  const file = join(repo, ".orka", "jobs", `${id}.json`);
-  const resultFile = join(repo, ".orka", "jobs", id, "results", "w1.json");
-  mkdirSync(join(repo, ".orka", "jobs", id, "results"), { recursive: true });
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  assert.equal(oxagent(["init"]).status, 0);
+  const id = oxagent(["new", "--title", "t3 gap", "--goal", "g", "--no-gate", "--backend", "t3"]).stdout.trim();
+  assert.equal(oxagent(["run", id]).status, 0);
+  const file = join(repo, ".0xagent", "jobs", `${id}.json`);
+  const resultFile = join(repo, ".0xagent", "jobs", id, "results", "w1.json");
+  mkdirSync(join(repo, ".0xagent", "jobs", id, "results"), { recursive: true });
   const edit = (fn) => {
     const j = JSON.parse(readFileSync(file, "utf8"));
     fn(j);
@@ -178,7 +177,7 @@ function t3(extraEnv = {}) {
     utimesSync(resultFile, when / 1000, when / 1000);
   };
   const steer = (when) => edit((j) => (j.steers = [...(j.steers || []), { at: new Date(when).toISOString(), message: "again", to: "w1", from: "orchestrator", delivery: "delivered" }]));
-  const wakeOnce = () => orka(["wake", id]).stdout;
+  const wakeOnce = () => oxagent(["wake", id]).stdout;
   return { prompts, states, writeResult, steer, wakeOnce, edit, file };
 }
 

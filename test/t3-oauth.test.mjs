@@ -130,11 +130,11 @@ test("parseRedirect", () => {
   assert.equal(parseRedirect("nothing"), null);
 });
 
-test("orka t3 login CLI prints the approval URL and stores nothing until approved", async () => {
+test("0xagent t3 login CLI prints the approval URL and stores nothing until approved", async () => {
   const f = await fakeServer();
   const s = setup();
   const { spawn } = await import("node:child_process");
-  const child = spawn(process.execPath, [join(import.meta.dirname, "..", "bin", "orka.mjs"), "t3", "login", "--url", `${f.base}/mcp`], { env: s.env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [join(import.meta.dirname, "..", "bin", "0xagent.mjs"), "t3", "login", "--url", `${f.base}/mcp`], { env: s.env, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", (d) => { out += d; });
   child.stderr.on("data", (d) => { out += d; });

@@ -1,6 +1,6 @@
 // The t3 watcher and wakes (docs/backends.md "t3 watch and wakes"): lead and worker states from T3 events only,
 // the needs-input webhook with options and link, finish wakes into the lead thread by queue/now. A fake adapter
-// (test/fixtures/t3-watch-adapter.mjs, through ORKA_T3_ADAPTER) stands in for T3; the webhook receiver is a local
+// (test/fixtures/t3-watch-adapter.mjs, through OXAGENT_T3_ADAPTER) stands in for T3; the webhook receiver is a local
 // HTTPS server. Nothing reaches 127.0.0.1:3773.
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import test from "node:test";
 import { t3EventState, t3JobThreads, watchJobT3 } from "../lib/watch.mjs";
 
 const root = join(import.meta.dirname, "..");
-const ORKA = join(root, "bin", "orka.mjs");
+const OXAGENT = join(root, "bin", "0xagent.mjs");
 const ADAPTER = join(import.meta.dirname, "fixtures", "t3-watch-adapter.mjs");
 
 // ---- pure and in-memory -------------------------------------------------------------------------------------
@@ -155,7 +155,7 @@ process.on("exit", () => {
 });
 
 function scratch(extraEnv = {}, runEnv = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-t3-watch-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-t3-watch-"));
   bases.push(base);
   const bin = join(base, "bin");
   const repo = join(base, "repo");
@@ -165,29 +165,29 @@ function scratch(extraEnv = {}, runEnv = {}) {
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["hc", "herdr"]) writeFileSync(join(bin, n), `#!/bin/sh\necho "${n} $*" >> "${base}/terminal.log"\nexit 1\n`);
   for (const n of ["hc", "claude", "agent-browser", "herdr"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), ORKA_T3_ADAPTER: ADAPTER, T3W_DIR: t3, ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extraEnv };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND", "ORCA_BACKEND", "T3CODE_THREAD_ID", "ORKA_WORKER"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "config"), OXAGENT_T3_ADAPTER: ADAPTER, T3W_DIR: t3, OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", AGENT_BROWSER_SOCKET_DIR: "", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ...extraEnv };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND", "T3CODE_THREAD_ID", "OXAGENT_WORKER"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo, env });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args, more = {}) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...more } });
-  assert.equal(orka(["init"]).status, 0);
-  const made = orka(["new", "--title", "t3 watch", "--goal", "g", "--no-gate", "--backend", "t3"]);
+  const oxagent = (args, more = {}) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...more } });
+  assert.equal(oxagent(["init"]).status, 0);
+  const made = oxagent(["new", "--title", "t3 watch", "--goal", "g", "--no-gate", "--backend", "t3"]);
   assert.equal(made.status, 0, made.stderr);
   const id = made.stdout.trim();
-  const run = orka(["run", id], runEnv);
+  const run = oxagent(["run", id], runEnv);
   assert.equal(run.status, 0, run.stderr);
-  const file = join(repo, ".orka", "jobs", `${id}.json`);
+  const file = join(repo, ".0xagent", "jobs", `${id}.json`);
   const jobOf = () => JSON.parse(readFileSync(file, "utf8"));
   const edit = (fn) => {
     const job = jobOf();
     fn(job);
     writeFileSync(file, JSON.stringify(job, null, 2));
   };
-  const resultFile = join(repo, ".orka", "jobs", id, "results", "w1.json");
-  mkdirSync(join(repo, ".orka", "jobs", id, "results"), { recursive: true });
+  const resultFile = join(repo, ".0xagent", "jobs", id, "results", "w1.json");
+  mkdirSync(join(repo, ".0xagent", "jobs", id, "results"), { recursive: true });
   // The lead is th-1 (the fake's first start); one worker thread, with its result path.
   edit((j) => {
-    j.workers = [{ name: "w1", threadId: "th-w1", kind: "claude", role: "builder", task: "t", startedAt: "2026-12-06T00:00:00.000Z", result: resultFile, note: join(repo, ".orka", "jobs", id, "notes", "w1.txt") }];
+    j.workers = [{ name: "w1", threadId: "th-w1", kind: "claude", role: "builder", task: "t", startedAt: "2026-12-06T00:00:00.000Z", result: resultFile, note: join(repo, ".0xagent", "jobs", id, "notes", "w1.txt") }];
   });
   const calls = () => {
     try {
@@ -199,7 +199,7 @@ function scratch(extraEnv = {}, runEnv = {}) {
   const callsOf = (m) => calls().filter((c) => c.method === m).map((c) => c.args);
   const put = (name, data) => writeFileSync(join(t3, name), JSON.stringify(data));
   const push = (event) => appendFileSync(join(t3, "events.jsonl"), `${JSON.stringify({ at: "t", runId: null, outcome: null, ...event })}\n`);
-  return { base, repo, env, id, orka, jobOf, edit, resultFile, calls, callsOf, put, push, lead: "th-1" };
+  return { base, repo, env, id, oxagent, jobOf, edit, resultFile, calls, callsOf, put, push, lead: "th-1" };
 }
 
 const waitFor = async (fn, what, ms = 15000) => {
@@ -213,7 +213,7 @@ const waitFor = async (fn, what, ms = 15000) => {
 };
 
 function receiver() {
-  const dir = mkdtempSync(join(tmpdir(), "orka-t3-cert-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-t3-cert-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"], { stdio: "ignore" });
   const hits = [];
   const server = createServer({ cert: readFileSync(join(dir, "cert.pem")), key: readFileSync(join(dir, "key.pem")) }, (req, res) => {
@@ -228,7 +228,7 @@ function receiver() {
 }
 
 function startWatcher(t, extra = {}) {
-  const child = spawn(process.execPath, [ORKA, "watch", t.id, "--cwd", t.repo], { env: { ...t.env, ORKA_WATCH_POLL_MS: "200", ...extra }, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [OXAGENT, "watch", t.id, "--cwd", t.repo], { env: { ...t.env, OXAGENT_WATCH_POLL_MS: "200", ...extra }, stdio: ["ignore", "pipe", "pipe"] });
   let out = "";
   child.stdout.on("data", (c) => (out += c));
   child.stderr.on("data", (c) => (out += c));
@@ -236,12 +236,12 @@ function startWatcher(t, extra = {}) {
   return { child, log: () => out, exited };
 }
 
-test("orka watch on a t3 job posts one needs-input webhook with options and link, ignores foreign threads", async () => {
+test("0xagent watch on a t3 job posts one needs-input webhook with options and link, ignores foreign threads", async () => {
   const rx = await receiver();
   const t = scratch();
   try {
-    mkdirSync(join(t.repo, ".orka", "secrets"), { recursive: true });
-    const envFile = join(t.repo, ".orka", "secrets", "finish-webhook.env");
+    mkdirSync(join(t.repo, ".0xagent", "secrets"), { recursive: true });
+    const envFile = join(t.repo, ".0xagent", "secrets", "finish-webhook.env");
     writeFileSync(envFile, `WEBHOOK_URL=https://127.0.0.1:${rx.port}/hook\nWEBHOOK_KEY=k-test\n`, { mode: 0o600 });
     chmodSync(envFile, 0o600);
     const lead = t.lead;
@@ -278,7 +278,7 @@ test("orka watch on a t3 job posts one needs-input webhook with options and link
 
 const resultOk = (t) => writeFileSync(t.resultFile, JSON.stringify({ worker: "w1", ok: true, result: "did it" }));
 
-test("orka watch: a settled worker with a result file wakes the lead once, queue while the lead works", async () => {
+test("0xagent watch: a settled worker with a result file wakes the lead once, queue while the lead works", async () => {
   const t = scratch();
   t.put("status.json", { [t.lead]: { state: "working" }, "th-w1": { state: "working" } });
   const w = startWatcher(t);
@@ -288,26 +288,26 @@ test("orka watch: a settled worker with a result file wakes the lead once, queue
   const sent = await waitFor(() => t.callsOf("prompt")[0], "the wake");
   assert.equal(sent.threadId, t.lead);
   assert.equal(sent.delivery, "queue");
-  assert.match(sent.text, /orka wake: worker w1 finished \(ok\)/);
+  assert.match(sent.text, /0xagent wake: worker w1 finished \(ok\)/);
   await new Promise((r) => setTimeout(r, 700));
   assert.equal(t.callsOf("prompt").length, 1, "one wake per result");
   t.edit((j) => (j.status = "done"));
   await w.exited;
 });
 
-test("orka wake on t3: now when the lead is idle, queue when it works, once per result", () => {
+test("0xagent wake on t3: now when the lead is idle, queue when it works, once per result", () => {
   for (const [leadState, delivery] of [["settled", "now"], ["working", "queue"]]) {
     const t = scratch();
     t.put("status.json", { [t.lead]: { state: leadState }, "th-w1": { state: "settled" } });
     resultOk(t);
-    const first = t.orka(["wake", t.id]);
+    const first = t.oxagent(["wake", t.id]);
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stdout, /wake w1: wake (sent|queued mid-turn)/);
     const prompts = t.callsOf("prompt");
     assert.equal(prompts.length, 1);
     assert.equal(prompts[0].delivery, delivery);
     assert.equal(prompts[0].threadId, t.lead);
-    const again = t.orka(["wake", t.id]);
+    const again = t.oxagent(["wake", t.id]);
     assert.match(again.stdout, /nothing to wake/);
     assert.equal(t.callsOf("prompt").length, 1);
     assert.deepEqual(t.callsOf("tail"), []);
@@ -316,39 +316,39 @@ test("orka wake on t3: now when the lead is idle, queue when it works, once per 
 
 test("a worker run that settled without a result file wakes ended-without-result after the grace; failed too", () => {
   for (const state of ["settled", "error"]) {
-    const t = scratch({ ORKA_WAKE_GRACE_MS: "0" });
+    const t = scratch({ OXAGENT_WAKE_GRACE_MS: "0" });
     t.put("status.json", { [t.lead]: { state: "working" }, "th-w1": { state } });
-    const first = t.orka(["wake", t.id]);
+    const first = t.oxagent(["wake", t.id]);
     assert.match(first.stdout, /grace .* started/);
     assert.equal(t.callsOf("prompt").length, 0);
-    const second = t.orka(["wake", t.id]);
+    const second = t.oxagent(["wake", t.id]);
     assert.match(second.stdout, /ended-without-result wake/);
     const [p] = t.callsOf("prompt");
     assert.match(p.text, /worker w1 ended its turn without a result/);
     if (state === "error") assert.match(p.text, /run failed/);
     assert.equal(p.delivery, "queue");
-    assert.match(t.orka(["wake", t.id]).stdout, /nothing to wake/);
+    assert.match(t.oxagent(["wake", t.id]).stdout, /nothing to wake/);
   }
 });
 
 test("a working worker, and an interrupted one with no result, wake nobody", () => {
-  const t = scratch({ ORKA_WAKE_GRACE_MS: "0" });
+  const t = scratch({ OXAGENT_WAKE_GRACE_MS: "0" });
   t.put("status.json", { [t.lead]: { state: "settled" }, "th-w1": { state: "working" } });
   resultOk(t);
-  assert.match(t.orka(["wake", t.id]).stdout, /waiting: w1 is working/);
+  assert.match(t.oxagent(["wake", t.id]).stdout, /waiting: w1 is working/);
   rmSync(t.resultFile);
   t.put("status.json", { [t.lead]: { state: "settled" }, "th-w1": { state: "stopped" } });
-  t.orka(["wake", t.id]);
-  t.orka(["wake", t.id]);
+  t.oxagent(["wake", t.id]);
+  t.oxagent(["wake", t.id]);
   assert.equal(t.callsOf("prompt").length, 0);
 });
 
-test("orka run spawns a watcher for a t3 job although it has no pane; watch --dry-run describes it", async () => {
-  const t = scratch({}, { ORKA_NO_WATCH: "0", ORKA_WATCH_POLL_MS: "200" });
+test("0xagent run spawns a watcher for a t3 job although it has no pane; watch --dry-run describes it", async () => {
+  const t = scratch({}, { OXAGENT_NO_WATCH: "0", OXAGENT_WATCH_POLL_MS: "200" });
   const job = t.jobOf();
   assert.ok(!job.pane, "a t3 job has no pane");
   assert.ok(Number.isInteger(job.watcherPid), "watcherPid recorded");
-  const dry = t.orka(["watch", t.id, "--dry-run"]);
+  const dry = t.oxagent(["watch", t.id, "--dry-run"]);
   assert.equal(dry.status, 0, dry.stderr);
   assert.match(dry.stdout, /dry-run watch .* backend=t3 lead thread=th-1/);
   assert.match(dry.stdout, /options, link, threadId/);

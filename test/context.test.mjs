@@ -8,7 +8,7 @@ import * as ctx from "../lib/context.mjs";
 const FIX = join(import.meta.dirname, "fixtures", "context");
 
 function home() {
-  const base = mkdtempSync(join(tmpdir(), "orka-context-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-context-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   return base;
 }
@@ -40,9 +40,9 @@ test("readUsage reads only the tail of a long transcript and still finds the las
 
 test("findTranscript: claude <slug>/<id>.jsonl, pi --<slug>--/<ts>_<id>.jsonl, any folder as fallback", () => {
   const h = home();
-  const cwd = "/home/u/projects/app/.orka/worktrees/20261022-x";
-  assert.equal(ctx.claudeSlug(cwd), "-home-u-projects-app--orka-worktrees-20261022-x");
-  assert.equal(ctx.piSlug(cwd), "--home-u-projects-app-.orka-worktrees-20261022-x--");
+  const cwd = "/home/u/projects/app/.0xagent/worktrees/20261022-x";
+  assert.equal(ctx.claudeSlug(cwd), "-home-u-projects-app--0xagent-worktrees-20261022-x");
+  assert.equal(ctx.piSlug(cwd), "--home-u-projects-app-.0xagent-worktrees-20261022-x--");
   const c = join(h, ".claude", "projects", ctx.claudeSlug(cwd));
   mkdirSync(c, { recursive: true });
   copyFileSync(join(FIX, "claude.jsonl"), join(c, "aaa.jsonl"));
@@ -154,7 +154,7 @@ test("candidates: live builders with a session id and no result; verifier, close
 });
 
 test("note path and names: handoff/<name>-<n>.md, old agent <name>-h<n>, cut to herdr's 32 characters", () => {
-  assert.equal(ctx.notePath("/r/.orka/jobs/1", "builder", 1), "/r/.orka/jobs/1/handoff/builder-1.md");
+  assert.equal(ctx.notePath("/r/.0xagent/jobs/1", "builder", 1), "/r/.0xagent/jobs/1/handoff/builder-1.md");
   assert.equal(ctx.handoffNumber({}), 1);
   assert.equal(ctx.handoffNumber({ handoffs: [{ n: 1 }, { n: 2 }] }), 3);
   assert.equal(ctx.retiredName("builder", 1), "builder-h1");
@@ -167,13 +167,13 @@ test("note path and names: handoff/<name>-<n>.md, old agent <name>-h<n>, cut to 
 test("prompts: the handoff skill by slash command now, by queued message mid-turn; successors read the note first", () => {
   const c = { tokens: 124829, window: 200000, pct: 0.624 };
   const p = ctx.notePrompt({ kind: "claude", path: "/j/handoff/builder-1.md", role: "worker", context: c, threshold: 0.5 });
-  assert.match(p, /^\/orka:handoff \/j\/handoff\/builder-1\.md role=worker\n/);
+  assert.match(p, /^\/0xagent:handoff \/j\/handoff\/builder-1\.md role=worker\n/);
   assert.match(p, /62% \(125k of 200k tokens, cap 50%\)/);
   assert.match(ctx.notePrompt({ kind: "pi", path: "/n.md", role: "orchestrator", context: c, threshold: 0.5 }), /^\/skill:handoff \/n\.md role=orchestrator/);
-  const q = ctx.nudgePrompt({ kind: "claude", path: "/n.md", role: "worker", context: c, threshold: 0.5, skillFile: "/orka/plugin/skills/handoff/SKILL.md" });
+  const q = ctx.nudgePrompt({ kind: "claude", path: "/n.md", role: "worker", context: c, threshold: 0.5, skillFile: "/0xagent/plugin/skills/handoff/SKILL.md" });
   assert.match(q, /next clean stopping point/);
-  assert.match(q, /\/orka:handoff \/n\.md role=worker/);
-  assert.match(q, /read \/orka\/plugin\/skills\/handoff\/SKILL\.md/);
+  assert.match(q, /\/0xagent:handoff \/n\.md role=worker/);
+  assert.match(q, /read \/0xagent\/plugin\/skills\/handoff\/SKILL\.md/);
   assert.match(ctx.notePrompt({ kind: "claude", path: "/n.md", role: "worker", context: { tokens: 5, window: null, pct: null }, threshold: 0.5 }), /asked for by hand/);
   const s = ctx.successorLines({ path: "/j/handoff/builder-1.md", n: 1, from: "builder-h1" });
   assert.match(s, /HANDOFF \(h1\)/);
@@ -182,7 +182,7 @@ test("prompts: the handoff skill by slash command now, by queued message mid-tur
   const l = ctx.leadSuccessorLines({ path: "/j/handoff/orchestrator-1.md", n: 1, from: "jx-h1", jobFile: "/j.json", decisions: "/j/decisions.tsv", id: "7" });
   assert.match(l, /take over as orchestrator/);
   assert.match(l, /\/j\/handoff\/orchestrator-1\.md \(the note\), \/j\.json .*\/j\/decisions\.tsv/);
-  assert.match(l, /orka digest 7/);
+  assert.match(l, /0xagent digest 7/);
   assert.match(l, /Do not restart, re-task or close any worker or verifier pane/);
 });
 
@@ -193,5 +193,5 @@ test("the shipped handoff skill: Pocock's skill, credited, with both role checkl
   for (const s of ["Changes", "Checks run", "Commits", "Still running", "Remaining slice", "Plan", "Workers", "Verifier", "Steers", "Waiting on"]) assert.match(skill, new RegExp(`- ${s}:`));
   assert.match(skill, /do not close any pane/);
   const plugin = JSON.parse(readFileSync(join(import.meta.dirname, "..", "plugin", ".claude-plugin", "plugin.json"), "utf8"));
-  assert.equal(plugin.name, "orka");
+  assert.equal(plugin.name, "0xagent");
 });

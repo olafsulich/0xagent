@@ -27,24 +27,24 @@ for (const role of Object.keys(ROLES)) {
         for (const hasOwn of own) {
           for (const status of ["done", "running"]) {
             test(`check, dry-run and cleanup agree on repo B's ${status} job, ${role} pane: registered=${registered} tagged=${tagged} cwd=${cwdAt}, repo A ${hasOwn ? "has a job" : "has no job"}`, () => {
-              const reposDir = registered ? mkdtempSync(join(tmpdir(), "orka-registry-")) : undefined;
+              const reposDir = registered ? mkdtempSync(join(tmpdir(), "0xagent-registry-")) : undefined;
               if (reposDir) process.on("exit", () => rmSync(reposDir, { recursive: true, force: true }));
               const a = scratch({ reposDir });
               const ownA = hasOwn ? makeJob(a, "running") : null;
               const b = scratch({ reposDir });
               const pane = `hp-b-${role}`;
               const jb = makeJob(b, status, ROLES[role](pane));
-              const wt = join(b.repo, ".orka", "worktrees", jb.id);
+              const wt = join(b.repo, ".0xagent", "worktrees", jb.id);
               mkdirSync(wt, { recursive: true });
               if (tagged) fakePaneProcess(a.proc, 990, { job: jb.id, worker: role === "lead" ? null : "w1", cwd: wt });
               const cwd = cwdAt === "worktree" ? wt : b.repo;
               a.setTerminals([...(ownA ? [ownA.pane] : []), { pane, cwd }]);
-              const check = a.orka(["cleanup", "--check"]);
-              const dry = a.orka(["cleanup", "--dry-run"]);
+              const check = a.oxagent(["cleanup", "--check"]);
+              const dry = a.oxagent(["cleanup", "--dry-run"]);
               if (status === "running") {
                 assert.equal(check.status, 0, check.stdout);
                 assert.doesNotMatch(check.stdout + dry.stdout, new RegExp(pane));
-                a.orka(["cleanup"]);
+                a.oxagent(["cleanup"]);
                 assert.deepEqual(killed(a), []);
                 assert.equal(jb.read().status, "running");
                 return;
@@ -53,10 +53,10 @@ for (const role of Object.keys(ROLES)) {
               assert.match(check.stdout, new RegExp(`panes of finished jobs \\(1\\):\\n {2}${jb.id} \\[done\\] .* pane ${pane}`));
               assert.match(dry.stdout, new RegExp(`would close .* pane ${pane}`));
               assert.deepEqual(killed(a), [], "check and dry-run close nothing");
-              const r = a.orka(["cleanup"]);
+              const r = a.oxagent(["cleanup"]);
               assert.match(r.stdout, new RegExp(`closed .* pane ${pane}`));
               assert.deepEqual(a.livePanes(), ownA ? [ownA.pane] : []);
-              assert.equal(a.orka(["cleanup", "--check"]).status, 0, "a second check is clean");
+              assert.equal(a.oxagent(["cleanup", "--check"]).status, 0, "a second check is clean");
             });
           }
         }

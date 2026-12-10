@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
-// herdr and claude are stubs on PATH; ORKA_NO_WATCH keeps the run from spawning a watcher.
+// herdr and claude are stubs on PATH; OXAGENT_NO_WATCH keeps the run from spawning a watcher.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-vdefault-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-vdefault-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -40,17 +40,17 @@ esac
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off" };
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
   const config = (patch) => {
-    const path = join(repo, ".orka", "config.json");
+    const path = join(repo, ".0xagent", "config.json");
     writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...patch }));
   };
-  const read = (id) => JSON.parse(readFileSync(join(repo, ".orka", "jobs", `${id}.json`), "utf8"));
-  const mk = (goal, ...extra) => orka(["new", "--kind", "claude", "--title", "vd", "--goal", goal, ...extra]);
+  const read = (id) => JSON.parse(readFileSync(join(repo, ".0xagent", "jobs", `${id}.json`), "utf8"));
+  const mk = (goal, ...extra) => oxagent(["new", "--kind", "claude", "--title", "vd", "--goal", goal, ...extra]);
   const write = (name, data) => writeFileSync(join(repo, name), typeof data === "string" ? data : JSON.stringify(data));
-  return { repo, orka, config, read, mk, write, calls: () => readFileSync(log, "utf8") };
+  return { repo, oxagent, config, read, mk, write, calls: () => readFileSync(log, "utf8") };
 }
 
 test("a CLI job with no flags or config gets haiku and says why", () => {
@@ -71,16 +71,16 @@ test("--ui gives a ui job with sonnet", () => {
   assert.equal(job.verifierSource, "default: ui job, --ui flag");
 });
 
-test("browser steps in orka.verify.json make a ui job; non-browser checks do not", () => {
+test("browser steps in 0xagent.verify.json make a ui job; non-browser checks do not", () => {
   const t = scratch();
-  t.write("orka.verify.json", { steps: [["open", "http://127.0.0.1:${ORKA_PORT}/"], { visible: "h1" }] });
+  t.write("0xagent.verify.json", { steps: [["open", "http://127.0.0.1:${OXAGENT_PORT}/"], { visible: "h1" }] });
   const ui = t.read(t.mk("g").stdout.trim());
   assert.equal(ui.jobType, "ui");
   assert.equal(ui.verifierModel, "sonnet");
-  assert.equal(ui.verifierSource, "default: ui job, orka.verify.json has browser steps");
-  t.write("orka.verify.json", { steps: [] });
+  assert.equal(ui.verifierSource, "default: ui job, 0xagent.verify.json has browser steps");
+  t.write("0xagent.verify.json", { steps: [] });
   assert.equal(t.read(t.mk("g").stdout.trim()).jobType, "cli");
-  t.write("orka.verify.json", "#!/bin/sh\nopen http://x\n");
+  t.write("0xagent.verify.json", "#!/bin/sh\nopen http://x\n");
   assert.equal(t.read(t.mk("g").stdout.trim()).jobType, "cli", "a script checks file is not browser steps");
 });
 
@@ -112,9 +112,9 @@ test("precedence: config beats the type default, the flag beats config, worker -
   const b = t.mk("g", "--verifier-model", "claude-haiku-5-5").stdout.trim();
   assert.equal(t.read(b).verifierModel, "claude-haiku-5-5");
   assert.equal(t.read(b).verifierSource, "--verifier-model");
-  const dry = t.orka(["worker", "--job", b, "--name", "verifier", "--role", "verifier", "--model", "sonnet", "--task", "t", "--dry-run"]);
+  const dry = t.oxagent(["worker", "--job", b, "--name", "verifier", "--role", "verifier", "--model", "sonnet", "--task", "t", "--dry-run"]);
   assert.match(dry.stdout, /pane: claude --model sonnet/);
-  const plain = t.orka(["worker", "--job", b, "--name", "verifier", "--role", "verifier", "--task", "t", "--dry-run"]);
+  const plain = t.oxagent(["worker", "--job", b, "--name", "verifier", "--role", "verifier", "--task", "t", "--dry-run"]);
   assert.match(plain.stdout, /pane: claude --model claude-haiku-5-5/);
   t.config({ verifierModel: "haiku" });
   assert.equal(t.read(t.mk("g", "--ui").stdout.trim()).verifierModel, "haiku", "config beats the ui default");
@@ -131,8 +131,8 @@ test("run --ui flips a queued cli job to ui; a stored default is not changed by 
   const t = scratch();
   const id = t.mk("g").stdout.trim();
   assert.equal(t.read(id).verifierModel, "haiku");
-  assert.equal(t.orka(["run", id, "--worker-model", "opus", "--dry-run"]).status, 0);
-  const r = t.orka(["run", id, "--ui"]);
+  assert.equal(t.oxagent(["run", id, "--worker-model", "opus", "--dry-run"]).status, 0);
+  const r = t.oxagent(["run", id, "--ui"]);
   assert.equal(r.status, 0, r.stderr);
   const job = t.read(id);
   assert.equal(job.jobType, "ui");
@@ -142,15 +142,15 @@ test("run --ui flips a queued cli job to ui; a stored default is not changed by 
 test("status, dry-run and the orchestrator prompt show model and source", () => {
   const t = scratch();
   const cli = t.mk("g").stdout.trim();
-  assert.match(t.orka(["status", cli]).stdout, /verifier=haiku \(default: cli job\)/);
-  assert.match(t.orka(["run", cli, "--dry-run"]).stdout, /models: orchestrator=opus worker=sonnet verifier=haiku \(default: cli job\)/);
-  t.write("orka.verify.json", { steps: [["open", "http://x/"]] });
+  assert.match(t.oxagent(["status", cli]).stdout, /verifier=haiku \(default: cli job\)/);
+  assert.match(t.oxagent(["run", cli, "--dry-run"]).stdout, /models: orchestrator=opus worker=sonnet verifier=haiku \(default: cli job\)/);
+  t.write("0xagent.verify.json", { steps: [["open", "http://x/"]] });
   const ui = t.mk("g").stdout.trim();
-  assert.match(t.orka(["status", ui]).stdout, /verifier=sonnet \(default: ui job, orka.verify.json has browser steps\)/);
-  assert.match(t.orka(["run", ui, "--dry-run"]).stdout, /verifier=sonnet \(default: ui job, orka.verify.json has browser steps\)/);
+  assert.match(t.oxagent(["status", ui]).stdout, /verifier=sonnet \(default: ui job, 0xagent.verify.json has browser steps\)/);
+  assert.match(t.oxagent(["run", ui, "--dry-run"]).stdout, /verifier=sonnet \(default: ui job, 0xagent.verify.json has browser steps\)/);
   const ov = t.mk("g", "--verifier-model", "opus").stdout.trim();
-  assert.match(t.orka(["status", ov]).stdout, /verifier=opus \(--verifier-model\)/);
-  const r = t.orka(["run", ov]);
+  assert.match(t.oxagent(["status", ov]).stdout, /verifier=opus \(--verifier-model\)/);
+  const r = t.oxagent(["run", ov]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(t.calls(), /verifier model, verifier=opus \(--verifier-model\)/);
 });
@@ -158,19 +158,19 @@ test("status, dry-run and the orchestrator prompt show model and source", () => 
 test("run keeps an explicit --verifier-model from new, even with --ui; a new flag on run overrides", () => {
   const t = scratch();
   const id = t.mk("add a flag", "--verifier-model", "opus").stdout.trim();
-  const plain = t.orka(["run", id, "--dry-run"]).stdout;
+  const plain = t.oxagent(["run", id, "--dry-run"]).stdout;
   assert.match(plain, /verifier=opus \(--verifier-model\)/);
-  const ui = t.orka(["run", id, "--ui", "--dry-run"]).stdout;
+  const ui = t.oxagent(["run", id, "--ui", "--dry-run"]).stdout;
   assert.match(ui, /verifier=opus \(--verifier-model\)/);
-  const over = t.orka(["run", id, "--verifier-model", "haiku", "--dry-run"]).stdout;
+  const over = t.oxagent(["run", id, "--verifier-model", "haiku", "--dry-run"]).stdout;
   assert.match(over, /verifier=haiku \(--verifier-model\)/);
 });
 
-test("run re-detects the job type from orka.verify.json at the repo root", () => {
+test("run re-detects the job type from 0xagent.verify.json at the repo root", () => {
   const t = scratch();
   const id = t.mk("add a flag").stdout.trim();
   assert.equal(t.read(id).jobType, "cli");
-  t.write("orka.verify.json", { steps: [["open", "http://localhost:38892/"]] });
-  const out = t.orka(["run", id, "--dry-run"]).stdout;
-  assert.match(out, /verifier=sonnet \(default: ui job, orka\.verify\.json has browser steps\)/);
+  t.write("0xagent.verify.json", { steps: [["open", "http://localhost:38892/"]] });
+  const out = t.oxagent(["run", id, "--dry-run"]).stdout;
+  assert.match(out, /verifier=sonnet \(default: ui job, 0xagent\.verify\.json has browser steps\)/);
 });

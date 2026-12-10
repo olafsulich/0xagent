@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { rmSync as rmScratch } from "node:fs";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // herdr and claude are stubs on PATH. herdr logs its arguments and reports a working agent.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-rfirst-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-rfirst-"));
   process.on("exit", () => rmScratch(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -49,17 +49,17 @@ echo "  -h, --help        help"
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off" };
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
   const config = (patch) => {
-    const path = join(repo, ".orka", "config.json");
+    const path = join(repo, ".0xagent", "config.json");
     writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...patch }));
   };
-  const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
+  const jobFile = (id) => join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
-  const mk = (...extra) => orka(["new", "--kind", "claude", "--title", "rf", "--goal", "g", "--no-gate", ...extra]);
-  return { repo, log, orka, config, read, jobFile, mk, calls: () => readFileSync(log, "utf8") };
+  const mk = (...extra) => oxagent(["new", "--kind", "claude", "--title", "rf", "--goal", "g", "--no-gate", ...extra]);
+  return { repo, log, oxagent, config, read, jobFile, mk, calls: () => readFileSync(log, "utf8") };
 }
 
 function running(t, id) {
@@ -75,13 +75,13 @@ const REPRO_TEXT = /Playbook bug-fix|repro worker|repro\.json|the repro\b/i;
 // The prompt text a run or worker call sent to herdr, ids masked so two jobs compare.
 function promptOf(t, id) {
   const log = t.calls();
-  return log.slice(log.indexOf("herdr agent prompt")).replaceAll(t.repo, "REPO").replaceAll(id, "JOB").replace(/\bj\d+rf\b/g, "AGENT").replace(/\b[0-9a-f]{40}\b/g, "SHA").replace(/orka-[0-9a-f]{8}-/g, "orka-BROWSER-").replace(/\b[2-6]\d{4}\b/g, "PORT");
+  return log.slice(log.indexOf("herdr agent prompt")).replaceAll(t.repo, "REPO").replaceAll(id, "JOB").replace(/\bj\d+rf\b/g, "AGENT").replace(/\b[0-9a-f]{40}\b/g, "SHA").replace(/0xagent-[0-9a-f]{8}-/g, "0xagent-BROWSER-").replace(/\b[2-6]\d{4}\b/g, "PORT");
 }
 
 function orchestratorLog(...flags) {
   const t = scratch();
   const id = t.mk(...flags).stdout.trim();
-  const r = t.orka(["run", id]);
+  const r = t.oxagent(["run", id]);
   assert.equal(r.status, 0, r.stderr);
   return { t, id, prompt: promptOf(t, id) };
 }
@@ -90,7 +90,7 @@ function verifierLog(...flags) {
   const t = scratch();
   const id = t.mk(...flags).stdout.trim();
   running(t, id);
-  const r = t.orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--pane", "p-9", "--task", "check it"]);
+  const r = t.oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--pane", "p-9", "--task", "check it"]);
   assert.equal(r.status, 0, r.stderr);
   return { t, id, prompt: promptOf(t, id) };
 }
@@ -140,16 +140,16 @@ test("an invalid --playbook exits non-zero and lists the valid values, in new an
   assert.notEqual(bad.status, 0);
   assert.match(bad.stderr, /--playbook must be one of: feature, bug-fix/);
   const id = t.mk().stdout.trim();
-  const run = t.orka(["run", id, "--playbook", "nope"]);
+  const run = t.oxagent(["run", id, "--playbook", "nope"]);
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /feature, bug-fix/);
   assert.equal(t.read(id).status, "queued");
 });
 
-test("orka run --playbook bug-fix sets the playbook on a queued job", () => {
+test("0xagent run --playbook bug-fix sets the playbook on a queued job", () => {
   const t = scratch();
   const id = t.mk().stdout.trim();
-  const r = t.orka(["run", id, "--playbook", "bug-fix"]);
+  const r = t.oxagent(["run", id, "--playbook", "bug-fix"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.read(id).playbook, "bug-fix");
   assert.match(promptOf(t, id), REPRO);

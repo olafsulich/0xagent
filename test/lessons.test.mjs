@@ -8,19 +8,19 @@ import { SAMPLE, specScratch } from "./spec-scratch.mjs";
 // A spec'd job, run with the fake herdr so its worktree and branch are real, then given a decision
 // log, a steer and two verifier rounds (round 1 failed "toggle", round 2 passed with a pre-existing warning).
 function spedJob() {
-  const t = specScratch("orka-lessons-");
+  const t = specScratch("0xagent-lessons-");
   t.writeSpec("dark-mode", SAMPLE);
-  const id = t.orka(["new", "--spec", "specs/dark-mode"]).stdout.trim();
-  assert.equal(t.orka(["run", id]).status, 0);
-  t.orka(["strategy", id, "--premise", "css only is enough", "toggle the class from js"]);
-  t.orka(["log", id, "routing", "rejected a full header rewrite", "too broad for the spec", "-", "-"]);
-  t.orka(["log", id, "split", "two builders", "files differ", "-", "-"]);
+  const id = t.oxagent(["new", "--spec", "specs/dark-mode"]).stdout.trim();
+  assert.equal(t.oxagent(["run", id]).status, 0);
+  t.oxagent(["strategy", id, "--premise", "css only is enough", "toggle the class from js"]);
+  t.oxagent(["log", id, "routing", "rejected a full header rewrite", "too broad for the spec", "-", "-"]);
+  t.oxagent(["log", id, "split", "two builders", "files differ", "-", "-"]);
   const job = t.read(id);
   job.steers = [{ at: "2026-10-23T10:00:00Z", message: "keep the toggle 24px" }, { at: "x", message: "never delivered", delivery: "failed" }];
   job.signoff = { round: 1, at: "2026-10-23T00:00:00Z" };
   job.verifier = { ...job.verifier, rounds: 2, verdict: null, history: [{ round: 1, verdict: "fail", failing: ["toggle"], warnings: [] }] };
   t.write(id, job);
-  const results = join(t.repo, ".orka", "jobs", id, "results");
+  const results = join(t.repo, ".0xagent", "jobs", id, "results");
   mkdirSync(results, { recursive: true });
   writeFileSync(join(results, "verifier.round-1.json"), JSON.stringify({ round: 1, verdict: "fail", failures: [{ check: "toggle", evidence: "html has no data-theme after click" }] }));
   writeFileSync(join(results, "verifier.json"), JSON.stringify({ round: 2, verdict: "pass", failures: [], warnings: [{ check: "lint", evidence: "old warning", base: "abc", proof: "fails on base" }] }));
@@ -29,12 +29,12 @@ function spedJob() {
   return { ...t, id, job, branchSpec };
 }
 
-test("orka done appends lessons to the spec and commits it on the job branch, not main", () => {
+test("0xagent done appends lessons to the spec and commits it on the job branch, not main", () => {
   const t = spedJob();
   const mainBefore = t.g("rev-parse", "main");
-  const r = t.orka(["done", t.id]);
+  const r = t.oxagent(["done", t.id]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /lessons: 5 added, 0 seen again in specs\/dark-mode\/spec\.md, committed [0-9a-f]+ on orka\//);
+  assert.match(r.stdout, /lessons: 5 added, 0 seen again in specs\/dark-mode\/spec\.md, committed [0-9a-f]+ on 0xagent\//);
   const spec = t.branchSpec();
   assert.match(spec, /## Lessons\n\n- \d{4}-\d\d-\d\d rejected: premise "css only is enough"; changed to: toggle the class from js \(job /);
   assert.match(spec, /rejected: rejected a full header rewrite \(too broad for the spec\)/);
@@ -50,18 +50,18 @@ test("orka done appends lessons to the spec and commits it on the job branch, no
   assert.equal(job.status, "done");
   assert.ok(job.worktreeRemoved && !existsSync(t.job.worktree), "the lessons commit lands before done removes the worktree");
   assert.equal(job.lessons.added, 5);
-  assert.match(t.orka(["status", t.id]).stdout, /lessons: 5 added, 0 seen again \(commit [0-9a-f]+\)/);
-  assert.match(readFileSync(join(t.repo, ".orka", "jobs", t.id, "decisions.tsv"), "utf8"), /\tlessons\t5 added/);
+  assert.match(t.oxagent(["status", t.id]).stdout, /lessons: 5 added, 0 seen again \(commit [0-9a-f]+\)/);
+  assert.match(readFileSync(join(t.repo, ".0xagent", "jobs", t.id, "decisions.tsv"), "utf8"), /\tlessons\t5 added/);
 });
 
 test("a follow-up round's done adds only new lessons and is not refused as stale by the lessons commit", () => {
   const t = spedJob();
-  assert.equal(t.orka(["done", t.id]).status, 0);
+  assert.equal(t.oxagent(["done", t.id]).status, 0);
   t.ready(t.read(t.id).agent);
-  const steer = t.orka(["steer", t.id, "make the icon a moon"]);
+  const steer = t.oxagent(["steer", t.id, "make the icon a moon"]);
   assert.equal(steer.status, 0, steer.stderr);
   t.write(t.id, { ...t.read(t.id), signoff: { round: 2, at: "2026-10-23T01:00:00Z" } });
-  const again = t.orka(["done", t.id]);
+  const again = t.oxagent(["done", t.id]);
   assert.equal(again.status, 0, again.stderr + again.stdout);
   assert.match(again.stdout, /^done /m);
   assert.match(again.stdout, /lessons: 1 added, 0 seen again/);
@@ -69,38 +69,38 @@ test("a follow-up round's done adds only new lessons and is not refused as stale
   assert.equal(spec.match(/steer: keep the toggle 24px/g).length, 1);
   assert.match(spec, /steer: make the icon a moon/);
   t.ready(t.read(t.id).agent);
-  assert.equal(t.orka(["steer", t.id, "nothing new"]).status, 0);
+  assert.equal(t.oxagent(["steer", t.id, "nothing new"]).status, 0);
   const job = t.read(t.id);
   job.steers = job.steers.slice(0, -1);
   job.signoff = { round: 3, at: "2026-10-23T02:00:00Z" };
   t.write(t.id, job);
-  assert.match(t.orka(["done", t.id]).stdout, /lessons: \d+ already in specs\/dark-mode\/spec\.md/);
+  assert.match(t.oxagent(["done", t.id]).stdout, /lessons: \d+ already in specs\/dark-mode\/spec\.md/);
 });
 
 test("done --dry-run previews lessons and writes nothing", () => {
   const t = spedJob();
-  const r = t.orka(["done", t.id, "--dry-run"]);
+  const r = t.oxagent(["done", t.id, "--dry-run"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /lessons: would update specs\/dark-mode\/spec\.md on orka\/[^:]+: 5 added/);
+  assert.match(r.stdout, /lessons: would update specs\/dark-mode\/spec\.md on 0xagent\/[^:]+: 5 added/);
   assert.doesNotMatch(t.branchSpec(), /## Lessons/);
 });
 
 test("lessons are skipped when the worktree is not on the job branch", () => {
   const t = spedJob();
   t.g("-C", t.job.worktree, "checkout", "-q", "--detach");
-  const r = t.orka(["done", t.id, "--keep"]);
+  const r = t.oxagent(["done", t.id, "--keep"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /lessons: skipped \(worktree is on HEAD, not orka\//);
+  assert.match(r.stdout, /lessons: skipped \(worktree is on HEAD, not 0xagent\//);
   assert.doesNotMatch(readFileSync(join(t.job.worktree, "specs", "dark-mode", "spec.md"), "utf8"), /## Lessons/);
 });
 
 test("an L0 repo skips the lessons commit and leaves the spec untouched", () => {
   const t = spedJob();
-  assert.equal(t.orka(["autonomy", "set", "L0"]).status, 0);
+  assert.equal(t.oxagent(["autonomy", "set", "L0"]).status, 0);
   const headBefore = t.g("-C", t.job.worktree, "rev-parse", "HEAD");
-  const dry = t.orka(["done", t.id, "--dry-run"]);
+  const dry = t.oxagent(["done", t.id, "--dry-run"]);
   assert.match(dry.stdout, /lessons: skipped \(5 found; the repo is at autonomy L0, read-only: no lessons commit\)/);
-  const r = t.orka(["done", t.id, "--keep"]);
+  const r = t.oxagent(["done", t.id, "--keep"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /^done /m);
   assert.match(r.stdout, /lessons: skipped \(5 found; the repo is at autonomy L0/);
@@ -108,16 +108,16 @@ test("an L0 repo skips the lessons commit and leaves the spec untouched", () => 
   assert.equal(t.g("-C", t.job.worktree, "status", "--porcelain", "--", "specs"), "");
   assert.doesNotMatch(t.branchSpec(), /## Lessons/);
   assert.equal(t.read(t.id).lessons, undefined);
-  assert.match(readFileSync(join(t.repo, ".orka", "jobs", t.id, "decisions.tsv"), "utf8"), /\tlessons\t5 not written\trepo at autonomy L0, read-only\t-\tskipped/);
+  assert.match(readFileSync(join(t.repo, ".0xagent", "jobs", t.id, "decisions.tsv"), "utf8"), /\tlessons\t5 not written\trepo at autonomy L0, read-only\t-\tskipped/);
 });
 
 test("a job without a spec prints no lessons line", () => {
-  const t = specScratch("orka-lessons-");
-  const id = t.orka(["new", "--title", "plain", "--goal", "g"]).stdout.trim();
-  t.orka(["run", id]);
-  t.orka(["strategy", id, "something"]);
+  const t = specScratch("0xagent-lessons-");
+  const id = t.oxagent(["new", "--title", "plain", "--goal", "g"]).stdout.trim();
+  t.oxagent(["run", id]);
+  t.oxagent(["strategy", id, "something"]);
   t.write(id, { ...t.read(id), signoff: { round: 1, at: "2026-10-23T00:00:00Z" } });
-  const r = t.orka(["done", id]);
+  const r = t.oxagent(["done", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /lessons:/);
 });

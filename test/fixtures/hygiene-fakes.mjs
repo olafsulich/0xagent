@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export const ORKA = join(import.meta.dirname, "..", "..", "bin", "orka.mjs");
+export const OXAGENT = join(import.meta.dirname, "..", "..", "bin", "0xagent.mjs");
 
 const FAKE_HC = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -61,10 +61,10 @@ switch (req.method) {
 }
 `;
 
-// A repo with orka init, hc and herdr stubs on PATH, and a state file of live terminals.
+// A repo with 0xagent init, hc and herdr stubs on PATH, and a state file of live terminals.
 // herdr is a stub that logs: a call to it on the hc backend, or from the herdr backend tests, shows in herdrCalls().
 export function scratch({ backend = "hc", reposDir } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-hyg-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-hyg-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const bin = join(base, "bin");
   const run = join(base, "run");
@@ -81,43 +81,43 @@ export function scratch({ backend = "hc", reposDir } = {}) {
   writeFileSync(join(bin, "herdr"), `#!/bin/sh\necho "herdr $*" >> "${herdrLog}"\ncase "$*" in "pane list"*) cat "${base}/herdr-panes.json" 2>/dev/null || echo '{"result":{"panes":[]}}';; *) echo '{}';; esac\n`);
   writeFileSync(join(bin, "agent-browser"), "#!/bin/sh\necho '{}'\n");
   for (const n of ["hc", "herdr", "agent-browser"]) chmodSync(join(bin, n), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, FAKE_HC_JOBSDIR: join(repo, ".orka", "jobs"), ORKA_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROC_ROOT: proc, ORKA_REPOS_DIR: reposDir || join(base, "repos"), ORKA_CLAUDE_TMP: join(base, "claude-tmp"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
-  for (const k of ["ORKA_JOB", "ORCA_JOB", "ORKA_BACKEND"]) delete env[k];
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: run, XDG_CONFIG_HOME: join(base, "config"), FAKE_HC_STATE: state, FAKE_HC_LOG: log, FAKE_HC_JOBSDIR: join(repo, ".0xagent", "jobs"), OXAGENT_HC_POLL_MS: "20", AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_PROC_ROOT: proc, OXAGENT_REPOS_DIR: reposDir || join(base, "repos"), OXAGENT_CLAUDE_TMP: join(base, "claude-tmp"), GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  for (const k of ["OXAGENT_JOB", "OXAGENT_BACKEND"]) delete env[k];
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo, env });
-  const orka = (args, extra = {}) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
-  orka(["init"]);
+  const oxagent = (args, extra = {}) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
+  oxagent(["init"]);
   const hcCalls = () => readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const herdrCalls = () => readFileSync(herdrLog, "utf8").trim().split("\n").filter(Boolean);
-  // Live terminals: [{ pane, name? }] -> hc terminals labelled with their orka pane id.
+  // Live terminals: [{ pane, name? }] -> hc terminals labelled with their 0xagent pane id.
   const terminals = () => (existsSync(state) ? JSON.parse(readFileSync(state, "utf8")).terminals : []);
   // A pane is an id, or { pane, agent, state, cwd } for a named agent in a given status (idle, working) and cwd
-  // (default: a directory outside every orka repo; cwd: null leaves it unknown).
+  // (default: a directory outside every 0xagent repo; cwd: null leaves it unknown).
   const setTerminals = (panes) => writeFileSync(state, JSON.stringify({ next: 100, terminals: panes.map((p, i) => {
     const o = typeof p === "string" ? { pane: p } : p;
-    return { address: `t${i + 1}`, name: o.agent || null, argv: ["claude"], ...(o.cwd === null ? {} : { cwd: o.cwd || join(base, "elsewhere") }), labels: { orka_pane: o.pane, ...(o.ws ? { orka_ws: o.ws } : {}), ...(o.agent ? { orka_agent: o.agent } : {}) }, state: "live", status: { app: "claude-code", state: o.state || "idle" }, screen: "" };
+    return { address: `t${i + 1}`, name: o.agent || null, argv: ["claude"], ...(o.cwd === null ? {} : { cwd: o.cwd || join(base, "elsewhere") }), labels: { oxagent_pane: o.pane, ...(o.ws ? { oxagent_ws: o.ws } : {}), ...(o.agent ? { oxagent_agent: o.agent } : {}) }, state: "live", status: { app: "claude-code", state: o.state || "idle" }, screen: "" };
   }) }));
-  const livePanes = () => terminals().filter((t) => t.state === "live").map((t) => t.labels.orka_pane);
+  const livePanes = () => terminals().filter((t) => t.state === "live").map((t) => t.labels.oxagent_pane);
   // herdr backend: what `herdr pane list` reports; a pane is an id or { pane, ws } (its workspace_id).
   const setHerdrPanes = (panes) => writeFileSync(join(base, "herdr-panes.json"), JSON.stringify({ result: { panes: panes.map((p) => (typeof p === "string" ? { pane_id: p } : { pane_id: p.pane, ...(p.ws !== undefined ? { workspace_id: p.ws } : {}) })) } }));
-  return { base, bin, repo, proc, env, state, backend, orka, hcCalls, herdrCalls, terminals, setTerminals, livePanes, setHerdrPanes, log, jobsDir: join(repo, ".orka", "jobs") };
+  return { base, bin, repo, proc, env, state, backend, oxagent, hcCalls, herdrCalls, terminals, setTerminals, livePanes, setHerdrPanes, log, jobsDir: join(repo, ".0xagent", "jobs") };
 }
 
-// A job record made by orka new, then patched. Status running carries Olaf's sign-off so orka done is allowed.
+// A job record made by 0xagent new, then patched. Status running carries Olaf's sign-off so 0xagent done is allowed.
 export function makeJob(t, status, patch = {}) {
-  const id = t.orka(["new", "--kind", "pi", "--title", "h", "--goal", "g", ...(patch.keep ? ["--keep"] : [])]).stdout.trim();
+  const id = t.oxagent(["new", "--kind", "pi", "--title", "h", "--goal", "g", ...(patch.keep ? ["--keep"] : [])]).stdout.trim();
   const path = join(t.jobsDir, `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   Object.assign(job, { status, backend: t.backend, agent: "lead", pane: `hp-lead-${id.slice(-4)}`, finished: status === "running" ? undefined : new Date().toISOString() }, status === "running" ? { signoff: { round: 1, at: "2026-10-23T00:00:00Z" } } : {}, patch);
   writeFileSync(path, JSON.stringify(job));
-  return { id, path, prefix: `orka-${createHash("sha1").update(id).digest("hex").slice(0, 8)}`, read: () => JSON.parse(readFileSync(path, "utf8")), pane: job.pane };
+  return { id, path, prefix: `0xagent-${createHash("sha1").update(id).digest("hex").slice(0, 8)}`, read: () => JSON.parse(readFileSync(path, "utf8")), pane: job.pane };
 }
 
-// A pane process in the fake /proc: an ORKA_JOB-tagged shell that is a child of the herdr server.
+// A pane process in the fake /proc: an OXAGENT_JOB-tagged shell that is a child of the herdr server.
 export function fakePaneProcess(procRoot, pid, { job, worker = null, cwd = null }) {
   const dir = join(procRoot, String(pid));
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "environ"), `ORKA_JOB=${job}\0${worker ? `ORKA_WORKER=${worker}\0` : ""}`);
+  writeFileSync(join(dir, "environ"), `OXAGENT_JOB=${job}\0${worker ? `OXAGENT_WORKER=${worker}\0` : ""}`);
   writeFileSync(join(dir, "status"), "PPid: 1\n");
   if (cwd) symlinkSync(cwd, join(dir, "cwd"));
   mkdirSync(join(procRoot, "1"), { recursive: true });

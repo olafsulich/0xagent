@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 const execFileAsync = promisify(execFile);
 
 const APPROACH = [
@@ -21,7 +21,7 @@ const APPROACH = [
 
 // Fake herdr (logs its arguments; a new agent is idle and ready, then working once prompted) and a real git repo.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-gate-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-gate-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -53,20 +53,20 @@ esac
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_READY_WAIT_MS: "3000", ORKA_PROMPT_WAIT_MS: "3000" };
-  const orka = (args, extra = {}) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
-  const orkaAsync = async (args, extra = {}) => {
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_READY_WAIT_MS: "3000", OXAGENT_PROMPT_WAIT_MS: "3000" };
+  const oxagent = (args, extra = {}) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
+  const oxagentAsync = async (args, extra = {}) => {
     try {
-      const r = await execFileAsync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
+      const r = await execFileAsync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...env, ...extra } });
       return { status: 0, stdout: r.stdout, stderr: r.stderr };
     } catch (err) {
       return { status: err.code ?? 1, stdout: err.stdout || "", stderr: err.stderr || "" };
     }
   };
-  orka(["init"]);
-  const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
+  oxagent(["init"]);
+  const jobFile = (id) => join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
-  const dir = (id) => join(repo, ".orka", "jobs", id);
+  const dir = (id) => join(repo, ".0xagent", "jobs", id);
   const fresh = () => {
     writeFileSync(log, "");
     for (const f of readdirSync(base)) if (f === "prompted" || f.startsWith("seen-")) rmSync(join(base, f));
@@ -82,8 +82,8 @@ esac
     writeFileSync(join(base, `done-${agent}`), "");
   };
   const started = (...extra) => {
-    const id = orka(["new", "--title", "dark mode", "--goal", "Add a dark mode toggle.", ...extra]).stdout.trim();
-    const r = orka(["run", id]);
+    const id = oxagent(["new", "--title", "dark mode", "--goal", "Add a dark mode toggle.", ...extra]).stdout.trim();
+    const r = oxagent(["run", id]);
     assert.equal(r.status, 0, r.stderr);
     return id;
   };
@@ -92,11 +92,11 @@ esac
     writeFileSync(join(dir(id), "approach.md"), text);
   };
   const decisions = (id) => (existsSync(join(dir(id), "decisions.tsv")) ? readFileSync(join(dir(id), "decisions.tsv"), "utf8") : "");
-  return { base, repo, orka, orkaAsync, read, dir, fresh, ready, turnDone, started, writeApproach, decisions, calls: () => readFileSync(log, "utf8") };
+  return { base, repo, oxagent, oxagentAsync, read, dir, fresh, ready, turnDone, started, writeApproach, decisions, calls: () => readFileSync(log, "utf8") };
 }
 
 function listen(hits) {
-  const dir = mkdtempSync(join(tmpdir(), "orka-cert-"));
+  const dir = mkdtempSync(join(tmpdir(), "0xagent-cert-"));
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-nodes", "-subj", "/CN=127.0.0.1"], { stdio: "ignore" });
   // The server needs only the bytes: the folder goes now, so a run killed mid-test leaves nothing in tmp.
   const tls = { cert: readFileSync(join(dir, "cert.pem")), key: readFileSync(join(dir, "key.pem")) };
@@ -115,26 +115,26 @@ function listen(hits) {
 
 test("the gate is on for a new feature and off for --no-gate, other playbooks and fixes the intake names", () => {
   const t = scratch();
-  const gate = (...args) => t.read(t.orka(["new", ...args]).stdout.trim()).gate;
+  const gate = (...args) => t.read(t.oxagent(["new", ...args]).stdout.trim()).gate;
   assert.deepEqual(gate("--title", "dark mode", "--goal", "Add a toggle."), { on: true, reason: "new feature", state: "planning" });
   assert.deepEqual(gate("--title", "dark mode 2", "--goal", "Add a toggle.", "--no-gate"), { on: false, reason: "--no-gate" });
   assert.deepEqual(gate("--title", "crash", "--goal", "g", "--playbook", "bug-fix"), { on: false, reason: "playbook bug-fix" });
   assert.equal(gate("--title", "Fix the header overflow", "--goal", "g").on, false);
   assert.equal(gate("--title", "typo in readme", "--goal", "g").on, false);
   assert.deepEqual(gate("--title", "small", "--goal", "Rename a label.\nKind: trivial"), { on: false, reason: "intake: Kind: trivial" });
-  assert.match(t.orka(["status", t.orka(["new", "--title", "x", "--goal", "g", "--no-gate"]).stdout.trim()]).stdout, /gate: off \(--no-gate\)/);
+  assert.match(t.oxagent(["status", t.oxagent(["new", "--title", "x", "--goal", "g", "--no-gate"]).stdout.trim()]).stdout, /gate: off \(--no-gate\)/);
 });
 
-test("the orchestrator is told to plan, write approach.md and orka propose; an ungated job is not", () => {
+test("the orchestrator is told to plan, write approach.md and 0xagent propose; an ungated job is not", () => {
   const t = scratch();
   const id = t.started();
   assert.match(t.calls(), /DIRECTION GATE \(on: this is a new feature\)/);
   assert.match(t.calls(), new RegExp(`Write ${t.dir(id)}/approach\\.md as the agreement Olaf approves: a few lines, one labelled field each \\(Outcome: Scope: Boundaries: Proof:\\)\\.`));
   assert.match(t.calls(), /Outcome: what Olaf can do afterwards\. Scope: the files or areas that change, and what is out of scope\. Boundaries: the principles to keep, each with its reason, and what counts as failure\./);
   assert.match(t.calls(), /Proof: one line per outcome, how it will be shown, by the same rule as a checkable ACCEPTANCE line \(an outside proof preferred[^\n]*"no external proof: <what is subjective>" when it is taste\)\./);
-  assert.match(t.calls(), /orka approve sends you "Direction approved" with the Proof lines, which orka copies into the job: then split and build as below, and put every Proof line into the verifier --task with its proof\./);
+  assert.match(t.calls(), /0xagent approve sends you "Direction approved" with the Proof lines, which 0xagent copies into the job: then split and build as below, and put every Proof line into the verifier --task with its proof\./);
   assert.doesNotMatch(t.calls(), /What \(the outcome\)|Files \(what will change\)|Risks\./);
-  assert.match(t.calls(), new RegExp(`Run orka propose ${id}\\.`));
+  assert.match(t.calls(), new RegExp(`Run 0xagent propose ${id}\\.`));
   t.fresh();
   t.started("--no-gate");
   assert.doesNotMatch(t.calls(), /DIRECTION GATE/);
@@ -144,26 +144,26 @@ test("before approval only research workers start; builders and the verifier are
   const t = scratch();
   const id = t.started();
   t.fresh();
-  const b = t.orka(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]);
+  const b = t.oxagent(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]);
   assert.notEqual(b.status, 0);
   assert.match(b.stderr, /direction gate: job .* has no approved approach yet; only research workers/);
-  const v = t.orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
+  const v = t.oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
   assert.match(v.stderr, /direction gate/);
-  const r = t.orka(["worker", "--job", id, "--name", "research-css", "--task", "find the theme code"]);
+  const r = t.oxagent(["worker", "--job", id, "--name", "research-css", "--task", "find the theme code"]);
   assert.equal(r.status, 0, r.stderr);
 });
 
 test("propose pauses the job, notifies once with the approach, and done is refused while it waits", async () => {
   const t = scratch();
   const id = t.started();
-  assert.match(t.orka(["propose", id]).stderr, /no approach\.md/);
+  assert.match(t.oxagent(["propose", id]).stderr, /no approach\.md/);
   t.writeApproach(id);
   const hits = [];
   const receiver = await listen(hits);
   try {
-    const secrets = join(t.repo, ".orka", "secrets");
+    const secrets = join(t.repo, ".0xagent", "secrets");
     writeFileSync(join(secrets, "finish-webhook.env"), `WEBHOOK_URL=https://127.0.0.1:${receiver.port}/gate\nWEBHOOK_KEY=k\n`, { mode: 0o600 });
-    const r = await t.orkaAsync(["propose", id], { NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+    const r = await t.oxagentAsync(["propose", id], { NODE_TLS_REJECT_UNAUTHORIZED: "0" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /awaiting-direction \(proposal 1\); notification: accepted \(HTTP 204\)/);
   } finally {
@@ -175,18 +175,18 @@ test("propose pauses the job, notifies once with the approach, and done is refus
   assert.equal(body.status, "awaiting-direction");
   assert.equal(body.job, id);
   assert.match(body.approach, /^Outcome: Olaf can switch the site to dark mode from the header\nScope: header\.js/);
-  assert.match(body.question, new RegExp(`orka approve ${id}`));
+  assert.match(body.question, new RegExp(`0xagent approve ${id}`));
   const job = t.read(id);
   assert.equal(job.status, "awaiting-direction");
   assert.equal(job.gate.state, "awaiting");
-  const status = t.orka(["status", id]).stdout;
+  const status = t.oxagent(["status", id]).stdout;
   assert.match(status, /gate: awaiting direction since .* \(proposal 1\)/);
   assert.match(status, /\n    Outcome: Olaf can switch the site to dark mode from the header\n/);
-  assert.match(t.orka(["propose", id]).stderr, /already awaiting direction/);
-  const done = t.orka(["done", id]);
+  assert.match(t.oxagent(["propose", id]).stderr, /already awaiting direction/);
+  const done = t.oxagent(["done", id]);
   assert.notEqual(done.status, 0);
   assert.match(done.stderr, /waiting at the direction gate/);
-  assert.match(t.orka(["worker", "--job", id, "--name", "research-2", "--task", "x"]).stderr, /waits at the direction gate/);
+  assert.match(t.oxagent(["worker", "--job", id, "--name", "research-2", "--task", "x"]).stderr, /waits at the direction gate/);
   assert.match(t.decisions(id), /\tgate\tproposal 1: awaiting direction\t/);
 });
 
@@ -194,9 +194,9 @@ test("approve resumes the orchestrator and unlocks builders", () => {
   const t = scratch();
   const id = t.started();
   t.writeApproach(id);
-  assert.equal(t.orka(["propose", id]).status, 0);
+  assert.equal(t.oxagent(["propose", id]).status, 0);
   t.ready(t.read(id).agent);
-  const r = t.orka(["approve", id, "keep it under 30 lines"]);
+  const r = t.oxagent(["approve", id, "keep it under 30 lines"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /approved .*; the orchestrator builds now/);
   assert.match(t.calls(), /herdr agent prompt j\w+ Direction approved by Olaf: keep it under 30 lines\nBuild it now, following .*approach\.md/);
@@ -204,30 +204,30 @@ test("approve resumes the orchestrator and unlocks builders", () => {
   assert.equal(job.status, "running");
   assert.equal(job.gate.state, "approved");
   assert.equal(job.gate.note, "keep it under 30 lines");
-  assert.match(t.orka(["status", id]).stdout, /gate: approved /);
+  assert.match(t.oxagent(["status", id]).stdout, /gate: approved /);
   t.fresh();
-  const b = t.orka(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]);
+  const b = t.oxagent(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]);
   assert.equal(b.status, 0, b.stderr);
   assert.match(t.decisions(id), /\tgate\tapproved\tkeep it under 30 lines\t/);
-  assert.match(t.orka(["propose", id]).stderr, /already approved/);
+  assert.match(t.oxagent(["propose", id]).stderr, /already approved/);
 });
 
 test("approve copies the Proof lines into the job, sends them to the orchestrator, and the verifier gets them", () => {
   const t = scratch();
   const id = t.started();
   t.writeApproach(id);
-  const p = t.orka(["propose", id]);
+  const p = t.oxagent(["propose", id]);
   assert.equal(p.status, 0, p.stderr);
   assert.doesNotMatch(p.stderr, /warning/);
   t.ready(t.read(id).agent);
-  assert.equal(t.orka(["approve", id]).status, 0);
+  assert.equal(t.oxagent(["approve", id]).status, 0);
   const proof = ["npm test -- dark prints 3 passing", "GET / after the toggle returns 200 with data-theme=dark"];
   assert.deepEqual(t.read(id).proof, proof);
-  assert.match(t.calls(), /Proof \(from approach\.md; orka copied it into the job as job\.proof and pastes it into the verifier brief\): put each line into the verifier --task as an acceptance criterion, with its proof as written:\n- npm test -- dark prints 3 passing\n- GET \/ after the toggle returns 200 with data-theme=dark/);
-  assert.match(t.decisions(id), /\tgate\tapproved\tapproach accepted\torka approve\tbuilding; 2 proof line\(s\) copied/);
-  assert.match(t.orka(["status", id]).stdout, /gate: approved .*; 2 proof line\(s\) for the verifier/);
+  assert.match(t.calls(), /Proof \(from approach\.md; 0xagent copied it into the job as job\.proof and pastes it into the verifier brief\): put each line into the verifier --task as an acceptance criterion, with its proof as written:\n- npm test -- dark prints 3 passing\n- GET \/ after the toggle returns 200 with data-theme=dark/);
+  assert.match(t.decisions(id), /\tgate\tapproved\tapproach accepted\t0xagent approve\tbuilding; 2 proof line\(s\) copied/);
+  assert.match(t.oxagent(["status", id]).stdout, /gate: approved .*; 2 proof line\(s\) for the verifier/);
   t.fresh();
-  const v = t.orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "Built: a dark mode toggle"]);
+  const v = t.oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "Built: a dark mode toggle"]);
   assert.equal(v.status, 0, v.stderr);
   assert.match(t.calls(), /Built: a dark mode toggle\n\nApproved proof \(Olaf approved these with approach\.md; each is an acceptance criterion, shown by the proof it names\):\n- npm test -- dark prints 3 passing\n- GET \/ after the toggle returns 200 with data-theme=dark\n/);
 });
@@ -236,11 +236,11 @@ test("approach.md fields may be headings or bold labels; numbered Proof items ar
   const t = scratch();
   const id = t.started();
   t.writeApproach(id, "## Outcome\nOlaf can export a PNG\n\n## Scope\nexport.js\n\n## Boundaries\nno new dependency, because installs are slow\n\n**Proof:** 1. `node export.js` writes out.png\n2. no external proof: whether the colours look right\n");
-  const p = t.orka(["propose", id]);
+  const p = t.oxagent(["propose", id]);
   assert.equal(p.status, 0, p.stderr);
   assert.doesNotMatch(p.stderr, /warning/);
   t.ready(t.read(id).agent);
-  assert.equal(t.orka(["approve", id]).status, 0);
+  assert.equal(t.oxagent(["approve", id]).status, 0);
   assert.deepEqual(t.read(id).proof, ["`node export.js` writes out.png", "no external proof: whether the colours look right"]);
 });
 
@@ -248,9 +248,9 @@ test("an approach with no Proof field approves with no job.proof and says so", (
   const t = scratch();
   const id = t.started();
   t.writeApproach(id, "Outcome: x\nScope: a.js\nBoundaries: none");
-  assert.match(t.orka(["propose", id]).stderr, /has no Proof field/);
+  assert.match(t.oxagent(["propose", id]).stderr, /has no Proof field/);
   t.ready(t.read(id).agent);
-  assert.equal(t.orka(["approve", id]).status, 0);
+  assert.equal(t.oxagent(["approve", id]).status, 0);
   assert.equal(t.read(id).proof, undefined);
   assert.match(t.calls(), /approach\.md has no Proof lines: build the verifier --task from the builders' ACCEPTANCE lines as usual\./);
 });
@@ -259,13 +259,13 @@ test("approve and the gate steer reach an orchestrator herdr reports as done (tu
   const t = scratch();
   const id = t.started();
   t.writeApproach(id);
-  t.orka(["propose", id]);
+  t.oxagent(["propose", id]);
   t.turnDone(t.read(id).agent);
-  const s = t.orka(["steer", id, "smaller"]);
+  const s = t.oxagent(["steer", id, "smaller"]);
   assert.equal(s.status, 0, s.stderr);
-  t.orka(["propose", id]);
+  t.oxagent(["propose", id]);
   t.turnDone(t.read(id).agent);
-  const a = t.orka(["approve", id]);
+  const a = t.oxagent(["approve", id]);
   assert.equal(a.status, 0, a.stderr);
   assert.equal(t.read(id).gate.state, "approved");
 });
@@ -273,30 +273,30 @@ test("approve and the gate steer reach an orchestrator herdr reports as done (tu
 test("approve refuses a job that is not waiting at the gate", () => {
   const t = scratch();
   const id = t.started();
-  const r = t.orka(["approve", id]);
+  const r = t.oxagent(["approve", id]);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /orka approve needs a job waiting for Olaf: awaiting-direction \(approves the plan\) or review \(signs off the result\); .* is running/);
-  const ungated = t.orka(["new", "--title", "u", "--goal", "g", "--no-gate"]).stdout.trim();
-  assert.match(t.orka(["approve", ungated]).stderr, /is queued \(gate off: --no-gate\)/);
+  assert.match(r.stderr, /0xagent approve needs a job waiting for Olaf: awaiting-direction \(approves the plan\) or review \(signs off the result\); .* is running/);
+  const ungated = t.oxagent(["new", "--title", "u", "--goal", "g", "--no-gate"]).stdout.trim();
+  assert.match(t.oxagent(["approve", ungated]).stderr, /is queued \(gate off: --no-gate\)/);
 });
 
 test("steer at the gate asks for a revised plan and the job proposes again", () => {
   const t = scratch();
   const id = t.started();
   t.writeApproach(id);
-  t.orka(["propose", id]);
+  t.oxagent(["propose", id]);
   t.ready(t.read(id).agent);
-  const s = t.orka(["steer", id, "use a CSS variable, not a class"]);
+  const s = t.oxagent(["steer", id, "use a CSS variable, not a class"]);
   assert.equal(s.status, 0, s.stderr);
   assert.match(s.stdout, /direction gate: revising the approach/);
-  assert.match(t.calls(), /Direction gate: Olaf asks you to revise the approach, not to build yet\.\nuse a CSS variable, not a class\nUpdate .*approach\.md \(Outcome \/ Scope \/ Boundaries \/ Proof\), run orka propose/);
+  assert.match(t.calls(), /Direction gate: Olaf asks you to revise the approach, not to build yet\.\nuse a CSS variable, not a class\nUpdate .*approach\.md \(Outcome \/ Scope \/ Boundaries \/ Proof\), run 0xagent propose/);
   let job = t.read(id);
   assert.equal(job.status, "running");
   assert.equal(job.gate.state, "revising");
-  assert.match(t.orka(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]).stderr, /direction gate/);
+  assert.match(t.oxagent(["worker", "--job", id, "--name", "builder", "--task", "GOAL: x\nSCOPE: a\nACCEPTANCE: b"]).stderr, /direction gate/);
   // An approach on the older What / How / Files / Risks template is warned about, not refused.
   t.writeApproach(id, "What: a toggle\nHow: a CSS variable\nFiles: theme.css\nRisks: none");
-  const again = t.orka(["propose", id]);
+  const again = t.oxagent(["propose", id]);
   assert.match(again.stdout, /proposal 2/);
   assert.match(again.stderr, /warning: .*approach\.md has no Outcome, Scope, Boundaries, Proof field; the approach is Outcome: Scope: Boundaries: Proof: .*Proposed anyway\./);
   job = t.read(id);
@@ -308,56 +308,56 @@ test("stop works on a job waiting at the gate", () => {
   const t = scratch();
   const id = t.started();
   t.writeApproach(id);
-  t.orka(["propose", id]);
+  t.oxagent(["propose", id]);
   t.ready(t.read(id).agent);
-  const r = t.orka(["stop", id, "not now"]);
+  const r = t.oxagent(["stop", id, "not now"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.read(id).status, "stopped");
 });
 
-// Result review: orka review parks a finished job for Olaf; orka approve in review is his sign-off; orka done waits for it.
+// Result review: 0xagent review parks a finished job for Olaf; 0xagent approve in review is his sign-off; 0xagent done waits for it.
 const summary = (t, id, text = "Adds a dark mode toggle in header.js; 3 tests pass.") => {
   mkdirSync(t.dir(id), { recursive: true });
   writeFileSync(join(t.dir(id), "summary.txt"), text);
 };
-const branchExists = (t, id) => spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/orka/${id}`], { cwd: t.repo }).status === 0;
+const branchExists = (t, id) => spawnSync("git", ["show-ref", "--verify", "--quiet", `refs/heads/0xagent/${id}`], { cwd: t.repo }).status === 0;
 
-test("review: done is refused until orka approve signs off; then done removes only this job's worktree", () => {
+test("review: done is refused until 0xagent approve signs off; then done removes only this job's worktree", () => {
   const t = scratch();
   const id = t.started("--no-gate");
   const other = t.started("--no-gate");
   const wt = t.read(id).worktree;
   assert.ok(existsSync(wt));
-  const early = t.orka(["done", id]);
+  const early = t.oxagent(["done", id]);
   assert.equal(early.status, 1);
-  assert.match(early.stderr, /no sign-off from Olaf\. Run orka review .* and wait for orka approve /);
-  assert.match(t.orka(["done", id, "--dry-run"]).stdout, /REFUSED, no sign-off/);
-  assert.match(t.orka(["review", id]).stderr, /write .*summary\.txt first/);
+  assert.match(early.stderr, /no sign-off from Olaf\. Run 0xagent review .* and wait for 0xagent approve /);
+  assert.match(t.oxagent(["done", id, "--dry-run"]).stdout, /REFUSED, no sign-off/);
+  assert.match(t.oxagent(["review", id]).stderr, /write .*summary\.txt first/);
   summary(t, id);
-  const r = t.orka(["review", id]);
+  const r = t.oxagent(["review", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /review \(round 1\); notification: off/);
   assert.equal(t.read(id).status, "review");
   assert.match(t.decisions(id), /\treview\trequest 1: awaiting sign-off\t/);
-  assert.match(t.orka(["review", id]).stderr, /already in review/);
-  assert.match(t.orka(["status", id]).stdout, /review: awaiting Olaf's sign-off since .*orka approve .* signs off the result/);
-  assert.match(t.orka(["digest", id]).stdout, /status: review \(waiting for Olaf: orka approve .* signs off the result/);
-  assert.notEqual(t.orka(["worker", "--job", id, "--name", "late", "--task", "x"]).status, 0, "no worker starts in review");
-  const inReview = t.orka(["done", id]);
+  assert.match(t.oxagent(["review", id]).stderr, /already in review/);
+  assert.match(t.oxagent(["status", id]).stdout, /review: awaiting Olaf's sign-off since .*0xagent approve .* signs off the result/);
+  assert.match(t.oxagent(["digest", id]).stdout, /status: review \(waiting for Olaf: 0xagent approve .* signs off the result/);
+  assert.notEqual(t.oxagent(["worker", "--job", id, "--name", "late", "--task", "x"]).status, 0, "no worker starts in review");
+  const inReview = t.oxagent(["done", id]);
   assert.equal(inReview.status, 1);
-  assert.match(inReview.stderr, /the job is in review, waiting for orka approve/);
+  assert.match(inReview.stderr, /the job is in review, waiting for 0xagent approve/);
   t.ready(t.read(id).agent);
-  const a = t.orka(["approve", id, "ship it"]);
+  const a = t.oxagent(["approve", id, "ship it"]);
   assert.equal(a.status, 0, a.stderr);
-  assert.match(a.stdout, /signed off the result of .* \(review\); the orchestrator runs orka done now/);
-  assert.match(t.calls(), /herdr agent prompt j\w+ Olaf signed off the result: ship it\nRun orka done /);
+  assert.match(a.stdout, /signed off the result of .* \(review\); the orchestrator runs 0xagent done now/);
+  assert.match(t.calls(), /herdr agent prompt j\w+ Olaf signed off the result: ship it\nRun 0xagent done /);
   let job = t.read(id);
   assert.equal(job.status, "review");
   assert.deepEqual([job.signoff.round, job.signoff.note], [1, "ship it"]);
-  assert.match(t.orka(["digest", id]).stdout, /status: review, signed off by Olaf: run orka done/);
-  const done = t.orka(["done", id]);
+  assert.match(t.oxagent(["digest", id]).stdout, /status: review, signed off by Olaf: run 0xagent done/);
+  const done = t.oxagent(["done", id]);
   assert.equal(done.status, 0, done.stderr);
-  assert.match(done.stdout, /cleanup: removed worktree .*branch orka\/.* kept/);
+  assert.match(done.stdout, /cleanup: removed worktree .*branch 0xagent\/.* kept/);
   job = t.read(id);
   assert.equal(job.status, "done");
   assert.ok(!existsSync(wt));
@@ -372,10 +372,10 @@ test("review sends the finish webhook with status review", async () => {
   const t = scratch();
   try {
     const id = t.started("--no-gate");
-    mkdirSync(join(t.repo, ".orka", "secrets"), { recursive: true });
-    writeFileSync(join(t.repo, ".orka", "secrets", "finish-webhook.env"), `WEBHOOK_URL=https://127.0.0.1:${server.port}/hook\nWEBHOOK_KEY=k\n`, { mode: 0o600 });
+    mkdirSync(join(t.repo, ".0xagent", "secrets"), { recursive: true });
+    writeFileSync(join(t.repo, ".0xagent", "secrets", "finish-webhook.env"), `WEBHOOK_URL=https://127.0.0.1:${server.port}/hook\nWEBHOOK_KEY=k\n`, { mode: 0o600 });
     summary(t, id);
-    const r = await t.orkaAsync(["review", id], { NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+    const r = await t.oxagentAsync(["review", id], { NODE_TLS_REJECT_UNAUTHORIZED: "0" });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /notification: accepted \(HTTP 204\)/);
     assert.equal(hits.length, 1);
@@ -384,7 +384,7 @@ test("review sends the finish webhook with status review", async () => {
     assert.equal(body.status, "review");
     assert.equal(body.job, id);
     assert.match(body.summary, /dark mode toggle/);
-    assert.match(body.question, new RegExp(`orka approve ${id}`));
+    assert.match(body.question, new RegExp(`0xagent approve ${id}`));
     assert.equal(t.read(id).status, "review");
   } finally {
     server.close();
@@ -395,18 +395,18 @@ test("review: a steer is a change request; the sign-off is cleared and done is r
   const t = scratch();
   const id = t.started("--no-gate");
   summary(t, id);
-  t.orka(["review", id]);
+  t.oxagent(["review", id]);
   t.turnDone(t.read(id).agent);
-  const s = t.orka(["steer", id, "make the toggle 24px"]);
+  const s = t.oxagent(["steer", id, "make the toggle 24px"]);
   assert.equal(s.status, 0, s.stderr);
   assert.match(s.stdout, /review: changes requested; running again/);
-  assert.match(t.calls(), /Review: Olaf asks for changes before he signs off\. No sign-off yet; do not run orka done\.\nmake the toggle 24px\n.*run orka review /);
+  assert.match(t.calls(), /Review: Olaf asks for changes before he signs off\. No sign-off yet; do not run 0xagent done\.\nmake the toggle 24px\n.*run 0xagent review /);
   const job = t.read(id);
   assert.equal(job.status, "running");
   assert.equal(job.signoff, undefined);
   assert.match(t.decisions(id), /\treview\tsteer: changes requested\tmake the toggle 24px\t/);
-  assert.equal(t.orka(["done", id]).status, 1);
-  const r = t.orka(["review", id]);
+  assert.equal(t.oxagent(["done", id]).status, 1);
+  const r = t.oxagent(["review", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(t.read(id).review.requests, 2);
 });
@@ -417,20 +417,20 @@ test("review refuses a failing or stale verifier; give-up and stop need no sign-
   summary(t, id);
   const job = t.read(id);
   job.verifier = { rounds: 1, verdict: null, history: [] };
-  writeFileSync(join(t.repo, ".orka", "jobs", `${id}.json`), JSON.stringify(job));
+  writeFileSync(join(t.repo, ".0xagent", "jobs", `${id}.json`), JSON.stringify(job));
   mkdirSync(join(t.dir(id), "results"), { recursive: true });
   writeFileSync(join(t.dir(id), "results", "verifier.json"), JSON.stringify({ round: 1, verdict: "fail", failures: [{ check: "toggle", evidence: "no data-theme" }] }));
-  const r = t.orka(["review", id]);
+  const r = t.oxagent(["review", id]);
   assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /orka review: verifier: fail/);
-  const g = t.orka(["done", id, "--give-up", "needs a design decision"]);
+  assert.match(r.stderr, /0xagent review: verifier: fail/);
+  const g = t.oxagent(["done", id, "--give-up", "needs a design decision"]);
   assert.equal(g.status, 0, g.stderr);
   assert.equal(t.read(id).status, "failed");
   const other = t.started("--no-gate");
   summary(t, other);
-  t.orka(["review", other]);
+  t.oxagent(["review", other]);
   t.ready(t.read(other).agent);
-  const stop = t.orka(["stop", other]);
+  const stop = t.oxagent(["stop", other]);
   assert.equal(stop.status, 0, stop.stderr);
   assert.equal(t.read(other).status, "stopped");
 });
@@ -439,24 +439,24 @@ test("approve is refused inside a job pane", () => {
   const t = scratch();
   const id = t.started("--no-gate");
   summary(t, id);
-  t.orka(["review", id]);
-  const r = t.orka(["approve", id], { ORKA_JOB: id });
+  t.oxagent(["review", id]);
+  const r = t.oxagent(["approve", id], { OXAGENT_JOB: id });
   assert.notEqual(r.status, 0);
   assert.match(r.stderr, /refused inside a job pane/);
   assert.equal(t.read(id).signoff, undefined);
 });
 
-test("orka new does not sweep: a done job's worktree stays until orka cleanup", () => {
+test("0xagent new does not sweep: a done job's worktree stays until 0xagent cleanup", () => {
   const t = scratch();
   const id = t.started("--no-gate");
   const job = t.read(id);
   Object.assign(job, { status: "done", finished: new Date().toISOString() });
-  writeFileSync(join(t.repo, ".orka", "jobs", `${id}.json`), JSON.stringify(job));
-  const r = t.orka(["new", "--title", "next", "--goal", "g", "--no-gate"]);
+  writeFileSync(join(t.repo, ".0xagent", "jobs", `${id}.json`), JSON.stringify(job));
+  const r = t.oxagent(["new", "--title", "next", "--goal", "g", "--no-gate"]);
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stderr, /cleanup:/);
   assert.ok(existsSync(job.worktree));
-  const c = spawnSync("timeout", ["60", process.execPath, ORKA, "cleanup", "--cwd", t.repo], { encoding: "utf8", env: { ...process.env, PATH: `${join(t.base, "bin")}:${process.env.PATH}`, HOME: join(t.base, "home"), XDG_RUNTIME_DIR: join(t.base, "run"), AGENT_BROWSER_SOCKET_DIR: "" } });
+  const c = spawnSync("timeout", ["60", process.execPath, OXAGENT, "cleanup", "--cwd", t.repo], { encoding: "utf8", env: { ...process.env, PATH: `${join(t.base, "bin")}:${process.env.PATH}`, HOME: join(t.base, "home"), XDG_RUNTIME_DIR: join(t.base, "run"), AGENT_BROWSER_SOCKET_DIR: "" } });
   assert.match(c.stdout, /cleanup: removed worktree/);
   assert.ok(!existsSync(job.worktree));
 });

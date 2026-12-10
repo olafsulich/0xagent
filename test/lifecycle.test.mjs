@@ -63,7 +63,7 @@ test("isStale respects status, keep, workspace and extra activity", () => {
 });
 
 function fakeProc() {
-  const root = mkdtempSync(join(tmpdir(), "orka-lifecycle-"));
+  const root = mkdtempSync(join(tmpdir(), "0xagent-lifecycle-"));
   process.on("exit", () => rmSync(root, { recursive: true, force: true }));
   const procRoot = join(root, "proc");
   const wt = join(root, "wt");
@@ -118,7 +118,7 @@ test("isServerProcess heuristics", () => {
     "zsh -l",
     "fish",
     "git status",
-    "node /x/bin/orka.mjs done abc",
+    "node /x/bin/0xagent.mjs done abc",
     "ls -la",
   ]) assert.equal(isServerProcess(c), false, c);
 });

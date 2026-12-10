@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { piSlug } from "../lib/context.mjs";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 const FIX = join(import.meta.dirname, "fixtures", "context");
 const TASK = "GOAL: build part one. SCOPE: src. ACCEPTANCE: tests pass.";
 // fixtures/context/pi.jsonl: 89426 tokens on xai/grok-4.7; the fake pi registry gives it a 200k window = 45%.
@@ -15,7 +15,7 @@ const TASK = "GOAL: build part one. SCOPE: src. ACCEPTANCE: tests pass.";
 // prompts-<name> (one prompt per block, separated by a ----- line). A prompt sets the agent
 // working. `agent rename A B` moves A's state to B. Knobs: rename-fail.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-handoff-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-handoff-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -55,29 +55,29 @@ esac
   };
   registry(200000);
   const env = {
-    PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off",
-    ORKA_PROMPT_POLL_MS: "10", ORKA_PROMPT_WAIT_MS: "250", ORKA_PROMPT_BACKOFF_MS: "20", ORKA_READY_WAIT_MS: "1500", ORKA_HANDOFF_NUDGE_GRACE_MS: "1",
+    PATH: `${bin}:${process.env.PATH}`, HOME: home, XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off",
+    OXAGENT_PROMPT_POLL_MS: "10", OXAGENT_PROMPT_WAIT_MS: "250", OXAGENT_PROMPT_BACKOFF_MS: "20", OXAGENT_READY_WAIT_MS: "1500", OXAGENT_HANDOFF_NUDGE_GRACE_MS: "1",
   };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
   const file = (f) => (existsSync(join(st, f)) ? readFileSync(join(st, f), "utf8") : "");
   return {
-    base, repo, home, orka, registry,
+    base, repo, home, oxagent, registry,
     setStatus: (name, s) => writeFileSync(join(st, `status-${name}`), s),
     setPane: (name, pane) => writeFileSync(join(st, `pane-${name}`), pane),
     noRegistry: () => rmSync(join(home, ".pi", "agent", "models-store.json"), { force: true }),
     prompts: (name) => file(`prompts-${name}`).split("-----\n").filter((p) => p.trim()),
     calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean),
     config: (handoff) => {
-      const path = join(repo, ".orka", "config.json");
+      const path = join(repo, ".0xagent", "config.json");
       writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), handoff }));
     },
   };
 }
 
 function makeJob(t) {
-  const id = t.orka(["new", "--kind", "pi", "--title", "h", "--goal", "g", "--no-gate"]).stdout.trim();
-  const path = join(t.repo, ".orka", "jobs", `${id}.json`);
+  const id = t.oxagent(["new", "--kind", "pi", "--title", "h", "--goal", "g", "--no-gate"]).stdout.trim();
+  const path = join(t.repo, ".0xagent", "jobs", `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   const worktree = join(t.repo, "wt");
   mkdirSync(worktree, { recursive: true });
@@ -85,7 +85,7 @@ function makeJob(t) {
   writeFileSync(path, JSON.stringify(job));
   t.setPane("orch", "p-orch");
   t.setStatus("orch", "working");
-  const dir = join(t.repo, ".orka", "jobs", id);
+  const dir = join(t.repo, ".0xagent", "jobs", id);
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   // The worker's pi transcript, at the path pi uses for --session-id.
   const transcriptFor = (sessionId) => {
@@ -94,7 +94,7 @@ function makeJob(t) {
     copyFileSync(join(FIX, "pi.jsonl"), join(folder, `2026-10-22T10-00-00-000Z_${sessionId}.jsonl`));
   };
   const transcript = (name) => transcriptFor(read().workers.find((x) => x.name === name).sessionId);
-  // The orchestrator, as orka run starts it: a session id and its transcript.
+  // The orchestrator, as 0xagent run starts it: a session id and its transcript.
   const lead = () => {
     const job = read();
     job.sessionId = "lead-session-1";
@@ -105,13 +105,13 @@ function makeJob(t) {
 }
 
 function startWorker(t, j, name = "builder", extra = []) {
-  const r = t.orka(["worker", "--job", j.id, "--name", name, "--task", TASK, ...extra]);
+  const r = t.oxagent(["worker", "--job", j.id, "--name", name, "--task", TASK, ...extra]);
   assert.equal(r.status, 0, r.stderr);
   t.setStatus(name, "idle");
   j.transcript(name);
 }
 
-test("orka worker starts the pane with --session-id and records it", () => {
+test("0xagent worker starts the pane with --session-id and records it", () => {
   const t = scratch();
   const j = makeJob(t);
   startWorker(t, j);
@@ -132,7 +132,7 @@ test("a claude pane gets the handoff hook as PostToolUse next to the statusline"
   const job = j.read();
   Object.assign(job, { kind: "claude", workerModel: "haiku" });
   writeFileSync(j.path, JSON.stringify(job));
-  const r = t.orka(["worker", "--job", j.id, "--name", "builder", "--task", TASK]);
+  const r = t.oxagent(["worker", "--job", j.id, "--name", "builder", "--task", TASK]);
   assert.equal(r.status, 0, r.stderr);
   const settings = JSON.parse(readFileSync(join(j.dir, "context", "claude-settings.json"), "utf8"));
   assert.match(settings.statusLine.command, /lib\/statusline\.mjs/);
@@ -150,19 +150,19 @@ test("a pane whose own hook already asked is adopted, not asked again; the succe
   mkdirSync(join(j.dir, "context"), { recursive: true });
   writeFileSync(join(j.dir, "context", `${w.sessionId}.hook.json`), JSON.stringify({ sessionId: w.sessionId, kind: "pi", role: "worker", name: "builder", n: 1, note, tokens: 89426, window: 200000, source: "pi runtime xai/grok-4.7", pct: 0.447, at: new Date().toISOString() }));
   t.setStatus("builder", "working");
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /its hook asked at 45%/);
   assert.equal(t.prompts("builder").length, 1, "only the task: the poll path does not ask again");
   const h = j.read().workers[0].handoff;
   assert.deepEqual([h.state, h.mode, h.n, h.note, h.pct], ["nudged", "hook", 1, note, 0.447]);
   assert.ok(j.decisions().some((d) => d.includes("asked by its own pi hook after a tool call")));
-  assert.equal(t.orka(["handoff", j.id]).status, 0);
+  assert.equal(t.oxagent(["handoff", j.id]).status, 0);
   assert.equal(t.prompts("builder").length, 1, "a second pass while the hook ask is in flight asks nothing");
   mkdirSync(join(j.dir, "handoff"), { recursive: true });
   writeFileSync(note, "## Remaining slice\nfinish part one\n");
   t.setStatus("builder", "idle");
-  assert.equal(t.orka(["handoff", j.id]).status, 0);
+  assert.equal(t.oxagent(["handoff", j.id]).status, 0);
   const workers = j.read().workers;
   assert.equal(workers.length, 2);
   assert.equal(workers[0].name, "builder-h1");
@@ -175,12 +175,12 @@ test("below the threshold: measured and recorded, nobody prompted", () => {
   const j = makeJob(t);
   t.config({ threshold: 0.5 });
   startWorker(t, j);
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /builder: 89426\/200000 tokens 45% \(pi registry xai\/grok-4.7\) -> keep \(45% < 50%\)/);
   assert.equal(t.prompts("builder").length, 1); // only the task
   assert.equal(j.read().workers[0].context.pct, 0.447);
-  assert.match(t.orka(["status", j.id]).stdout, /worker: builder .* ctx=45% of 200k \(pi registry xai\/grok-4.7\)/);
+  assert.match(t.oxagent(["status", j.id]).stdout, /worker: builder .* ctx=45% of 200k \(pi registry xai\/grok-4.7\)/);
 });
 
 test("past the threshold but blocked: waits", () => {
@@ -189,7 +189,7 @@ test("past the threshold but blocked: waits", () => {
   t.config({ threshold: 0.4 });
   startWorker(t, j);
   t.setStatus("builder", "blocked");
-  assert.match(t.orka(["handoff", j.id]).stdout, /45% \(pi registry xai\/grok-4.7\) blocked -> keep \(45% but blocked\)/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /45% \(pi registry xai\/grok-4.7\) blocked -> keep \(45% but blocked\)/);
   assert.equal(t.prompts("builder").length, 1);
 });
 
@@ -201,7 +201,7 @@ test("full handoff: note asked, old agent renamed and kept open, fresh agent pic
   const first = j.read().workers[0];
   const note = join(j.dir, "handoff", "builder-1.md");
 
-  assert.equal(t.orka(["handoff", j.id]).status, 0);
+  assert.equal(t.oxagent(["handoff", j.id]).status, 0);
   const asked = t.prompts("builder");
   assert.equal(asked.length, 2);
   assert.equal(asked[1].split("\n")[0], `/skill:handoff ${note} role=worker`);
@@ -210,15 +210,15 @@ test("full handoff: note asked, old agent renamed and kept open, fresh agent pic
   assert.equal(w.handoff.state, "writing");
   assert.equal(w.handoff.n, 1);
   assert.equal(w.handoff.note, note);
-  assert.match(t.orka(["status", j.id]).stdout, /handoff=writing/);
+  assert.match(t.oxagent(["status", j.id]).stdout, /handoff=writing/);
 
   // No note yet: nothing moves.
   t.setStatus("builder", "idle");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.ok(!t.calls().some((c) => c.startsWith("herdr agent rename")));
 
   writeFileSync(note, "Changes: src/a.js\nRemaining slice: part two\n");
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.equal(r.status, 0, r.stderr);
   const calls = t.calls();
   assert.ok(calls.includes("herdr agent rename builder builder-h1"), calls.join("\n"));
@@ -246,7 +246,7 @@ test("full handoff: note asked, old agent renamed and kept open, fresh agent pic
 
   const successor = t.prompts("builder");
   assert.equal(successor.length, 1);
-  assert.match(successor[0], /You are a worker for orka job/);
+  assert.match(successor[0], /You are a worker for 0xagent job/);
   assert.match(successor[0], /HANDOFF \(h1\)/);
   assert.ok(successor[0].includes(`Read ${note} first`));
   // The old agent's prompts moved with its name; it got nothing new.
@@ -256,15 +256,15 @@ test("full handoff: note asked, old agent renamed and kept open, fresh agent pic
   assert.equal(rows.length, 2);
   assert.match(rows[0], /\thandoff\task builder for handoff note h1\t/);
   assert.match(rows[1], /\thandoff\tbuilder-h1 -> fresh builder \(h1\)\t.*45% when the note was done; old pane p-1 stays open/);
-  const digest = t.orka(["digest", j.id]).stdout;
+  const digest = t.oxagent(["digest", j.id]).stdout;
   assert.match(digest, /- builder-h1 handed off at 45% to builder, pane open/);
   assert.match(digest, /builder-h1 -> fresh builder/);
-  assert.match(t.orka(["status", j.id]).stdout, /worker: builder-h1 pane=p-1 .*handed-off->builder \(h1, pane open\)/);
+  assert.match(t.oxagent(["status", j.id]).stdout, /worker: builder-h1 pane=p-1 .*handed-off->builder \(h1, pane open\)/);
 
   // The successor is measured again under the same name; a second handoff would be h2.
   t.setStatus("builder", "idle");
   j.transcript("builder");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.equal(j.read().workers[1].handoff.note, join(j.dir, "handoff", "builder-2.md"));
 });
 
@@ -274,11 +274,11 @@ test("herdr status done (finished turn, not looked at) is a safe point like idle
   t.config({ threshold: 0.4 });
   startWorker(t, j);
   t.setStatus("builder", "done");
-  assert.match(t.orka(["handoff", j.id]).stdout, /45% \(pi registry xai\/grok-4.7\) done -> hand off/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /45% \(pi registry xai\/grok-4.7\) done -> hand off/);
   assert.equal(t.prompts("builder").length, 2);
   writeFileSync(join(j.dir, "handoff", "builder-1.md"), "note");
   t.setStatus("builder", "done");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.equal(j.read().workers[0].name, "builder-h1");
   assert.equal(j.read().workers.length, 2);
 });
@@ -288,12 +288,12 @@ test("done after a handoff closes both panes; before that none is closed", () =>
   const j = makeJob(t);
   t.config({ threshold: 0.4 });
   startWorker(t, j);
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   writeFileSync(join(j.dir, "handoff", "builder-1.md"), "note");
   t.setStatus("builder", "idle");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.ok(!t.calls().some((c) => c.startsWith("herdr pane close")));
-  const r = t.orka(["done", j.id]);
+  const r = t.oxagent(["done", j.id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /closed worker pane p-1 \(builder-h1\)/);
   assert.match(r.stdout, /closed worker pane p-2 \(builder\)/);
@@ -306,13 +306,13 @@ test("exempt: verifier, a worker with a result file, handoff false", () => {
   startWorker(t, j, "verifier", ["--role", "verifier"]);
   startWorker(t, j, "done-one");
   writeFileSync(join(j.dir, "results", "done-one.json"), '{"ok":true}');
-  assert.match(t.orka(["handoff", j.id]).stdout, /no pane to measure/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /no pane to measure/);
   assert.equal(t.prompts("verifier").length, 1);
   assert.equal(t.prompts("done-one").length, 1);
 
   startWorker(t, j, "builder");
   t.config(false);
-  assert.match(t.orka(["handoff", j.id]).stdout, /no pane to measure/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /no pane to measure/);
   assert.equal(t.prompts("builder").length, 1);
 });
 
@@ -321,11 +321,11 @@ test("a rename herdr refuses abandons the handoff: no new pane, name kept, reaso
   const j = makeJob(t);
   t.config({ threshold: 0.4 });
   startWorker(t, j);
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   writeFileSync(join(j.dir, "handoff", "builder-1.md"), "note");
   t.setStatus("builder", "idle");
   writeFileSync(join(t.base, "rename-fail"), "");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   const job = j.read();
   assert.equal(job.workers.length, 1);
   assert.equal(job.workers[0].name, "builder");
@@ -334,7 +334,7 @@ test("a rename herdr refuses abandons the handoff: no new pane, name kept, reaso
   assert.ok(!t.calls().some((c) => c.startsWith("herdr pane split --pane p-1")));
   assert.match(j.decisions().at(-1), /handoff of builder abandoned/);
   // Failed once: not asked again on the next pass.
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.equal(t.prompts("builder").length, 2);
 });
 
@@ -344,7 +344,7 @@ test("mid-turn: a working agent past the cap gets a queued message, then hands o
   t.config({ threshold: 0.4 });
   startWorker(t, j);
   t.setStatus("builder", "working");
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.match(r.stdout, /45% \(pi registry xai\/grok-4.7\) working -> hand off \(queued mid-turn\)/);
   const note = join(j.dir, "handoff", "builder-1.md");
   const asked = t.prompts("builder");
@@ -358,14 +358,14 @@ test("mid-turn: a working agent past the cap gets a queued message, then hands o
   assert.equal(w.handoff.mode, "queue");
   assert.equal(w.handoff.pct, 0.447);
   assert.match(j.decisions()[0], /queued mid-turn/);
-  assert.match(t.orka(["status", j.id]).stdout, /handoff=nudged/);
+  assert.match(t.oxagent(["status", j.id]).stdout, /handoff=nudged/);
   // Still working, no note: nothing more is sent.
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.equal(t.prompts("builder").length, 2);
   // The agent ran the skill at its stopping point and ended the turn.
   writeFileSync(note, "Remaining slice: part two\n");
   t.setStatus("builder", "idle");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   const job = j.read();
   assert.equal(job.workers[0].name, "builder-h1");
   assert.equal(job.workers[1].handoffs[0].mode, "queue");
@@ -378,35 +378,35 @@ test("mid-turn: nudged but idle without a note runs the skill command directly a
   t.config({ threshold: 0.4 });
   startWorker(t, j);
   t.setStatus("builder", "working");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   t.setStatus("builder", "idle");
-  t.orka(["handoff", j.id]); // first idle sighting starts the grace
+  t.oxagent(["handoff", j.id]); // first idle sighting starts the grace
   assert.equal(t.prompts("builder").length, 2);
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   const asked = t.prompts("builder");
   assert.equal(asked.length, 3);
   assert.match(asked[2], /^\/skill:handoff .*builder-1\.md role=worker/);
   assert.equal(j.read().workers[0].handoff.state, "writing");
 });
 
-test("window unknown: no automatic handoff, logged once, status says so; orka handoff <id> <name> still works", () => {
+test("window unknown: no automatic handoff, logged once, status says so; 0xagent handoff <id> <name> still works", () => {
   const t = scratch();
   const j = makeJob(t);
   t.config({ threshold: 0.01 });
   t.noRegistry();
   startWorker(t, j);
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.match(r.stdout, /builder: 89426 tokens, window unknown -> keep \(window unknown\)/);
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   assert.equal(t.prompts("builder").length, 1);
   const rows = j.decisions();
   assert.equal(rows.length, 1);
   assert.match(rows[0], /no automatic handoff for builder\twindow unknown \(pi, model grok-4.7\)/);
-  assert.match(t.orka(["status", j.id]).stdout, /worker: builder .*ctx=window-unknown \(89k tokens, no auto handoff\)/);
+  assert.match(t.oxagent(["status", j.id]).stdout, /worker: builder .*ctx=window-unknown \(89k tokens, no auto handoff\)/);
   // By hand: asked at once, no threshold.
-  const m = t.orka(["handoff", j.id, "builder"]);
+  const m = t.oxagent(["handoff", j.id, "builder"]);
   assert.match(m.stdout, /builder: 89426 tokens, window unknown idle -> hand off \(asked by hand\)/);
-  assert.match(t.prompts("builder")[1], /^\/skill:handoff .*builder-1\.md role=worker\norka: a handoff was asked for by hand/);
+  assert.match(t.prompts("builder")[1], /^\/skill:handoff .*builder-1\.md role=worker\n0xagent: a handoff was asked for by hand/);
 });
 
 test("handoff.contextWindow is used only when the runtime reports nothing", () => {
@@ -415,9 +415,9 @@ test("handoff.contextWindow is used only when the runtime reports nothing", () =
   t.noRegistry();
   t.config({ contextWindow: { grok: 100000 } });
   startWorker(t, j);
-  assert.match(t.orka(["handoff", j.id, "--dry-run"]).stdout, /89426\/100000 tokens 89% \(handoff.contextWindow\)/);
+  assert.match(t.oxagent(["handoff", j.id, "--dry-run"]).stdout, /89426\/100000 tokens 89% \(handoff.contextWindow\)/);
   t.registry(500000);
-  assert.match(t.orka(["handoff", j.id, "--dry-run"]).stdout, /89426\/500000 tokens 18% \(pi registry xai\/grok-4.7\)/);
+  assert.match(t.oxagent(["handoff", j.id, "--dry-run"]).stdout, /89426\/500000 tokens 18% \(pi registry xai\/grok-4.7\)/);
 });
 
 test("cap: after handoff.maxHandoffs a successor past the threshold is left alone, logged once", () => {
@@ -425,14 +425,14 @@ test("cap: after handoff.maxHandoffs a successor past the threshold is left alon
   const j = makeJob(t);
   t.config({ threshold: 0.4, maxHandoffs: 1 });
   startWorker(t, j);
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   writeFileSync(join(j.dir, "handoff", "builder-1.md"), "note");
   t.setStatus("builder", "idle");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   t.setStatus("builder", "idle");
   j.transcript("builder");
-  assert.match(t.orka(["handoff", j.id]).stdout, /builder: .* -> keep \(cap of 1 handoffs reached\)/);
-  t.orka(["handoff", j.id]);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /builder: .* -> keep \(cap of 1 handoffs reached\)/);
+  t.oxagent(["handoff", j.id]);
   assert.equal(t.prompts("builder").length, 1); // only the successor's task
   assert.equal(j.decisions().filter((r) => /no more handoffs for builder/.test(r)).length, 1);
 });
@@ -447,7 +447,7 @@ test("orchestrator handoff (default on): note with job state, renamed and kept o
   j.lead();
   t.setStatus("orch", "idle");
   const before = t.calls().length;
-  const r = t.orka(["handoff", j.id]);
+  const r = t.oxagent(["handoff", j.id]);
   assert.match(r.stdout, /orch \(orchestrator\): 89426\/200000 tokens 45% \(pi registry xai\/grok-4.7\) idle -> hand off/);
   const note = join(j.dir, "handoff", "orchestrator-1.md");
   assert.match(t.prompts("orch")[0], new RegExp(`^/skill:handoff ${note.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} role=orchestrator`));
@@ -455,7 +455,7 @@ test("orchestrator handoff (default on): note with job state, renamed and kept o
 
   writeFileSync(note, "Plan: two parts\nWorkers: builder owns src (done)\n");
   t.setStatus("orch", "idle");
-  t.orka(["handoff", j.id]);
+  t.oxagent(["handoff", j.id]);
   const calls = t.calls().slice(before);
   assert.ok(calls.includes("herdr agent rename orch orch-h1"), calls.join("\n"));
   assert.ok(calls.some((c) => c.startsWith("herdr pane split --pane p-orch --direction down")));
@@ -477,16 +477,16 @@ test("orchestrator handoff (default on): note with job state, renamed and kept o
   assert.ok(calls.some((c) => c.startsWith("herdr agent start orch --kind pi --pane p-3") && c.includes(`--session-id ${job.sessionId}`)));
   const fresh = t.prompts("orch");
   assert.equal(fresh.length, 1);
-  assert.match(fresh[0], /You are the orchestrator for orka job/);
+  assert.match(fresh[0], /You are the orchestrator for 0xagent job/);
   assert.match(fresh[0], /HANDOFF \(h1\): you take over as orchestrator/);
   assert.ok(fresh[0].includes(note) && fresh[0].includes(j.path) && fresh[0].includes("decisions.tsv"));
   assert.equal(t.prompts("orch-h1").length, 1); // the old lead got nothing new
   assert.match(j.decisions().at(-1), /orch-h1 -> fresh orch \(h1\)\t.*old pane p-orch stays open/);
-  const status = t.orka(["status", j.id]).stdout;
+  const status = t.oxagent(["status", j.id]).stdout;
   assert.match(status, /orchestrator: orch-h1 pane=p-orch handed-off->orch \(h1, pane open\)/);
 
-  // orka done closes the old orchestrator pane with the worker panes, then the current one last.
-  const done = t.orka(["done", j.id]);
+  // 0xagent done closes the old orchestrator pane with the worker panes, then the current one last.
+  const done = t.oxagent(["done", j.id]);
   assert.equal(done.status, 0, done.stderr);
   assert.match(done.stdout, /closed old orchestrator pane p-orch \(orch-h1\)/);
   // The current orchestrator pane closes last, after the old one (docs/pane-hygiene.md).
@@ -501,11 +501,11 @@ test("orchestrator handoff off with handoff.orchestrator false; working lead get
   t.config({ threshold: 0.4, orchestrator: false });
   j.lead();
   t.setStatus("orch", "idle");
-  assert.match(t.orka(["handoff", j.id]).stdout, /no pane to measure/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /no pane to measure/);
   assert.equal(t.prompts("orch").length, 0);
   t.config({ threshold: 0.4 });
   t.setStatus("orch", "working");
-  assert.match(t.orka(["handoff", j.id]).stdout, /orch \(orchestrator\): .* working -> hand off \(queued mid-turn\)/);
+  assert.match(t.oxagent(["handoff", j.id]).stdout, /orch \(orchestrator\): .* working -> hand off \(queued mid-turn\)/);
   assert.match(t.prompts("orch")[0], /next clean stopping point.*role=orchestrator/s);
   assert.equal(j.read().lead.handoff.state, "nudged");
 });
@@ -559,7 +559,7 @@ test("the watcher runs the handoff tick every poll, and a throwing tick does not
 });
 
 // The handoff tick and the browser housekeeping are separate hooks: one deps key each, so neither
-// replaces the other in the deps object orka watch builds.
+// replaces the other in the deps object 0xagent watch builds.
 test("the watcher runs housekeep once per poll, apart from the handoff tick", async () => {
   const { watchJob } = await import("../lib/watch.mjs");
   let polls = 0;
@@ -575,10 +575,10 @@ test("the watcher runs housekeep once per poll, apart from the handoff tick", as
   };
   await watchJob({ jobId: "1", agent: "orch", pane: "p", deps, waitMs: 1 });
   assert.deepEqual(calls, { tick: 3, housekeep: 3 });
-  const src = readFileSync(new URL("../bin/orka.mjs", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../bin/0xagent.mjs", import.meta.url), "utf8");
   const watchDeps = src.slice(src.indexOf("async function cmdWatch"), src.indexOf("watch.watchJob({", src.indexOf("async function cmdWatch")));
-  assert.equal(watchDeps.match(/^\s+tick:/gm)?.length, 1, "orka watch passes one tick");
-  assert.equal(watchDeps.match(/^\s+housekeep:/gm)?.length, 1, "orka watch passes one housekeep");
+  assert.equal(watchDeps.match(/^\s+tick:/gm)?.length, 1, "0xagent watch passes one tick");
+  assert.equal(watchDeps.match(/^\s+housekeep:/gm)?.length, 1, "0xagent watch passes one housekeep");
 });
 
 test("busy poll: waits run in busyMs slices, busy is re-asked each slice and ticks; idle keeps one tick per waitMs", async () => {

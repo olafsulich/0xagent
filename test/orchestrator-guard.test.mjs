@@ -10,7 +10,7 @@ import { piGuardExtension } from "../lib/orchestrator-guard.mjs";
 const GUARD = join(dirname(fileURLToPath(import.meta.url)), "..", "lib", "orchestrator-guard.mjs");
 
 function setup() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "orka-guard-")));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "0xagent-guard-")));
   const worktree = join(root, "wt");
   const jobDir = join(root, "job");
   mkdirSync(join(worktree, "src"), { recursive: true });
@@ -28,8 +28,8 @@ test("Edit inside the worktree is refused, with a reason and one log row", () =>
   const s = setup();
   const r = run(s, call("Edit", { file_path: join(s.worktree, "src", "a.mjs") }, s.worktree));
   assert.equal(r.status, 2);
-  assert.match(r.stderr, /orka worker/);
-  assert.match(r.stderr, /orka steer/);
+  assert.match(r.stderr, /0xagent worker/);
+  assert.match(r.stderr, /0xagent steer/);
   const lines = readFileSync(s.log, "utf8").split("\n").filter(Boolean);
   assert.equal(lines[0], "ts\tphase\tdecision\twhy\tevidence\tresult");
   assert.equal(lines.length, 2);
@@ -104,7 +104,7 @@ test("piGuardExtension blocks a write on a worktree path and logs it, ignores a 
   assert.equal(existsSync(s.log), false);
   const got = handler({ toolName: "write", input: { path: "src/x.mjs" } }, { cwd: s.worktree });
   assert.equal(got.block, true);
-  assert.match(got.reason, /orka worker/);
+  assert.match(got.reason, /0xagent worker/);
   const handled = handler({ toolName: "edit", input: { path: join(s.worktree, "y.mjs") } }, {});
   assert.equal(handled.block, true);
   const lines = readFileSync(s.log, "utf8").split("\n").filter(Boolean);

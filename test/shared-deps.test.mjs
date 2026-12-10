@@ -6,10 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { applyDeps, isLinkStatusLine, linkState, planDeps } from "../lib/deps.mjs";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 function dirs() {
-  const base = mkdtempSync(join(tmpdir(), "orka-deps-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-deps-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const main = join(base, "main");
   const wt = join(base, "wt");
@@ -70,7 +70,7 @@ test("applyDeps links, then a broken link is relinked or reinstalled", () => {
   assert.ok(log.includes("npm ci"));
 });
 
-test("isLinkStatusLine only matches orka's own link", () => {
+test("isLinkStatusLine only matches 0xagent's own link", () => {
   const d = dirs();
   symlinkSync(join(d.main, "node_modules"), join(d.wt, "node_modules"));
   assert.equal(isLinkStatusLine(d.wt, "?? node_modules"), true);
@@ -78,9 +78,9 @@ test("isLinkStatusLine only matches orka's own link", () => {
   assert.equal(isLinkStatusLine(d.wt, " M node_modules"), false);
 });
 
-// orka worker on a running job with a real linked worktree; herdr and npm are stubs.
+// 0xagent worker on a running job with a real linked worktree; herdr and npm are stubs.
 function repoWithJob() {
-  const base = mkdtempSync(join(tmpdir(), "orka-deps-cli-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-deps-cli-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -109,23 +109,23 @@ esac
   g(["add", "."]);
   g(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"]);
   mkdirSync(join(repo, "node_modules", "left-pad"), { recursive: true });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROMPT_POLL_MS: "50" };
-  const orka = (args) => spawnSync("timeout", ["60", process.execPath, ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
-  const id = orka(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
-  const wt = join(repo, ".orka", "worktrees", id);
-  g(["worktree", "add", "-q", "-b", `orka/${id}`, wt, "HEAD"]);
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_PROMPT_POLL_MS: "50" };
+  const oxagent = (args) => spawnSync("timeout", ["60", process.execPath, OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
+  const id = oxagent(["new", "--kind", "pi", "--title", "d", "--goal", "g", "--no-gate"]).stdout.trim();
+  const wt = join(repo, ".0xagent", "worktrees", id);
+  g(["worktree", "add", "-q", "-b", `0xagent/${id}`, wt, "HEAD"]);
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
   const job = JSON.parse(readFileSync(path, "utf8"));
   Object.assign(job, { status: "running", signoff: { round: 1, at: "2026-10-23T00:00:00Z" }, pane: "p-1", agent: "orch", worktree: wt });
   writeFileSync(path, JSON.stringify(job));
   const calls = () => readFileSync(log, "utf8");
-  return { repo, wt, id, orka, g, calls, read: () => JSON.parse(readFileSync(path, "utf8")) };
+  return { repo, wt, id, oxagent, g, calls, read: () => JSON.parse(readFileSync(path, "utf8")) };
 }
 
-test("orka worker links node_modules to main, keeps it out of git, and tells the worker", () => {
+test("0xagent worker links node_modules to main, keeps it out of git, and tells the worker", () => {
   const t = repoWithJob();
-  const r = t.orka(["worker", "--job", t.id, "--name", "w1", "--task", "SCOPE: a ACCEPTANCE: b"]);
+  const r = t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", "SCOPE: a ACCEPTANCE: b"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /deps: linked node_modules -> .*\/repo\/node_modules/);
   assert.equal(readlinkSync(join(t.wt, "node_modules")), join(t.repo, "node_modules"));
@@ -133,16 +133,16 @@ test("orka worker links node_modules to main, keeps it out of git, and tells the
   assert.match(t.calls(), /node_modules in this worktree is a symlink to the main checkout's/);
   assert.equal(t.read().deps[0].action, "link");
   // The job is done: the worktree goes, the link with it, main's node_modules stays.
-  const done = t.orka(["done", t.id]);
+  const done = t.oxagent(["done", t.id]);
   assert.match(done.stdout, /cleanup: removed worktree/);
   assert.ok(!existsSync(t.wt));
   assert.ok(existsSync(join(t.repo, "node_modules", "left-pad")));
 });
 
-test("orka worker installs for real when the worktree lockfile differs from main", () => {
+test("0xagent worker installs for real when the worktree lockfile differs from main", () => {
   const t = repoWithJob();
   writeFileSync(join(t.wt, "package-lock.json"), '{"lockfileVersion":3,"changed":true}');
-  const r = t.orka(["worker", "--job", t.id, "--name", "w1", "--task", "SCOPE: a ACCEPTANCE: b"]);
+  const r = t.oxagent(["worker", "--job", t.id, "--name", "w1", "--task", "SCOPE: a ACCEPTANCE: b"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stderr, /deps: lockfile differs from main; running npm ci in the worktree/);
   assert.match(t.calls(), /^npm ci$/m);

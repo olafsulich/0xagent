@@ -104,7 +104,7 @@ test("pollEvents sends 2026-07-28 headers and _meta, returns events and cursor",
     assert.deepEqual(p.body.params._meta, {
       "io.modelcontextprotocol/protocolVersion": "2026-07-28",
       "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/events": {} } },
-      "io.modelcontextprotocol/clientInfo": { name: "orka", version: "0" },
+      "io.modelcontextprotocol/clientInfo": { name: "0xagent", version: "0" },
     });
   } finally { s.close(); }
 });

@@ -6,10 +6,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { detectGates, gateLimits, runGate, singleCommand } from "../lib/gates.mjs";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 function dir(files = {}) {
-  const d = mkdtempSync(join(tmpdir(), "orka-gates-"));
+  const d = mkdtempSync(join(tmpdir(), "0xagent-gates-"));
   process.on("exit", () => rmSync(d, { recursive: true, force: true }));
   for (const [f, body] of Object.entries(files)) writeFileSync(join(d, f), typeof body === "string" ? body : JSON.stringify(body));
   return d;
@@ -24,13 +24,13 @@ test("detectGates: package.json scripts in a fixed order, oxlint/oxfmt names inc
   assert.match(detectGates(dir({ "package.json": { scripts: { build: "x" } } })).reason, /has none of: typecheck/);
 });
 
-test("detectGates: \"gates\" in .orka/config.json overrides detection; false turns gates off", () => {
+test("detectGates: \"gates\" in .0xagent/config.json overrides detection; false turns gates off", () => {
   const d = dir({ "package.json": { scripts: { test: "node --test" } } });
   assert.deepEqual(detectGates(d, { gates: ["npm run lint -- --max-warnings 0", "make check"] }).gates, [
     { name: "npm-run-lint-max-warnings-0", command: "npm run lint -- --max-warnings 0" },
     { name: "make-check", command: "make check" },
   ]);
-  assert.deepEqual(detectGates(d, { gates: false }), { gates: [], source: "off", reason: '"gates": false in .orka/config.json' });
+  assert.deepEqual(detectGates(d, { gates: false }), { gates: [], source: "off", reason: '"gates": false in .0xagent/config.json' });
   assert.deepEqual(gateLimits({}), { timeoutMs: 600000, budgetMs: 1200000 });
   assert.deepEqual(gateLimits({ gateTimeout: "30s", gateBudget: "2m" }), { timeoutMs: 30000, budgetMs: 120000 });
 });
@@ -63,7 +63,7 @@ test("runGate: exit code and output tail; a timeout and stray children leave no 
 
 // A real repo (base commit + linked worktree on the job branch) with a herdr stub that starts agents.
 function scratch({ pkg = { scripts: { test: "node -e \"process.exit(require('fs').existsSync('broken') ? 1 : 0)\"" } }, baseFiles = {} } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-gates-cli-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-gates-cli-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -89,20 +89,20 @@ esac
   for (const [f, body] of Object.entries(baseFiles)) writeFileSync(join(repo, f), body);
   g(["add", "-A"]);
   g(["commit", "-qm", "base"]);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_PROMPT_POLL_MS: "50" };
-  const orka = (args) => spawnSync("timeout", ["120", process.execPath, ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  orka(["init"]);
-  const id = orka(["new", "--kind", "pi", "--title", "g", "--goal", "g", "--no-gate"]).stdout.trim();
-  const wt = join(repo, ".orka", "worktrees", id);
-  g(["worktree", "add", "-q", "-b", `orka/${id}`, wt, "HEAD"]);
-  const path = join(repo, ".orka", "jobs", `${id}.json`);
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_PROMPT_POLL_MS: "50" };
+  const oxagent = (args) => spawnSync("timeout", ["120", process.execPath, OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  oxagent(["init"]);
+  const id = oxagent(["new", "--kind", "pi", "--title", "g", "--goal", "g", "--no-gate"]).stdout.trim();
+  const wt = join(repo, ".0xagent", "worktrees", id);
+  g(["worktree", "add", "-q", "-b", `0xagent/${id}`, wt, "HEAD"]);
+  const path = join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = () => JSON.parse(readFileSync(path, "utf8"));
   const patch = (extra) => writeFileSync(path, JSON.stringify({ ...read(), ...extra }));
   patch({ status: "running", pane: "p-1", agent: "orch", worktree: wt, baseCommit: g(["rev-parse", "HEAD"]) });
   const starts = () => readFileSync(log, "utf8").split("\n").filter((l) => l.startsWith("herdr agent start verifier")).length;
-  const verifier = (task = "GOAL: check it\nACCEPTANCE: the toggle works") => orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", task]);
-  const decisions = () => readFileSync(join(repo, ".orka", "jobs", id, "decisions.tsv"), "utf8");
-  return { repo, wt, id, orka, read, patch, starts, verifier, decisions };
+  const verifier = (task = "GOAL: check it\nACCEPTANCE: the toggle works") => oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", task]);
+  const decisions = () => readFileSync(join(repo, ".0xagent", "jobs", id, "decisions.tsv"), "utf8");
+  return { repo, wt, id, oxagent, read, patch, starts, verifier, decisions };
 }
 
 test("a red gate starts no verifier; after the fix the gates pass and the verifier starts", () => {
@@ -118,10 +118,10 @@ test("a red gate starts no verifier; after the fix the gates pass and the verifi
   assert.deepEqual([job.gates.rounds, job.gates.verdict, job.gates.history[0].failing], [1, "fail", ["test"]]);
   assert.equal(job.verifier?.rounds || 0, 0, "gate rounds are not verifier rounds");
   assert.match(t.decisions(), /\tgate\tgate round 1: fail\tblocking: test exit 1\t.*\tno verifier started/);
-  const digest = t.orka(["digest", t.id]).stdout;
+  const digest = t.oxagent(["digest", t.id]).stdout;
   assert.match(digest, /gates: round 1 fail blocking=test; no verifier started, route to the owning builder/);
   assert.match(digest, /gate test: `npm test` exit 1: /);
-  assert.ok(existsSync(join(t.repo, ".orka", "jobs", t.id, "results", "gates", "round-1.json")));
+  assert.ok(existsSync(join(t.repo, ".0xagent", "jobs", t.id, "results", "gates", "round-1.json")));
   rmSync(join(t.wt, "broken"));
   const ok = t.verifier();
   assert.equal(ok.status, 0, ok.stderr);
@@ -129,7 +129,7 @@ test("a red gate starts no verifier; after the fix the gates pass and the verifi
   assert.equal(t.starts(), 1);
   job = t.read();
   assert.deepEqual([job.gates.rounds, job.gates.verdict, job.verifier.rounds], [2, "pass", 1]);
-  assert.match(t.orka(["status", t.id]).stdout, /gates: round 2 pass/);
+  assert.match(t.oxagent(["status", t.id]).stdout, /gates: round 2 pass/);
 });
 
 test("a gate that also fails on the base commit is a warning, proved once per (base, command)", () => {
@@ -139,9 +139,9 @@ test("a gate that also fails on the base commit is a warning, proved once per (b
   assert.match(r.stderr, /gate test: preexisting \(exit 1.*\); fails on base [0-9a-f]{8} too \(warning\)/);
   assert.equal(t.starts(), 1);
   assert.deepEqual(t.read().gates.history[0].warnings, ["test"]);
-  const cache = JSON.parse(readFileSync(join(t.repo, ".orka", "gates-base.json"), "utf8"));
+  const cache = JSON.parse(readFileSync(join(t.repo, ".0xagent", "gates-base.json"), "utf8"));
   assert.equal(Object.values(cache)[0].exit, 1);
-  const summary = JSON.parse(readFileSync(join(t.repo, ".orka", "jobs", t.id, "results", "gates", "round-1.json"), "utf8"));
+  const summary = JSON.parse(readFileSync(join(t.repo, ".0xagent", "jobs", t.id, "results", "gates", "round-1.json"), "utf8"));
   assert.equal(summary.results[0].base.cached, undefined);
   assert.equal(spawnSync("git", ["worktree", "list"], { cwd: t.repo, encoding: "utf8" }).stdout.includes("gate-base"), false, "the base worktree is removed");
 });
@@ -154,11 +154,11 @@ test("single-command acceptance that passes after green gates records a pass by 
   assert.equal(t.starts(), 0);
   const job = t.read();
   assert.deepEqual([job.verifier.rounds, job.verifier.verdict, job.verifier.history[0].by], [1, "pass", "gate"]);
-  const result = JSON.parse(readFileSync(join(t.repo, ".orka", "jobs", t.id, "results", "verifier.json"), "utf8"));
+  const result = JSON.parse(readFileSync(join(t.repo, ".0xagent", "jobs", t.id, "results", "verifier.json"), "utf8"));
   assert.deepEqual([result.by, result.verdict, result.round], ["gate", "pass", 1]);
-  assert.match(t.orka(["status", t.id]).stdout, /verified by gate: pass, round 1/);
+  assert.match(t.oxagent(["status", t.id]).stdout, /verified by gate: pass, round 1/);
   assert.match(t.decisions(), /\tgate\tverifier round 1: pass by gate\t/);
-  const fail = t.orka(["worker", "--job", t.id, "--name", "verifier", "--role", "verifier", "--task", "x", "--accept", "exit 4"]);
+  const fail = t.oxagent(["worker", "--job", t.id, "--name", "verifier", "--role", "verifier", "--task", "x", "--accept", "exit 4"]);
   assert.equal(fail.status, 1);
   assert.match(fail.stderr, /acceptance `exit 4`: fail \(exit 4\)/);
   assert.equal(t.starts(), 0);
@@ -167,7 +167,7 @@ test("single-command acceptance that passes after green gates records a pass by 
 test("a UI job always gets the verifier, even with a single acceptance command", () => {
   const t = scratch();
   t.patch({ jobType: "ui" });
-  const dry = t.orka(["worker", "--job", t.id, "--name", "verifier", "--role", "verifier", "--task", "ACCEPTANCE: `npm test`", "--dry-run"]);
+  const dry = t.oxagent(["worker", "--job", t.id, "--name", "verifier", "--role", "verifier", "--task", "ACCEPTANCE: `npm test`", "--dry-run"]);
   assert.match(dry.stdout, /gates: npm test \(package\.json scripts: test\)\nacceptance by gate: no \(UI job: always verified\)/);
   const r = t.verifier("ACCEPTANCE: `npm test`");
   assert.equal(r.status, 0, r.stderr);
@@ -177,7 +177,7 @@ test("a UI job always gets the verifier, even with a single acceptance command",
 test("\"gates\": false starts the verifier with no gate round", () => {
   const t = scratch();
   writeFileSync(join(t.wt, "broken"), "x");
-  const cfg = join(t.repo, ".orka", "config.json");
+  const cfg = join(t.repo, ".0xagent", "config.json");
   writeFileSync(cfg, JSON.stringify({ ...JSON.parse(readFileSync(cfg, "utf8")), gates: false }));
   const r = t.verifier();
   assert.equal(r.status, 0, r.stderr);

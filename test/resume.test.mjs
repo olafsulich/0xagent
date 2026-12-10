@@ -5,12 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // Fake herdr: an agent is gone while dead-<name> exists, a pane exists while pane-<id> exists.
 // A started agent is idle and ready until prompted, then working. A real git repo.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-resume-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-resume-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -50,20 +50,20 @@ esac
     HOME: home,
     XDG_RUNTIME_DIR: join(base, "run"),
     AGENT_BROWSER_SOCKET_DIR: "",
-    ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1",
-    ORKA_MEMORY_GUARD: "off",
-    ORKA_FAKE_WATCHERS: join(base, "watchers.json"),
-    ORKA_READY_WAIT_MS: "2000",
-    ORKA_PROMPT_WAIT_MS: "2000",
+    OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1",
+    OXAGENT_MEMORY_GUARD: "off",
+    OXAGENT_FAKE_WATCHERS: join(base, "watchers.json"),
+    OXAGENT_READY_WAIT_MS: "2000",
+    OXAGENT_PROMPT_WAIT_MS: "2000",
   };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env });
-  orka(["init"]);
-  const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env });
+  oxagent(["init"]);
+  const jobFile = (id) => join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
   const patch = (id, fields) => writeFileSync(jobFile(id), JSON.stringify({ ...read(id), ...fields }, null, 2));
   const started = (...extra) => {
-    const id = orka(["new", "--title", "resume me", "--goal", "Add a mul function.", "--no-gate", ...extra]).stdout.trim();
-    const r = orka(["run", id]);
+    const id = oxagent(["new", "--title", "resume me", "--goal", "Add a mul function.", "--no-gate", ...extra]).stdout.trim();
+    const r = oxagent(["run", id]);
     assert.equal(r.status, 0, r.stderr);
     return id;
   };
@@ -79,10 +79,10 @@ esac
     writeFileSync(join(dir, `${sessionId}.jsonl`), "{}\n");
   };
   const decisions = (id) => {
-    const p = join(repo, ".orka", "jobs", id, "decisions.tsv");
+    const p = join(repo, ".0xagent", "jobs", id, "decisions.tsv");
     return existsSync(p) ? readFileSync(p, "utf8") : "";
   };
-  return { base, repo, orka, read, patch, started, kill, transcript, decisions, alivePane: (p) => writeFileSync(join(base, `pane-${p}`), ""), calls: () => readFileSync(log, "utf8") };
+  return { base, repo, oxagent, read, patch, started, kill, transcript, decisions, alivePane: (p) => writeFileSync(join(base, `pane-${p}`), ""), calls: () => readFileSync(log, "utf8") };
 }
 
 test("resume reopens the session of a dead-pane running job in a new pane and rewires agent and pane", () => {
@@ -91,7 +91,7 @@ test("resume reopens the session of a dead-pane running job in a new pane and re
   const before = t.read(id);
   t.transcript(before.sessionId);
   t.kill(id);
-  const r = t.orka(["resume", id]);
+  const r = t.oxagent(["resume", id]);
   assert.equal(r.status, 0, r.stderr);
   const calls = t.calls();
   // The old pane is gone and no worker pane is alive: a new workspace.
@@ -99,7 +99,7 @@ test("resume reopens the session of a dead-pane running job in a new pane and re
   assert.match(calls, new RegExp(`herdr agent start ${before.agent} --kind claude --pane p-ws2 .*-- --model \\S+ --resume ${before.sessionId}`));
   assert.doesNotMatch(calls, /--session-id/);
   assert.doesNotMatch(calls, /pane close/);
-  assert.match(calls, /orka resume: your pane was gone/);
+  assert.match(calls, /0xagent resume: your pane was gone/);
   assert.match(calls, /Status running: continue the flow/);
   const job = t.read(id);
   assert.equal(job.pane, "p-ws2");
@@ -122,7 +122,7 @@ test("resume splits next to a pane of the job that is still alive, and never tou
   t.transcript(t.read(id).sessionId);
   t.kill(id);
   t.alivePane("p-worker");
-  const r = t.orka(["resume", id]);
+  const r = t.oxagent(["resume", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(t.calls(), /herdr pane split --pane p-worker /);
   assert.doesNotMatch(t.calls(), /workspace create/);
@@ -135,15 +135,15 @@ test("with no transcript, resume starts a fresh orchestrator on the first prompt
   const id = t.started();
   const before = t.read(id);
   t.kill(id);
-  const r = t.orka(["resume", id]);
+  const r = t.oxagent(["resume", id]);
   assert.equal(r.status, 0, r.stderr);
   const job = t.read(id);
   assert.notEqual(job.sessionId, before.sessionId);
   const calls = t.calls();
   assert.match(calls, new RegExp(`--session-id ${job.sessionId}`));
   assert.doesNotMatch(calls, /--resume/);
-  assert.match(calls, /orka resume: you replace an orchestrator whose pane and session are gone \(no transcript was found\)/);
-  assert.match(calls, new RegExp(`Current state \\(orka digest ${id}\\)`));
+  assert.match(calls, /0xagent resume: you replace an orchestrator whose pane and session are gone \(no transcript was found\)/);
+  assert.match(calls, new RegExp(`Current state \\(0xagent digest ${id}\\)`));
   // The first prompt again: the fresh orchestrator needs the flow.
   assert.match(calls, /Write every worker --task as this brief/);
   assert.equal(job.resumes[0].mode, "fresh");
@@ -156,7 +156,7 @@ test("a job in review is reopened but not prompted; it waits on Olaf", () => {
   t.patch(id, { status: "review" });
   t.transcript(t.read(id).sessionId);
   t.kill(id);
-  const r = t.orka(["resume", id]);
+  const r = t.oxagent(["resume", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(t.calls(), /--resume/);
   assert.doesNotMatch(t.calls(), /herdr agent prompt/);
@@ -167,18 +167,18 @@ test("a job in review is reopened but not prompted; it waits on Olaf", () => {
 test("resume refuses a live orchestrator and a finished job", () => {
   const t = scratch();
   const id = t.started();
-  const live = t.orka(["resume", id]);
+  const live = t.oxagent(["resume", id]);
   assert.equal(live.status, 1);
   assert.match(live.stderr, /is still alive .*nothing to resume/);
   assert.doesNotMatch(t.calls(), /herdr agent start .*--resume/);
   t.patch(id, { status: "done" });
   t.kill(id);
-  const done = t.orka(["resume", id]);
+  const done = t.oxagent(["resume", id]);
   assert.equal(done.status, 1);
-  assert.match(done.stderr, /is done; orka resume only reattaches a running, awaiting-direction or review job/);
+  assert.match(done.stderr, /is done; 0xagent resume only reattaches a running, awaiting-direction or review job/);
   assert.doesNotMatch(t.calls(), /agent start/);
   t.patch(id, { status: "stopped" });
-  assert.match(t.orka(["resume", id]).stderr, /is stopped; orka resume only/);
+  assert.match(t.oxagent(["resume", id]).stderr, /is stopped; 0xagent resume only/);
 });
 
 test("--dry-run says what resume would do and starts nothing", () => {
@@ -186,7 +186,7 @@ test("--dry-run says what resume would do and starts nothing", () => {
   const id = t.started();
   t.transcript(t.read(id).sessionId);
   t.kill(id);
-  const r = t.orka(["resume", id, "--dry-run"]);
+  const r = t.oxagent(["resume", id, "--dry-run"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /dry-run resume .* reopen session/);
   assert.match(r.stdout, /pane: a new workspace/);
@@ -201,29 +201,29 @@ test("a pi job resumes with the same --session-id", () => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `2026_${before.sessionId}.jsonl`), "{}\n");
   t.kill(id);
-  const r = t.orka(["resume", id]);
+  const r = t.oxagent(["resume", id]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(t.calls(), new RegExp(`agent start ${before.agent} --kind pi .*--session-id ${before.sessionId}`));
   assert.doesNotMatch(t.calls(), /--resume/);
 });
 
-test("approve and steer on a job whose orchestrator pane is gone point to orka resume", () => {
+test("approve and steer on a job whose orchestrator pane is gone point to 0xagent resume", () => {
   const t = scratch();
   const id = t.started();
   t.kill(id);
-  const steerRunning = t.orka(["steer", id, "use a loop"]);
+  const steerRunning = t.oxagent(["steer", id, "use a loop"]);
   assert.equal(steerRunning.status, 1);
-  assert.match(steerRunning.stderr, new RegExp(`the orchestrator pane is gone .*not steered\\. Run orka resume ${id} to reattach it`));
+  assert.match(steerRunning.stderr, new RegExp(`the orchestrator pane is gone .*not steered\\. Run 0xagent resume ${id} to reattach it`));
   t.patch(id, { status: "awaiting-direction", gate: { on: true, state: "proposed" } });
-  const approve = t.orka(["approve", id]);
+  const approve = t.oxagent(["approve", id]);
   assert.equal(approve.status, 1);
-  assert.match(approve.stderr, new RegExp(`the job stays awaiting-direction\\. Run orka resume ${id}`));
+  assert.match(approve.stderr, new RegExp(`the job stays awaiting-direction\\. Run 0xagent resume ${id}`));
   assert.doesNotMatch(approve.stderr, /cannot resume/);
-  const steerGate = t.orka(["steer", id, "smaller"]);
-  assert.match(steerGate.stderr, new RegExp(`Run orka resume ${id}`));
+  const steerGate = t.oxagent(["steer", id, "smaller"]);
+  assert.match(steerGate.stderr, new RegExp(`Run 0xagent resume ${id}`));
   t.patch(id, { status: "review" });
-  const signoff = t.orka(["approve", id]);
+  const signoff = t.oxagent(["approve", id]);
   assert.equal(signoff.status, 1);
-  assert.match(signoff.stderr, new RegExp(`orka resume ${id} reattaches it`));
+  assert.match(signoff.stderr, new RegExp(`0xagent resume ${id} reattaches it`));
   assert.doesNotMatch(t.calls(), /agent prompt/);
 });

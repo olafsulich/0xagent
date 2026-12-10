@@ -4,10 +4,10 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // herdr and claude are stubs on PATH. herdr logs its arguments and reports a working agent once prompted.
-export function specScratch(prefix = "orka-spec-") {
+export function specScratch(prefix = "0xagent-spec-") {
   const base = mkdtempSync(join(tmpdir(), prefix));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
@@ -41,12 +41,12 @@ esac
   const g = (...args) => execFileSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, ...gitEnv } }).trim();
   g("init", "-q", "-b", "main");
   g("commit", "-q", "--allow-empty", "-m", "init");
-  const env = { ...process.env, ...gitEnv, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "home", ".config"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_BACKEND: "herdr", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off", ORKA_READY_WAIT_MS: "3000", ORKA_PROMPT_WAIT_MS: "3000" };
-  const orka = (args, opts = {}) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", opts.cwd || repo], { encoding: "utf8", env: { ...env, ...(opts.env || {}) }, input: opts.input });
-  orka(["init"]);
+  const env = { ...process.env, ...gitEnv, PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), XDG_CONFIG_HOME: join(base, "home", ".config"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_BACKEND: "herdr", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off", OXAGENT_READY_WAIT_MS: "3000", OXAGENT_PROMPT_WAIT_MS: "3000" };
+  const oxagent = (args, opts = {}) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", opts.cwd || repo], { encoding: "utf8", env: { ...env, ...(opts.env || {}) }, input: opts.input });
+  oxagent(["init"]);
   g("add", ".gitignore");
-  g("commit", "-q", "-m", "ignore .orka");
-  const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
+  g("commit", "-q", "-m", "ignore .0xagent");
+  const jobFile = (id) => join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
   const write = (id, job) => writeFileSync(jobFile(id), JSON.stringify(job));
   const writeSpec = (feature, body, commit = true) => {
@@ -69,7 +69,7 @@ esac
     fresh();
     writeFileSync(join(base, `seen-${agent}`), "");
   };
-  return { base, repo, bin, log, env, g, orka, fresh, ready, jobFile, read, write, writeSpec, calls: () => readFileSync(log, "utf8") };
+  return { base, repo, bin, log, env, g, oxagent, fresh, ready, jobFile, read, write, writeSpec, calls: () => readFileSync(log, "utf8") };
 }
 
 export const SAMPLE = `# Dark mode

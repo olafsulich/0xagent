@@ -1,5 +1,5 @@
-// A fake T3 adapter for the ORKA_T3_ADAPTER seam, scripted through files so a test can change T3's answers while a
-// detached `orka watch` runs. Nothing here talks to a server. Env:
+// A fake T3 adapter for the OXAGENT_T3_ADAPTER seam, scripted through files so a test can change T3's answers while a
+// detached `0xagent watch` runs. Nothing here talks to a server. Env:
 //   T3W_DIR   a directory holding (all optional, re-read on every call):
 //     events.jsonl   one event per line; bk.events hands each line out once (filtered by threadIds)
 //     status.json    { "<threadId>": { state, t3Status, pendingRequestCount, link } }

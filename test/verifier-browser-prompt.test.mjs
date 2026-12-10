@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { rmSync as rmScratch } from "node:fs";
 import test from "node:test";
 
-const ORKA = join(import.meta.dirname, "..", "bin", "orka.mjs");
+const OXAGENT = join(import.meta.dirname, "..", "bin", "0xagent.mjs");
 
 // herdr and claude are stubs on PATH. herdr logs its arguments and reports a working agent.
 function scratch() {
-  const base = mkdtempSync(join(tmpdir(), "orka-vbrowser-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-vbrowser-"));
   process.on("exit", () => rmScratch(base, { recursive: true, force: true }));
   const repo = join(base, "repo");
   const bin = join(base, "bin");
@@ -49,17 +49,17 @@ echo "  -h, --help        help"
   for (const n of ["herdr", "claude", "agent-browser"]) chmodSync(join(bin, n), 0o755);
   execFileSync("git", ["init", "-q"], { cwd: repo });
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"], { cwd: repo });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", ORKA_NO_WATCH: "1", ORKA_MEMORY_GUARD: "off" };
-  const orka = (args) => spawnSync(process.execPath, [ORKA, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
-  orka(["init"]);
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: join(base, "home"), XDG_RUNTIME_DIR: join(base, "run"), AGENT_BROWSER_SOCKET_DIR: "", OXAGENT_NO_WATCH: "1", OXAGENT_MEMORY_GUARD: "off" };
+  const oxagent = (args) => spawnSync(process.execPath, [OXAGENT, ...args, "--cwd", repo], { encoding: "utf8", env: { ...process.env, ...env } });
+  oxagent(["init"]);
   const config = (patch) => {
-    const path = join(repo, ".orka", "config.json");
+    const path = join(repo, ".0xagent", "config.json");
     writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), ...patch }));
   };
-  const jobFile = (id) => join(repo, ".orka", "jobs", `${id}.json`);
+  const jobFile = (id) => join(repo, ".0xagent", "jobs", `${id}.json`);
   const read = (id) => JSON.parse(readFileSync(jobFile(id), "utf8"));
-  const mk = (...extra) => orka(["new", "--kind", "claude", "--title", "rf", "--goal", "g", "--no-gate", ...extra]);
-  return { repo, log, orka, config, read, jobFile, mk, calls: () => readFileSync(log, "utf8") };
+  const mk = (...extra) => oxagent(["new", "--kind", "claude", "--title", "rf", "--goal", "g", "--no-gate", ...extra]);
+  return { repo, log, oxagent, config, read, jobFile, mk, calls: () => readFileSync(log, "utf8") };
 }
 
 function running(t, id, extra = {}) {
@@ -73,10 +73,10 @@ function verifierPromptOf(...flags) {
   const t = scratch();
   const id = t.mk(...flags).stdout.trim();
   running(t, id);
-  const r = t.orka(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
+  const r = t.oxagent(["worker", "--job", id, "--name", "verifier", "--role", "verifier", "--task", "t"]);
   assert.equal(r.status, 0, r.stderr);
   const log = t.calls();
-  return log.slice(log.indexOf("herdr agent prompt")).replaceAll(t.repo, "REPO").replaceAll(id, "JOB").replace(/\bj\d+rf\b/g, "AGENT").replace(/\b[0-9a-f]{40}\b/g, "SHA").replace(/--model (sonnet|haiku)/, "--model M").replace(/orka-[0-9a-f]{8}-/g, "orka-BROWSER-").replace(/\b[2-6]\d{4}\b/g, "PORT");
+  return log.slice(log.indexOf("herdr agent prompt")).replaceAll(t.repo, "REPO").replaceAll(id, "JOB").replace(/\bj\d+rf\b/g, "AGENT").replace(/\b[0-9a-f]{40}\b/g, "SHA").replace(/--model (sonnet|haiku)/, "--model M").replace(/0xagent-[0-9a-f]{8}-/g, "0xagent-BROWSER-").replace(/\b[2-6]\d{4}\b/g, "PORT");
 }
 
 const BROWSER_BLOCK = /^Browser checks \(agent-browser\)\..*\n(- .*\n?){5}/m;
@@ -85,11 +85,11 @@ test("a UI job verifier prompt carries the agent-browser practices", () => {
   const prompt = verifierPromptOf("--ui");
   assert.match(prompt, BROWSER_BLOCK);
   assert.match(prompt, /agent-browser skills get core/);
-  assert.match(prompt, /Session: use only --session orka-BROWSER-verifier, and close it/);
+  assert.match(prompt, /Session: use only --session 0xagent-BROWSER-verifier, and close it/);
   assert.match(prompt, /snapshot -i\), then act on the @eN refs/);
   assert.match(prompt, /Do not guess selectors/);
   assert.match(prompt, /wait @ref, wait --text .*wait --url .*wait --load networkidle\. No sleeps/);
-  assert.match(prompt, /save screenshots under REPO\/\.orka\/jobs\/JOB\/results\//);
+  assert.match(prompt, /save screenshots under REPO\/\.0xagent\/jobs\/JOB\/results\//);
   assert.match(prompt, /console and network requests/);
   assert.ok(prompt.split("\n").filter((l) => /^- /.test(l) && /agent-browser --session|wait|Console/.test(l)).length >= 4);
 });
@@ -103,5 +103,5 @@ test("a CLI job verifier prompt lacks the browser text and is the UI prompt minu
   assert.doesNotMatch(cli, /networkidle/);
   assert.equal(ui.replace(BROWSER_BLOCK, ""), cli, "the only difference is the browser block");
   // The generic session line the CLI prompt always had is still there, byte for byte.
-  assert.match(cli, /Use exactly one agent-browser session, named orka-BROWSER-verifier \(agent-browser --session orka-BROWSER-verifier\)\. Reuse it for every check\. Never spawn a fresh session per check\. When done, close it: agent-browser --session orka-BROWSER-verifier close\n\nWhen finished, write /);
+  assert.match(cli, /Use exactly one agent-browser session, named 0xagent-BROWSER-verifier \(agent-browser --session 0xagent-BROWSER-verifier\)\. Reuse it for every check\. Never spawn a fresh session per check\. When done, close it: agent-browser --session 0xagent-BROWSER-verifier close\n\nWhen finished, write /);
 });

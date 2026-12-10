@@ -30,8 +30,8 @@ test("decide: asks at 40% by default, not below; the note path follows the hando
   assert.equal(got.ask, true);
   assert.equal(got.why, "40% >= 40%");
   assert.equal(got.note, "/j/handoff/builder-1.md");
-  assert.match(got.text, /^orka: your context is at 40% \(400k of 1000k tokens, cap 40%\)/);
-  assert.match(got.text, /run \/orka:handoff \/j\/handoff\/builder-1\.md role=worker/);
+  assert.match(got.text, /^0xagent: your context is at 40% \(400k of 1000k tokens, cap 40%\)/);
+  assert.match(got.text, /run \/0xagent:handoff \/j\/handoff\/builder-1\.md role=worker/);
   const second = { ...job(), workers: [{ name: "builder", sessionId: "w-2", handoffs: [{ n: 1 }] }] };
   assert.equal(decide({ ...base, job: second, sessionId: "w-2", ctx: at(0.5) }).note, "/j/handoff/builder-2.md");
   const lead = decide({ ...base, sessionId: "lead-1", ctx: at(0.45) });
@@ -63,7 +63,7 @@ test("hookPrompt: pi is told to read the skill file", () => {
 
 // A job dir with a Claude transcript (tokens) and a statusline capture (window), like a real pane.
 function box({ tokens = 420000, window = 1000000, handoff } = {}) {
-  const base = mkdtempSync(join(tmpdir(), "orka-hook-"));
+  const base = mkdtempSync(join(tmpdir(), "0xagent-hook-"));
   process.on("exit", () => rmSync(base, { recursive: true, force: true }));
   const jobDir = join(base, "jobs", "j1");
   const jobFile = join(base, "jobs", "j1.json");
@@ -114,7 +114,7 @@ test("Claude PostToolUse: the hook answers decision block with the ask once, the
   assert.equal(first.status, 0, first.stderr);
   const out = JSON.parse(first.stdout);
   assert.equal(out.decision, "block");
-  assert.match(out.reason, /orka: your context is at 42% .*\nHand off now: .*run \/orka:handoff .*builder-1\.md role=worker/s);
+  assert.match(out.reason, /0xagent: your context is at 42% .*\nHand off now: .*run \/0xagent:handoff .*builder-1\.md role=worker/s);
   const second = run();
   assert.equal(second.status, 0);
   assert.equal(second.stdout, "");
@@ -141,7 +141,7 @@ test("Pi extension: tool_result reads the live usage and steers the ask once", a
   await handlers.tool_result({}, ctx(205000));
   assert.equal(sent.length, 1);
   assert.equal(sent[0].opts.deliverAs, "steer");
-  assert.equal(sent[0].msg.customType, "orka-handoff");
+  assert.equal(sent[0].msg.customType, "0xagent-handoff");
   assert.match(sent[0].msg.content, /41% \(205k of 500k tokens, cap 40%\)/);
   assert.match(sent[0].msg.content, /SKILL\.md and follow it with the arguments .*builder-1\.md role=worker/);
   assert.equal(readMarker(b.jobDir, "w-1").source, "pi runtime xai/grok-4.7");

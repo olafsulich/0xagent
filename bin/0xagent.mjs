@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// orka v0 (formerly orca) — job file in <repo>/.orka/jobs, linked worktree at
-// <repo>/.orka/worktrees/<id> on branch orka/<id>. Workers share that worktree.
-// Repos and jobs from orca keep .orca/ and orca/<id>; lib/brand.mjs holds the fallbacks.
+// 0xagent v0 — job file in <repo>/.0xagent/jobs, linked worktree at
+// <repo>/.0xagent/worktrees/<id> on branch 0xagent/<id>. Workers share that worktree.
+// Every on-disk, git, env and process name comes from lib/brand.mjs.
 // Finish wake: when the CLI marks done|failed|stopped, POST {job, status, branch}
-// to the job's wake (orka new --wake, --wake-file or ORKA_WAKE), else to
-// <repo>/.orka/secrets/finish-webhook.env if it exists. No home path for the repo file.
+// to the job's wake (0xagent new --wake, --wake-file or OXAGENT_WAKE), else to
+// <repo>/.0xagent/secrets/finish-webhook.env if it exists. No home path for the repo file.
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, statfsSync, writeFileSync } from "node:fs";
@@ -42,11 +42,11 @@ let bk = backends.adapter({ env: paneEnv });
 // True while bk is the t3 adapter. Every t3 call is async (a Promise), so the t3 paths await them and the
 // terminal paths (hc, herdr) keep their synchronous calls untouched.
 let bkIsT3 = false;
-// Test seam: ORKA_T3_ADAPTER=<module> replaces the t3 adapter with that module's createT3Backend (tests inject
+// Test seam: OXAGENT_T3_ADAPTER=<module> replaces the t3 adapter with that module's createT3Backend (tests inject
 // a fake; nothing in production sets it). Loaded once, up front, because load() selects the backend synchronously.
 const T3_SEAM = brand.env("T3_ADAPTER") ? await import(pathToFileURL(resolve(brand.env("T3_ADAPTER"))).href) : null;
 
-const ORKA = fileURLToPath(import.meta.url);
+const OXAGENT = fileURLToPath(import.meta.url);
 // Defaults only. A claude job stores the aliases it will actually run.
 // opus is Opus 5.5 and sonnet is Sonnet 5.5 on current Claude Code; the alias
 // tracks the latest model of that family, so these are not pinned ids.
@@ -54,8 +54,8 @@ const DEFAULT_ORCHESTRATOR_MODEL = "opus";
 const DEFAULT_WORKER_MODEL = "sonnet";
 const VERIFY_STEP_TIMEOUT_MS = 90000;
 const VERIFY_SCRIPT_TIMEOUT_MS = 600000;
-// Default checks file name; a worktree that already has orca.verify.json keeps using it.
-const VERIFY_FILE = "orka.verify.json";
+// Default checks file name.
+const VERIFY_FILE = "0xagent.verify.json";
 const verifyFile = (dir) => brand.fileName(dir, "verify.json");
 const STEP_ACTIONS = new Set([
   "open",
@@ -111,9 +111,9 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOL_FLAGS = new Set(["dry-run", "help", "force", "keep", "base", "ui", "stdin", "pr", "push", "no-gate", "fix", "live", "check", "include-unowned"]);
 const FINISH_STATUSES = new Set(["done", "failed", "stopped"]);
-// Direction gate: a new-feature job pauses here after planning until orka approve (or orka steer revises the plan).
+// Direction gate: a new-feature job pauses here after planning until 0xagent approve (or 0xagent steer revises the plan).
 const AWAITING = "awaiting-direction";
-// Result review: the verifier passed and summary.txt is written; the job waits for Olaf's sign-off (orka approve) before orka done.
+// Result review: the verifier passed and summary.txt is written; the job waits for Olaf's sign-off (0xagent approve) before 0xagent done.
 const REVIEW = "review";
 // Not finished: the panes are live and Olaf may still act (approve, steer, stop).
 const LIVE_STATUSES = new Set(["running", AWAITING, REVIEW]);
@@ -124,7 +124,7 @@ const WAKE_NAME = /^[a-z0-9-]+$/;
 
 function fail(msg) {
   const err = new Error(msg);
-  err.orka = true;
+  err.oxagent = true;
   throw err;
 }
 
@@ -153,7 +153,7 @@ function parseArgs(argv) {
 }
 
 function pathPrefix() {
-  const extra = [join(homedir(), ".local", "bin"), join(homedir(), "bin"), dirname(ORKA)];
+  const extra = [join(homedir(), ".local", "bin"), join(homedir(), "bin"), dirname(OXAGENT)];
   return [...extra, process.env.PATH || ""].filter(Boolean).join(":");
 }
 
@@ -178,7 +178,7 @@ const CLAUDE_HELP_TIMEOUT_MS = 120000;
 const MODEL_CACHE_MAX_AGE_MS = 24 * 3600 * 1000;
 
 // claude --help takes a minute under heavy load, so the parsed aliases are cached on disk.
-// Kept under the repo's state dir (.orka/, or .orca/ in an older repo; gitignored), never in a home directory.
+// Kept under the repo's state dir (.0xagent/, gitignored), never in a home directory.
 let activeRepo = null;
 
 function modelCachePath() {
@@ -337,7 +337,7 @@ function verifierDefaultLabel(jobType, reason) {
   return jobType === "ui" ? `default: ui job, ${reason}` : "default: cli job";
 }
 
-// Precedence: --verifier-model flag > repo .orka/config.json "verifierModel" > the job-type default (ui sonnet, cli haiku).
+// Precedence: --verifier-model flag > repo .0xagent/config.json "verifierModel" > the job-type default (ui sonnet, cli haiku).
 // Returns the model and a short label of where it came from.
 function resolveVerifierModel(repo, args, jobType, reason) {
   const flag = flagValue(args, "verifier-model");
@@ -380,7 +380,7 @@ function configPath(repo) {
 
 function requireRepo(start) {
   const { primary } = gitMeta(start);
-  if (!existsSync(configPath(primary))) fail(`not an orka repo: ${primary}\nrun: orka init`);
+  if (!existsSync(configPath(primary))) fail(`not an 0xagent repo: ${primary}\nrun: 0xagent init`);
   activeRepo = primary;
   repoRegistry.register(primary);
   return primary;
@@ -390,7 +390,7 @@ function ensureGitignore(repo, dirName) {
   const path = join(repo, ".gitignore");
   const cur = existsSync(path) ? readFileSync(path, "utf8") : "";
   if (cur.split("\n").some((line) => line.trim() === `${dirName}/` || line.trim() === dirName)) return false;
-  const block = `# orka: job state, worktrees, and secrets\n${dirName}/\n`;
+  const block = `# 0xagent: job state, worktrees, and secrets\n${dirName}/\n`;
   const next = cur && !cur.endsWith("\n") ? `${cur}\n\n${block}` : `${cur}${cur ? "\n" : ""}${block}`;
   writeFileSync(path, next);
   return true;
@@ -400,8 +400,7 @@ function cmdInit(args) {
   allowFlags(args, ["cwd"]);
   const start = args.cwd || process.cwd();
   const { primary, linked } = gitMeta(start);
-  if (linked) fail("orka init must run in the primary checkout, not a linked worktree");
-  // An existing .orca/ stays the state dir; nothing is moved.
+  if (linked) fail("0xagent init must run in the primary checkout, not a linked worktree");
   const dirName = brand.stateDirName(primary);
   const dir = join(primary, dirName);
   const secrets = join(dir, "secrets");
@@ -473,9 +472,9 @@ function load(repo, id) {
 }
 
 // A job keeps the backend it started on (job.backend); jobs from before backends existed ran on herdr.
-// A queued job keeps the backend orka new --backend stored; without one it takes ORKA_BACKEND, then
-// the repo config "backend", then hc when orka run starts it. A backend not built yet (t3) selects hc
-// here: nothing runs on a queued job, and orka run refuses it (assignBackend).
+// A queued job keeps the backend 0xagent new --backend stored; without one it takes OXAGENT_BACKEND, then
+// the repo config "backend", then hc when 0xagent run starts it. A backend not built yet (t3) selects hc
+// here: nothing runs on a queued job, and 0xagent run refuses it (assignBackend).
 function useBackend(job) {
   let name = job?.backend || (job?.status === "queued" ? queuedBackend(job) : "herdr");
   if (name === "t3" && job?.status !== "queued") {
@@ -500,7 +499,7 @@ function useBackend(job) {
 
 const T3_ONLY_CLAUDE = (kind) => `the t3 backend runs --kind claude jobs only; this job is kind ${kind} (docs/backends.md)`;
 
-// The t3 adapter (lib/backend/t3.mjs, or the test seam) for a repo: its t3 config block, orka's env.
+// The t3 adapter (lib/backend/t3.mjs, or the test seam) for a repo: its t3 config block, 0xagent's env.
 function selectT3(repo) {
   const config = backends.t3Config(readRepoConfig(repo).t3, `${brand.stateDirName(repo)}/config.json`);
   const opts = { env: paneEnv(), config };
@@ -527,7 +526,7 @@ function queuedBackend(job) {
   }
 }
 
-// The backend for a job in repo: --backend (flag) > ORKA_BACKEND > repo config "backend" > hc, with the
+// The backend for a job in repo: --backend (flag) > OXAGENT_BACKEND > repo config "backend" > hc, with the
 // config's t3 block validated. Fails naming the source of a bad value. Returns resolveBackend's result.
 function backendChoice(repo, flag) {
   const config = readRepoConfig(repo);
@@ -540,8 +539,8 @@ function backendChoice(repo, flag) {
   }
 }
 
-// Records the job's backend once, before orka run starts anything: run --backend, else the one orka new
-// stored (job.backend), else ORKA_BACKEND > config > hc. job.t3 stays unset: no t3 adapter exists yet.
+// Records the job's backend once, before 0xagent run starts anything: run --backend, else the one 0xagent new
+// stored (job.backend), else OXAGENT_BACKEND > config > hc. job.t3 stays unset: no t3 adapter exists yet.
 async function assignBackend(job, repo = job.repo, flag = "") {
   const { name } = backendChoice(repo, flag || job.backend || "");
   if (name === "t3") {
@@ -615,7 +614,7 @@ function insideStateDir(repo, path) {
   }
 }
 
-// Where a job's notifications go: job.wake or job.wakeFile (fixed at orka new), else the repo file.
+// Where a job's notifications go: job.wake or job.wakeFile (fixed at 0xagent new), else the repo file.
 // A job with its own wake never falls back to the repo file: another bot may own that one.
 function readFinishConfig(repo, job) {
   if (job?.wake || job?.wakeFile) return readWakeConfig(repo, job);
@@ -751,7 +750,7 @@ function settleAttempt(repo, id, sent) {
 }
 
 function payloadOf(job, status = job.status) {
-  // Shape and field names are fixed. A job record without a branch predates orka, so its value stays orca/<id>.
+  // Shape and field names are fixed. A job record without a branch gets 0xagent/<id>.
   const payload = { job: job.id, status, branch: brand.jobBranch(job) };
   if (roundOf(job) > 1) {
     payload.round = roundOf(job);
@@ -874,7 +873,7 @@ function finishStatusLine(repo, job) {
   return "finish webhook: configured, not sent";
 }
 
-// orka-<sha8> for new jobs; jobs created by orca keep orca-<sha8>.
+// 0xagent-<sha8>.
 function browserPrefix(job) {
   return brand.sessionPrefix(job);
 }
@@ -886,23 +885,17 @@ function noteSession(repo, job, session) {
   save(repo, job);
 }
 
-// Old verify sessions were orca-verify-<slug of the job id>.
-function legacyVerifySession(job) {
-  const clean = String(job.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
-  return `orca-verify-${clean || "job"}`;
-}
-
 // Session names agent-browser keeps state for. Read from its state dir: asking
 // the CLI could start a daemon.
 function browserList() {
   return browsers.stateSessions(browserStateDir());
 }
 
-// Job id of the verify run in this process, so every agent-browser it starts carries ORKA_JOB (and ORCA_JOB).
+// Job id of the verify run in this process, so every agent-browser it starts carries OXAGENT_JOB.
 let verifyJobId = null;
 
-// Env for any agent-browser orka launches: the daemon passes it on to Chrome, so
-// the process is findable by ORKA_JOB / ORKA_WORKER (and the ORCA_* twins) even when it is orphaned.
+// Env for any agent-browser 0xagent launches: the daemon passes it on to Chrome, so
+// the process is findable by OXAGENT_JOB / OXAGENT_WORKER even when it is orphaned.
 function browserEnv(session, jobId = null) {
   const prefix = brand.SESSION_RE.exec(session);
   const env = { ...process.env, PATH: pathPrefix(), AGENT_BROWSER_SESSION: session };
@@ -985,7 +978,7 @@ function closeBrowser(session, { jobId = null, force = false, dry = false } = {}
 // Frees what a finished job no longer needs, right away: its agent-browser
 // sessions, dev/preview servers running inside its worktree, and the panes of
 // its finished workers and verifier. The orchestrator pane and the Herdr
-// workspace stay open so Olaf can still steer; orka cleanup closes the
+// workspace stay open so Olaf can still steer; 0xagent cleanup closes the
 // workspace once the job has been idle long enough.
 function releaseJob(repo, job, opts = {}) {
   if (opts.keep || job.keep) {
@@ -1045,8 +1038,8 @@ function releaseJob(repo, job, opts = {}) {
 // Closes the orchestrator pane of a job that is now done or stopped (docs/pane-hygiene.md). Runs last, after
 // the final status, the finish wake and releaseJob: hc kill then rm, or herdr pane close. A pane that is
 // already gone is not an error, and a second call finds the record and does nothing. --keep skips it. Run
-// from the job's own pane (ORKA_JOB is this job), closing it ends this process, so the record is written
-// first and the close is handed to a detached `orka _closepane` that runs after this command ends.
+// from the job's own pane (OXAGENT_JOB is this job), closing it ends this process, so the record is written
+// first and the close is handed to a detached `0xagent _closepane` that runs after this command ends.
 function closeOrchestratorPane(repo, job, opts = {}) {
   if (!job.pane || bkIsT3 || job.backend === "t3") return;
   if (job.status !== "done" && job.status !== "stopped" && !(opts.dryRun && opts.status)) return;
@@ -1063,9 +1056,9 @@ function closeOrchestratorPane(repo, job, opts = {}) {
   if (!inside) return finishOrchestratorClose(repo, job, job.pane);
   console.log(`cleanup: closing ${what} when this command ends`);
   try {
-    spawn(process.execPath, [ORKA, "_closepane", job.id, "--pane", job.pane, "--cwd", repo], { detached: true, stdio: "ignore", env: process.env }).unref();
+    spawn(process.execPath, [OXAGENT, "_closepane", job.id, "--pane", job.pane, "--cwd", repo], { detached: true, stdio: "ignore", env: process.env }).unref();
   } catch (err) {
-    console.log(`cleanup: ${what} not closed (${err?.message || err}); run orka cleanup`);
+    console.log(`cleanup: ${what} not closed (${err?.message || err}); run 0xagent cleanup`);
     job.cleanup.orchestrator = { at: job.cleanup.orchestrator.at, how: "not closed", failedPane: job.pane };
     save(repo, job);
   }
@@ -1081,7 +1074,7 @@ function finishOrchestratorClose(repo, job, pane) {
   }
   const got = bk.close(pane);
   const how = got.code === 0 && !got.json?.error ? "closed" : paneAlive(pane) ? "not closed" : "already gone";
-  console.log(`cleanup: ${how === "closed" ? "closed" : how === "already gone" ? "orchestrator pane already gone:" : "orchestrator pane not closed:"} ${how === "closed" ? "orchestrator pane " : ""}${pane}${how === "not closed" ? "; run orka cleanup" : ""}`);
+  console.log(`cleanup: ${how === "closed" ? "closed" : how === "already gone" ? "orchestrator pane already gone:" : "orchestrator pane not closed:"} ${how === "closed" ? "orchestrator pane " : ""}${pane}${how === "not closed" ? "; run 0xagent cleanup" : ""}`);
   job.cleanup = { ...(job.cleanup || {}), orchestrator: how === "not closed" ? { at: new Date().toISOString(), how, failedPane: pane } : { pane, at: job.cleanup?.orchestrator?.at || new Date().toISOString(), how } };
   save(repo, job);
   closeAgentRecord(repo, job, pane);
@@ -1136,7 +1129,7 @@ function removeWorktree(repo, job, { dry = false, log = console.log } = {}) {
   const status = git(path, ["status", "--porcelain"]);
   const changes = status.out.split("\n").filter(Boolean).filter((l) => !deps.isLinkStatusLine(path, l));
   if (status.code !== 0 || changes.length) {
-    const why = status.code !== 0 ? "git status failed" : `${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}; commit or discard, then orka cleanup`;
+    const why = status.code !== 0 ? "git status failed" : `${changes.length} uncommitted change${changes.length === 1 ? "" : "s"}; commit or discard, then 0xagent cleanup`;
     log(`cleanup: kept worktree ${path} (${why})`);
     return { kept: "dirty" };
   }
@@ -1197,12 +1190,12 @@ async function markTerminal(repo, job, status, reason) {
   try {
     return await deliverFinish(repo, job);
   } catch (err) {
-    return { action: "failed", detail: err?.orka ? err.message : "sender error" };
+    return { action: "failed", detail: err?.oxagent ? err.message : "sender error" };
   }
 }
 
 // The job's backend (lib/backend/): herdr verbs run by herdr itself, or by hc (herdr-core) through
-// lib/term.mjs. load() selects the backend of the job it reads. Every call gets orka's PATH.
+// lib/term.mjs. load() selects the backend of the job it reads. Every call gets 0xagent's PATH.
 function paneEnv() {
   return { ...process.env, PATH: pathPrefix() };
 }
@@ -1223,9 +1216,9 @@ function assertAgentName(name) {
   if (!/^[a-z][a-z0-9_-]{0,31}$/.test(name)) fail(`agent name must match [a-z][a-z0-9_-]{0,31}, got ${name}`);
 }
 
-// sessionId names the agent's transcript (claude and pi both take --session-id), so orka reads
+// sessionId names the agent's transcript (claude and pi both take --session-id), so 0xagent reads
 // the right file when it measures context; every pane of a job shares one transcript folder.
-// resume (orka resume): claude reopens the session with --resume <id>; pi's --session-id already
+// resume (0xagent resume): claude reopens the session with --resume <id>; pi's --session-id already
 // continues an existing session of that id.
 function startSpec(name, pane, kind, alias, sessionId, job = null, { resume = false, lead = false, verifier = false } = {}) {
   const session = sessionId ? [resume && kind === "claude" ? "--resume" : "--session-id", sessionId] : [];
@@ -1242,15 +1235,15 @@ function startAgent(...a) {
   return bk.start(startSpec(...a), { timeoutMs: 90000 });
 }
 
-// orka's skills (plugin/: the handoff skill) for every pane, and the handoff hook
+// 0xagent's skills (plugin/: the handoff skill) for every pane, and the handoff hook
 // (lib/handoff-hook.mjs: after each tool call, past handoff.threshold, the agent is told to hand off
 // once). claude: a settings file with the hook as PostToolUse and a statusLine that records the
 // window Claude Code reports for the session (lib/statusline.mjs -> <jobdir>/context). pi: a
 // per-job extension file loaded with -e.
-const PLUGIN_DIR = join(dirname(ORKA), "..", "plugin");
+const PLUGIN_DIR = join(dirname(OXAGENT), "..", "plugin");
 const HANDOFF_SKILL = join(PLUGIN_DIR, "skills", "handoff", "SKILL.md");
-const HANDOFF_HOOK = join(dirname(ORKA), "..", "lib", "handoff-hook.mjs");
-const ORCHESTRATOR_GUARD = join(dirname(ORKA), "..", "lib", "orchestrator-guard.mjs");
+const HANDOFF_HOOK = join(dirname(OXAGENT), "..", "lib", "handoff-hook.mjs");
+const ORCHESTRATOR_GUARD = join(dirname(OXAGENT), "..", "lib", "orchestrator-guard.mjs");
 
 function captureDir(repo, id) {
   return join(jobDir(repo, id), "context");
@@ -1279,7 +1272,7 @@ function paneExtras(job, kind, { lead = false, verifier = false } = {}) {
     return ["--skill", dirname(HANDOFF_SKILL), "-e", ext];
   }
   const file = join(dir, lead ? "claude-settings-lead.json" : verifier ? "claude-settings-verifier.json" : "claude-settings.json");
-  const command = sh([process.execPath, join(dirname(ORKA), "..", "lib", "statusline.mjs"), dir]);
+  const command = sh([process.execPath, join(dirname(OXAGENT), "..", "lib", "statusline.mjs"), dir]);
   const hook = sh([process.execPath, HANDOFF_HOOK, "claude", paths.jobFile, paths.jobDir, paths.configFile]);
   const settings = { statusLine: { type: "command", command, padding: 0 }, hooks: { PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hook, timeout: 10 }] }] } };
   if (guarded) {
@@ -1308,7 +1301,7 @@ function agentPane(name) {
 }
 
 // The backend's terminal-only behaviour (trust dialog, Enter nudge, unused-pane proof), gated by its
-// caps.screen / caps.keys (lib/backend/index.mjs terminal()). orka never reads pane text itself.
+// caps.screen / caps.keys (lib/backend/index.mjs terminal()). 0xagent never reads pane text itself.
 function tui() {
   return backends.terminal(bk);
 }
@@ -1378,7 +1371,7 @@ function sendAndWatch(name, text, attempt) {
 
 // Delivers a prompt and confirms it took: waits for interactive_ready + idle, sends, and only counts
 // agent_status working as delivered (the text showing up in the pane is not enough). Up to
-// ORKA_PROMPT_ATTEMPTS attempts with backoff. Returns { ok, attempts, reason }; never throws on a
+// OXAGENT_PROMPT_ATTEMPTS attempts with backoff. Returns { ok, attempts, reason }; never throws on a
 // missed start, so callers can record delivery: failed before exiting.
 // readyStatuses: the handoff also prompts an agent herdr reports as done (finished, not looked at).
 function promptWithRetry(name, text, { readyStatuses } = {}) {
@@ -1430,38 +1423,38 @@ async function assignPorts(repo, job) {
 
 // Shared prompt rules: each literal lives here once and is interpolated into the prompts that use it.
 const REVERSIBLE_RULE = `Reversible work never waits on a human. Irreversible actions (push, delete outside the worktree, external sends, purchases) stop and ask.`;
-const NEVER_CLOSE_PANES = `Never close panes (yours or anyone's, no herdr pane close): finished panes stay open, and orka frees them when the job is done or stopped.`;
+const NEVER_CLOSE_PANES = `Never close panes (yours or anyone's, no herdr pane close): finished panes stay open, and 0xagent frees them when the job is done or stopped.`;
 const COMMIT_BEFORE_DONE = (job) =>
-  `Before orka review, commit everything in the worktree on the job branch${job.playbook === "investigation" ? "" : `, including the checks file and feature map the verifier and orka wrote (${verifyFile(job.worktree)}, ${featureMapFile(job.worktree)}): they are meant to be committed`}. orka done removes a done job's worktree (the branch stays), and keeps it only when something is left uncommitted.`;
+  `Before 0xagent review, commit everything in the worktree on the job branch${job.playbook === "investigation" ? "" : `, including the checks file and feature map the verifier and 0xagent wrote (${verifyFile(job.worktree)}, ${featureMapFile(job.worktree)}): they are meant to be committed`}. 0xagent done removes a done job's worktree (the branch stays), and keeps it only when something is left uncommitted.`;
 // Checkable acceptance and the choices made on Olaf's behalf: generic across CLIs, libraries, web apps,
 // research and visual work. Never a reason to wait for a human.
 const ACCEPTANCE_LINES = (job) => [
   `ACCEPTANCE must be checkable: each line names its proof, preferably one outside the agents (a command and its expected output, a test, a number or threshold, an HTTP response, a file diff, or the job's reference artifact such as an image or golden file). When the goal, spec or incoming brief already names the proof, copy it as-is; do not re-interpret the goal.`,
-  `When no outside proof exists (taste or visual judgement), do not invent one and do not wait for an answer: make your first status line orka log ${job.id} plan "no external proof: <what is subjective>" "<why>" "-" "review is Olaf's", and say the same in the result, so Olaf knows that review is his.`,
+  `When no outside proof exists (taste or visual judgement), do not invent one and do not wait for an answer: make your first status line 0xagent log ${job.id} plan "no external proof: <what is subjective>" "<why>" "-" "review is Olaf's", and say the same in the result, so Olaf knows that review is his.`,
   `Every REPORT asks the worker to list its choices made: one line each, "chose X over Y because Z", for decisions the task left open.`,
 ];
 const CHOICES_MADE = `summary.txt ends with "Choices made:", one line per decision you or the workers made on Olaf's behalf that the goal left open ("chose X over Y because Z", merged from the workers' REPORTs; "none" if there were none), so review targets those, not the whole diff.`;
 
-const SUMMARY_FROM_DIFF = (job) => `Before orka review, run git diff ${job.baseCommit || `$(git merge-base ${brand.jobBranch(job)} main)`} (--stat plus a skim) and write summary.txt from the diff, not from the workers' claims.`;
+const SUMMARY_FROM_DIFF = (job) => `Before 0xagent review, run git diff ${job.baseCommit || `$(git merge-base ${brand.jobBranch(job)} main)`} (--stat plus a skim) and write summary.txt from the diff, not from the workers' claims.`;
 
 function portPromptLines(job) {
   const list = Array.isArray(job.ports) && job.ports.length ? job.ports : job.port != null ? [job.port] : [];
   const lines = [];
   if (list.length) {
-    lines.push(`Your job port${list.length > 1 ? "s" : ""}: ${list.join(", ")} (env ORKA_PORT=${job.port ?? list[0]}${list.length > 1 ? `, ORKA_PORTS=${list.join(",")}` : ""}).`);
-    lines.push(`Use your job port(s) ($ORKA_PORT / the ports listed above) for any dev or preview server, never a fixed default like 3000 or 5173, so concurrent orka jobs never collide.`);
+    lines.push(`Your job port${list.length > 1 ? "s" : ""}: ${list.join(", ")} (env OXAGENT_PORT=${job.port ?? list[0]}${list.length > 1 ? `, OXAGENT_PORTS=${list.join(",")}` : ""}).`);
+    lines.push(`Use your job port(s) ($OXAGENT_PORT / the ports listed above) for any dev or preview server, never a fixed default like 3000 or 5173, so concurrent 0xagent jobs never collide.`);
   }
   const { level } = autonomy.readLevel(job.repo);
   lines.push(
-    `Autonomy: this repo is at ${level} (${autonomy.LEVEL_TEXT[level]}). orka's git hooks in your pane refuse any commit, merge or push above it and log the refusal; never bypass them (no --no-verify, no other hooksPath).`,
-    `Decide operational questions yourself by choosing the safe recommended option instead of asking. Examples: stop a stale server left by a finished orka job, or pick your own job port when one is busy.`,
+    `Autonomy: this repo is at ${level} (${autonomy.LEVEL_TEXT[level]}). 0xagent's git hooks in your pane refuse any commit, merge or push above it and log the refusal; never bypass them (no --no-verify, no other hooksPath).`,
+    `Decide operational questions yourself by choosing the safe recommended option instead of asking. Examples: stop a stale server left by a finished 0xagent job, or pick your own job port when one is busy.`,
     `Only ask when a genuine human decision or a secret is required. A question nobody sees leaves the job stuck.`,
     REVERSIBLE_RULE,
   );
   return lines;
 }
 
-// ORKA_JOB / ORKA_WORKER (plus the ORCA_* twins) tag every process a pane starts, browsers included.
+// OXAGENT_JOB / OXAGENT_WORKER tag every process a pane starts, browsers included.
 // The *EnvArgs helpers return K=V pairs; the backend adapter turns them into its own flags.
 function jobEnvArgs(job, worker) {
   const env = { ...brand.envPair("JOB", job.id), ...(worker ? brand.envPair("WORKER", worker) : {}) };
@@ -1469,7 +1462,7 @@ function jobEnvArgs(job, worker) {
 }
 
 // Kills the browser processes of one job (or of some of its workers): those
-// tagged ORKA_JOB / ORCA_JOB, and untagged ones whose agent-browser session is
+// tagged OXAGENT_JOB, and untagged ones whose agent-browser session is
 // <browserPrefix>-<worker>.
 function reapBrowsers(job, { worker = null, workers = null, dry = false } = {}) {
   const procs = browsers.selectReap(browsers.scanBrowsers(), { jobId: job.id, worker, workers, prefix: browserPrefix(job) });
@@ -1477,8 +1470,8 @@ function reapBrowsers(job, { worker = null, workers = null, dry = false } = {}) 
   return killBrowserProcs(procs, dry);
 }
 
-// <job dir>/browser-pids.json: every browser process orka has seen for the job
-// ({ pid, startMs, worker, session, at }). orka cleanup kills a recorded pid
+// <job dir>/browser-pids.json: every browser process 0xagent has seen for the job
+// ({ pid, startMs, worker, session, at }). 0xagent cleanup kills a recorded pid
 // once its job is finished or its pane is gone, even when the process lost its
 // tag and session. The start time stops a recycled pid from ever matching.
 function browserPidsPath(repo, id) {
@@ -1547,7 +1540,7 @@ function killBrowserProcs(procs, dry, log = console.log) {
   return procs.map((p) => p.pid);
 }
 
-// Autonomy guard: a job worktree's own config (config.worktree) points core.hooksPath at orka's
+// Autonomy guard: a job worktree's own config (config.worktree) points core.hooksPath at 0xagent's
 // generated hooks (they chain to the repo's own hooks), for every backend. A backend with per-agent
 // env (caps.perAgentEnv: hc, herdr) also gets the GIT_CONFIG_* hooksPath env in each pane, so a pane's
 // git in the main checkout stays guarded; without it (t3) the main checkout is a known gap. The
@@ -1559,7 +1552,7 @@ function hooksDir(repo) {
 function installHooks(repo) {
   const dir = hooksDir(repo);
   mkdirSync(dir, { recursive: true });
-  for (const [name, text] of Object.entries(autonomy.hookScripts(process.execPath, ORKA))) {
+  for (const [name, text] of Object.entries(autonomy.hookScripts(process.execPath, OXAGENT))) {
     const path = join(dir, name);
     writeFileSync(path, text);
     chmodSync(path, 0o755);
@@ -1576,7 +1569,7 @@ function guardWorktree(job) {
   if (!wt || !existsSync(wt)) return dir;
   const gitDir = git(wt, ["rev-parse", "--absolute-git-dir"]).out.trim();
   const common = resolve(wt, git(wt, ["rev-parse", "--git-common-dir"]).out.trim());
-  // The main checkout itself is never given orka's hooks: its config.worktree is Olaf's checkout.
+  // The main checkout itself is never given 0xagent's hooks: its config.worktree is Olaf's checkout.
   if (!gitDir || gitDir === common) {
     console.error(`warning: ${wt} is not a linked worktree; autonomy hooks not set`);
     return dir;
@@ -1649,7 +1642,7 @@ function startWatcher(repo, job) {
   if (job.status !== "running" || !job.agent || (!job.pane && job.backend !== "t3")) return;
   try {
     const dir = ensureJobDir(repo, job.id);
-    job.watcherPid = watch.spawnWatcher({ bin: ORKA, jobId: job.id, repo, logPath: join(dir, "watcher.log") });
+    job.watcherPid = watch.spawnWatcher({ bin: OXAGENT, jobId: job.id, repo, logPath: join(dir, "watcher.log") });
     save(repo, job);
   } catch (err) {
     console.error(`watcher not started: ${err?.message || err}`);
@@ -1677,7 +1670,7 @@ function workerGateLines(job, name, task) {
   if (!found.gates.length) return [];
   const secs = Math.max(1, Math.ceil(gatesLib.gateLimits(config).timeoutMs / 1000));
   return [
-    `GATES (${found.reason}). orka runs the same gates before the verifier; catch them here first.`,
+    `GATES (${found.reason}). 0xagent runs the same gates before the verifier; catch them here first.`,
     `Before you write your result, run every gate below in ${job.worktree}, one at a time in this order, never in parallel or in the background, each exactly as written (the timeout is the per-gate limit):`,
     ...found.gates.map((g) => `  timeout -k 5 ${secs} sh -c ${q(g.command)}`),
     `A failure in a file inside your SCOPE is yours: fix it and rerun that gate. A failure in a file outside your SCOPE is not yours (other workers share this worktree): do not edit that file; report it. Rerun until your own files are green or your TIMEBOX ends.`,
@@ -1691,14 +1684,14 @@ function workerPrompt(job, name, task, alias) {
   const result = join(dir, "results", `${name}.json`);
   const note = join(dir, "notes", `${name}.txt`);
   return [
-    `You are a worker for orka job ${job.id} (${paneCommand(alias)}). Do this task and stop.`,
+    `You are a worker for 0xagent job ${job.id} (${paneCommand(alias)}). Do this task and stop.`,
     `Work only in this shared checkout: ${job.worktree}`,
     `Branch: ${job.branch}`,
     `Other workers share this worktree. Do not revert their files. Do not create a branch, worktree, or push.`,
     ...depLinkLines(job),
     `Browser checks, if this task needs them, go in ${verifyFile(job.worktree)} at the worktree root, or the path in ${configPath(job.repo)} "verify".`,
     `Shape: {"steps":[["open","http://HOST:PORT/"],{"visible":"SELECTOR"},{"text":"SELECTOR","includes":"EXPECTED"}]}`,
-    `Use this project's URL. Do not copy a host or port from another repo. Do not run orka verify unless the task says so.`,
+    `Use this project's URL. Do not copy a host or port from another repo. Do not run 0xagent verify unless the task says so.`,
     ...portPromptLines(job),
     `Use exactly one agent-browser session, named ${browserPrefix(job)}-${name} (agent-browser --session ${browserPrefix(job)}-${name}). Reuse it for every check. Never spawn a fresh session per check. When the task is done, close it: agent-browser --session ${browserPrefix(job)}-${name} close`,
     ``,
@@ -1709,15 +1702,15 @@ function workerPrompt(job, name, task, alias) {
     ...workerGateLines(job, name, task),
     `When finished, write ${result} as JSON:`,
     `{"worker":"${name}","ok":true,"result":"<what you did, a few sentences>"}`,
-    `If you learned a constraint the code does not show (an order that matters, a slow or flaky step, a required env var or service), add "keepInMind": ["<one line>"] to that JSON, or {"<feature heading in the map>": ["<one line>"]}. orka merges it into the map.`,
+    `If you learned a constraint the code does not show (an order that matters, a slow or flaky step, a required env var or service), add "keepInMind": ["<one line>"] to that JSON, or {"<feature heading in the map>": ["<one line>"]}. 0xagent merges it into the map.`,
     `Also write one line at ${note}: at most 200 characters, no logs, diffs or the job file.`,
-    `Do not message the orchestrator. When your turn ends with the result file written, orka sends it a short wake with your result; it runs orka digest for the rest.`,
-    `Messages for you (from the orchestrator or Olaf) may arrive between your tool calls as "orka inbox" text: read them and follow them.`,
+    `Do not message the orchestrator. When your turn ends with the result file written, 0xagent sends it a short wake with your result; it runs 0xagent digest for the rest.`,
+    `Messages for you (from the orchestrator or Olaf) may arrive between your tool calls as "0xagent inbox" text: read them and follow them.`,
     ``,
     `If SCOPE or ACCEPTANCE is missing from the task above, do the narrowest reading of it and say so in the result.`,
     ``,
     NEVER_CLOSE_PANES,
-    `Finish wake is automatic from the orka CLI when it marks the job done, failed, or stopped. That is not your job. Do not run herdr-finish-watch. Do not run orka stop or orka webhook. Do not start another agent.`,
+    `Finish wake is automatic from the 0xagent CLI when it marks the job done, failed, or stopped. That is not your job. Do not run herdr-finish-watch. Do not run 0xagent stop or 0xagent webhook. Do not start another agent.`,
   ].join("\n");
 }
 
@@ -1747,7 +1740,7 @@ function verifierLine(job) {
   const v = job.verifier;
   if (!v || !v.verdict) return "";
   const round = Number(v.rounds) || 0;
-  if (v.verdict === "blocked") return `verifier: blocked by the environment, round ${round} (not a code failure; see orka doctor)`;
+  if (v.verdict === "blocked") return `verifier: blocked by the environment, round ${round} (not a code failure; see 0xagent doctor)`;
   if (v.verdict === "pass" && v.stale) return `verifier: pass (STALE, code changed since round ${round})`;
   const byGate = (v.history || []).some((h) => h.round === round && h.by === "gate");
   if (v.verdict === "pass") {
@@ -1767,7 +1760,7 @@ function parseRole(args) {
 
 const isVerifierName = (name) => name === VERIFIER_NAME || /^verifier-[0-9]+$/.test(name);
 
-// Names are never reused: a finished pane keeps its name until orka frees it on done/stop.
+// Names are never reused: a finished pane keeps its name until 0xagent frees it on done/stop.
 // herdr agent names are global across workspaces and jobs, so ask for every agent, not just ours.
 function herdrAgentNames() {
   const got = bk.list();
@@ -1850,8 +1843,8 @@ function entryList(list, withExtra) {
   return out;
 }
 
-// The checks file a verifier round may extend, resolved the way orka verify does: the "verify"
-// path in config, else orka.verify.json (or a legacy orca.verify.json) at the worktree root.
+// The checks file a verifier round may extend, resolved the way 0xagent verify does: the "verify"
+// path in config, else 0xagent.verify.json at the worktree root.
 // null when verify is disabled ("verify": false) or the config is unusable.
 function checksFileOf(repo, worktree) {
   let cfg = {};
@@ -1996,19 +1989,19 @@ function stallOf(history, round, opts = {}) {
 
 // Head SHA and patch id of the job's code as it is right now: the diff against baseCommit with the
 // dirty tree and untracked files folded in (via a throwaway index), so no real index is touched.
-// orka computes this itself; a value the agent wrote is never used. Null when it cannot be computed.
+// 0xagent computes this itself; a value the agent wrote is never used. Null when it cannot be computed.
 function codeSnapshot(job) {
   const wt = job.worktree;
   if (!wt || !job.baseCommit || !existsSync(wt)) return null;
   const head = git(wt, ["rev-parse", "--verify", "--quiet", "HEAD"]);
   if (head.code !== 0) return null;
-  const tmp = mkdtempSync(join(tmpdir(), "orka-patch-"));
+  const tmp = mkdtempSync(join(tmpdir(), "0xagent-patch-"));
   try {
     const env = { ...process.env, GIT_INDEX_FILE: join(tmp, "index") };
     const run = (args, input) => spawnSync("git", args, { cwd: wt, env, encoding: "utf8", input, maxBuffer: 256 * 1024 * 1024 });
     if (run(["read-tree", job.baseCommit]).status !== 0) return null;
     // Both checks file names: excluding an absent path leaves the patch id of older jobs unchanged.
-    // The job's own spec is excluded too: orka done commits lessons into it, which is not code.
+    // The job's own spec is excluded too: 0xagent done commits lessons into it, which is not code.
     const exclude = [...brand.fileNames("verify.json"), ...(job.spec?.path ? [job.spec.path] : [])].map((f) => `:(exclude)${f}`);
     if (run(["add", "-A", "--", ".", ...exclude]).status !== 0) return null;
     const diff = run(["diff", "--cached", "--binary", job.baseCommit, "--", ".", ...exclude]);
@@ -2045,7 +2038,7 @@ function computeVerifier(repo, job) {
   if (notRun.length) next.notRun = notRun;
   else delete next.notRun;
   if (!Array.isArray(next.strategyChanges)) next.strategyChanges = [];
-  // The first time orka reads this round's result it records the code snapshot; later reads compare.
+  // The first time 0xagent reads this round's result it records the code snapshot; later reads compare.
   const snap = codeSnapshot(job);
   if (snap) {
     if (next.patchRound === round && next.patchId) next.stale = snap.patchId !== next.patchId;
@@ -2060,7 +2053,7 @@ function recordVerifier(repo, job) {
   if (!next) return null;
   job.verifier = next;
   save(repo, job);
-  // A blocked round runs orka doctor once, so the orchestrator and Olaf see what to fix.
+  // A blocked round runs 0xagent doctor once, so the orchestrator and Olaf see what to fix.
   if (next.verdict === "blocked" && job.doctor?.verifierRound !== next.rounds) {
     const reason = blockedReason(repo, job);
     runDoctor(repo, job, { why: `verifier round ${next.rounds} blocked${reason ? `: ${reason}` : ""}`, verifierRound: next.rounds });
@@ -2101,7 +2094,7 @@ function verificationOf(repo, job) {
   return out;
 }
 
-// orka.features.md, or an existing orca.features.md in that worktree.
+// 0xagent.features.md in that worktree.
 const featureMapFile = (dir) => brand.fileName(dir, "features.md");
 
 const PLAYBOOKS = ["feature", "bug-fix", "investigation", "hillclimb"];
@@ -2156,7 +2149,7 @@ function verifierPrompt(job, name, task, alias, round) {
   const note = join(dir, "notes", `${name}.txt`);
   const session = `${browserPrefix(job)}-${name}`;
   return [
-    `You are the verifier for orka job ${job.id} (${paneCommand(alias)}), round ${round}${job.maxRounds ? ` of ${job.maxRounds}` : ""}. Do this task and stop.`,
+    `You are the verifier for 0xagent job ${job.id} (${paneCommand(alias)}), round ${round}${job.maxRounds ? ` of ${job.maxRounds}` : ""}. Do this task and stop.`,
     `You start with fresh context. You did not build this. Judge it against the goal, not against what the builders say.`,
     `Work only in this shared checkout: ${job.worktree}`,
     `Branch: ${job.branch}`,
@@ -2181,16 +2174,16 @@ function verifierPrompt(job, name, task, alias, round) {
     `- Save proof under ${join(dir, "results")}/ (screenshots, command output) and name the file in the check notes or failure evidence.`,
     `- "Inconclusive" or "could not test" is a fail, not a pass. If you cannot show it works, the verdict is fail.`,
     ``,
-    `Feature map: before running checks, read ${featureMapFile(job.worktree)} at the worktree root. Per feature it records how to reach it (URL or command), how to drive it, how to prove it works, when it was last verified (date + commit), and what to keep in mind (constraints the code does not show; orka merges them from the builders' results). Use it to start faster and check consistently, and keep the Keep in mind lines when you update an entry.`,
+    `Feature map: before running checks, read ${featureMapFile(job.worktree)} at the worktree root. Per feature it records how to reach it (URL or command), how to drive it, how to prove it works, when it was last verified (date + commit), and what to keep in mind (constraints the code does not show; 0xagent merges them from the builders' results). Use it to start faster and check consistently, and keep the Keep in mind lines when you update an entry.`,
     `Staleness guard: each entry carries the commit it was last proven at. Every entry whose commit is older than HEAD (git rev-parse HEAD) must be re-proved by you before you rely on it or mark it verified, never trusted, whether or not this job touched the feature.`,
     `If ${featureMapFile(job.worktree)} is missing, that is fine: create it with one entry per feature you check. On a pass, update the entries you touched (reach, drive, prove, last-verified date and HEAD commit). Editing ${featureMapFile(job.worktree)} is allowed even though you do not edit product code. On a fail, do not mark entries as proven.`,
-    `Stale entries: when an entry's Reach step fails on HEAD and also on the base commit, do not delete it: add the line "- Stale: marked by ${job.id}" to it. orka drops an entry that stays stale for ${featureMap.STALE_JOBS} more jobs. When a Stale entry's Reach works again, prove it and remove its Stale line.`,
+    `Stale entries: when an entry's Reach step fails on HEAD and also on the base commit, do not delete it: add the line "- Stale: marked by ${job.id}" to it. 0xagent drops an entry that stays stale for ${featureMap.STALE_JOBS} more jobs. When a Stale entry's Reach works again, prove it and remove its Stale line.`,
     ``,
     `Run these checks:`,
-    `1. orka verify ${job.id} (if orka is not on PATH, run ${ORKA} verify ${job.id}).`,
+    `1. 0xagent verify ${job.id} (if 0xagent is not on PATH, run ${OXAGENT} verify ${job.id}).`,
     gatePromptLine(job),
     `3. Targeted agent-browser checks against the acceptance criteria above, when the goal has a UI.`,
-    `For every check that fails, test mechanically whether it is pre-existing: run orka verify ${job.id} --base (runs the same checks file on the base commit and writes results/verify-base.json), or re-run the same project command at the base commit (${job.baseCommit || "git merge-base <branch> main"}).`,
+    `For every check that fails, test mechanically whether it is pre-existing: run 0xagent verify ${job.id} --base (runs the same checks file on the base commit and writes results/verify-base.json), or re-run the same project command at the base commit (${job.baseCommit || "git merge-base <branch> main"}).`,
     `A failure that also fails on the base commit is a warning (non-blocking), with the proof. Anything else, including anything you could not test on the base, is a blocking failure. Never edit product code. Never weaken or remove a check.`,
     `You may author or extend ${verifyFile(job.worktree)} (at the worktree root, or the path in ${configPath(job.repo)} "verify") only to cover the acceptance criteria.`,
     `Never weaken, loosen or delete a check to make it pass. Never skip a failing check.`,
@@ -2202,78 +2195,78 @@ function verifierPrompt(job, name, task, alias, round) {
     ...(job.jobType === "ui" ? browserVerifierLines(session, dir) : []),
     ``,
     `When finished, write ${result} as JSON:`,
-    `{"name":"${name}","role":"verifier","round":${round},"verdict":"pass"|"fail"|"blocked","blocked":{"reason":"...","evidence":"..."} (only with blocked),"checks":[{"name":"...","outcome":"pass"|"fail"|"skipped","scope":"job"|"preexisting","notes":"..."}],"notRun":[{"check":"<check name>","reason":"<why it did not run>"}],"failures":[{"check":"<stable check name>","evidence":"<exact error, step, url, command output>"}],"warnings":[{"check":"...","evidence":"...","base":"<sha>","proof":"<how it was shown pre-existing, e.g. fails on base via orka verify --base>"}],"summary":"..."}`,
-    `If you cannot test at all because of the environment (a missing tool, a broken install, a port in use, a browser that will not start, a dialog), do not report a code failure. Example: a tool the acceptance needs prints "command not found" (exit 127) or "not on PATH", and it is not something this job was meant to build. Then write "verdict":"blocked" with "blocked":{"reason":"<one line>","evidence":"<exact error or command output>"} and failures empty. orka then runs orka doctor; nothing goes back to the builders.`,
+    `{"name":"${name}","role":"verifier","round":${round},"verdict":"pass"|"fail"|"blocked","blocked":{"reason":"...","evidence":"..."} (only with blocked),"checks":[{"name":"...","outcome":"pass"|"fail"|"skipped","scope":"job"|"preexisting","notes":"..."}],"notRun":[{"check":"<check name>","reason":"<why it did not run>"}],"failures":[{"check":"<stable check name>","evidence":"<exact error, step, url, command output>"}],"warnings":[{"check":"...","evidence":"...","base":"<sha>","proof":"<how it was shown pre-existing, e.g. fails on base via 0xagent verify --base>"}],"summary":"..."}`,
+    `If you cannot test at all because of the environment (a missing tool, a broken install, a port in use, a browser that will not start, a dialog), do not report a code failure. Example: a tool the acceptance needs prints "command not found" (exit 127) or "not on PATH", and it is not something this job was meant to build. Then write "verdict":"blocked" with "blocked":{"reason":"<one line>","evidence":"<exact error or command output>"} and failures empty. 0xagent then runs 0xagent doctor; nothing goes back to the builders.`,
     `notRun: list every check you did not run (a skipped check, one the budget or the environment stopped, one you left out), each with why. Never omit a skip: a pass with checks not run is shown as "pass, N checks NOT run" with their names, never as a clean pass. notRun never turns a pass into a fail.`,
     `verdict is "pass" when failures is empty, even if warnings are present. failures are blocking and cover what this job changed; warnings are pre-existing or unrelated failures proven on the base commit. Use the same check name for the same check every round. Evidence must be concrete: the exact error, step, url or command output.`,
     `Also write one line at ${note}.`,
-    `Do not message the orchestrator. When your turn ends with the result file written, orka sends it a short wake with your verdict.`,
-    `Your round ends with one last command: orka reap ${job.id} --worker ${name} (or ${ORKA} reap ${job.id} --worker ${name}). It records and kills every Chrome your round started; your pane stays open. To check, use a bracketed pattern so pgrep never matches itself: pgrep -af '[a]gent-browser-chrome'.`,
+    `Do not message the orchestrator. When your turn ends with the result file written, 0xagent sends it a short wake with your verdict.`,
+    `Your round ends with one last command: 0xagent reap ${job.id} --worker ${name} (or ${OXAGENT} reap ${job.id} --worker ${name}). It records and kills every Chrome your round started; your pane stays open. To check, use a bracketed pattern so pgrep never matches itself: pgrep -af '[a]gent-browser-chrome'.`,
     ``,
     NEVER_CLOSE_PANES,
-    `Finish wake is automatic from the orka CLI when it marks the job done, failed, or stopped. That is not your job. Do not run herdr-finish-watch. Do not run orka stop, orka done or orka webhook. Do not start another agent.`,
+    `Finish wake is automatic from the 0xagent CLI when it marks the job done, failed, or stopped. That is not your job. Do not run herdr-finish-watch. Do not run 0xagent stop, 0xagent done or 0xagent webhook. Do not start another agent.`,
   ].join("\n");
 }
 
-// The finish of every playbook: the job waits in review for Olaf's sign-off, and only then does the orchestrator run orka done.
+// The finish of every playbook: the job waits in review for Olaf's sign-off, and only then does the orchestrator run 0xagent done.
 const SIGNOFF_LINES = (job, { refuses = "", redo, records }) => [
   `Then hand the result to Olaf for review. This does NOT finish the job:`,
-  `  orka review ${job.id}`,
+  `  0xagent review ${job.id}`,
   `It sets the job to ${REVIEW} and notifies Olaf (webhook status ${REVIEW}).${refuses ? ` ${refuses}` : ""} Then stop and wait; your pane and the workers' panes stay open.`,
-  `Olaf answers with orka steer or orka approve. A steer is a change request: the job is running again, so make the changes (${redo}), rewrite summary.txt and run orka review ${job.id} again.`,
-  `orka approve on a job in ${REVIEW} is Olaf's sign-off: you get "Olaf signed off". Only then mark the job done, which sends the finish wake${records} and removes this job's worktree (the branch stays):`,
-  `  orka done ${job.id}`,
-  `orka done refuses without Olaf's sign-off. Never run orka approve yourself. The only finish without a sign-off is giving up: orka done ${job.id} --give-up "<plain reason>".`,
-  `If orka is not on PATH, run ${ORKA} review ${job.id} and ${ORKA} done ${job.id}.`,
+  `Olaf answers with 0xagent steer or 0xagent approve. A steer is a change request: the job is running again, so make the changes (${redo}), rewrite summary.txt and run 0xagent review ${job.id} again.`,
+  `0xagent approve on a job in ${REVIEW} is Olaf's sign-off: you get "Olaf signed off". Only then mark the job done, which sends the finish wake${records} and removes this job's worktree (the branch stays):`,
+  `  0xagent done ${job.id}`,
+  `0xagent done refuses without Olaf's sign-off. Never run 0xagent approve yourself. The only finish without a sign-off is giving up: 0xagent done ${job.id} --give-up "<plain reason>".`,
+  `If 0xagent is not on PATH, run ${OXAGENT} review ${job.id} and ${OXAGENT} done ${job.id}.`,
 ];
 
 // The verifier and finish section of the orchestrator prompt. Every playbook but investigation uses this one.
 const FEATURE_FLOW = (job, dir) => ({
-  reap: `When a worker or the verifier has finished, run orka reap ${job.id} --worker <name> to close its browsers (its pane stays open).`,
+  reap: `When a worker or the verifier has finished, run 0xagent reap ${job.id} --worker <name> to close its browsers (its pane stays open).`,
   modelNote: [`The verifier (--role verifier) uses the job's verifier model, ${verifierLabel(job)}, not the worker model, unless you pass --model.`],
-  digest: `When a worker note arrives, run orka digest ${job.id} and trust it over memory after compaction. Do not read the job JSON, verify.log, or a pane transcript. Open results/<name>.json only if the digest says the note is missing or ok is not true. When routing a verifier failure, use the evidence already in the digest. Do not paste a longer excerpt into the next worker task.`,
+  digest: `When a worker note arrives, run 0xagent digest ${job.id} and trust it over memory after compaction. Do not read the job JSON, verify.log, or a pane transcript. Open results/<name>.json only if the digest says the note is missing or ok is not true. When routing a verifier failure, use the evidence already in the digest. Do not paste a longer excerpt into the next worker task.`,
   digestUse: "test counts and status",
   summaryFrom: "from the git diff",
   verify: [
-    `When every builder has reported, start ONE verifier. It has fresh context and checks the work against the goal. Every round uses the same command; orka names the panes verifier, verifier-2, verifier-3... and each round overwrites ${dir}/results/${VERIFIER_NAME}.json (the previous one is kept as verifier.round-N.json):`,
-    `  orka worker --job ${job.id} --name ${VERIFIER_NAME} --role verifier --task "<what was built and the acceptance criteria>"`,
+    `When every builder has reported, start ONE verifier. It has fresh context and checks the work against the goal. Every round uses the same command; 0xagent names the panes verifier, verifier-2, verifier-3... and each round overwrites ${dir}/results/${VERIFIER_NAME}.json (the previous one is kept as verifier.round-N.json):`,
+    `  0xagent worker --job ${job.id} --name ${VERIFIER_NAME} --role verifier --task "<what was built and the acceptance criteria>"`,
     `Build the verifier --task from the builders' ACCEPTANCE lines (copy them in with their proof, one per builder), plus the job goal.`,
-    `orka worker --role verifier first runs the repo's static gates itself (lint, typecheck, check, test; see orka digest). If it exits with "gates round N: FAIL", no verifier started: route each failing gate with the output it printed to the builder that owns those files, wait for the report, then run the same verifier command again (the gates run first again). A gate that also fails on the base commit is only a warning.`,
-    `When the whole acceptance is one command, write it as ACCEPTANCE: \`<command>\` (or pass --accept "<command>"): orka runs it after green gates and, on a pass, records the round as pass by gate with no verifier pane. A UI job always gets the verifier.`,
-    `The verifier runs orka verify, the project's own checks and targeted agent-browser checks, and may extend ${verifyFile(job.worktree)} only to cover the acceptance criteria.`,
+    `0xagent worker --role verifier first runs the repo's static gates itself (lint, typecheck, check, test; see 0xagent digest). If it exits with "gates round N: FAIL", no verifier started: route each failing gate with the output it printed to the builder that owns those files, wait for the report, then run the same verifier command again (the gates run first again). A gate that also fails on the base commit is only a warning.`,
+    `When the whole acceptance is one command, write it as ACCEPTANCE: \`<command>\` (or pass --accept "<command>"): 0xagent runs it after green gates and, on a pass, records the round as pass by gate with no verifier pane. A UI job always gets the verifier.`,
+    `The verifier runs 0xagent verify, the project's own checks and targeted agent-browser checks, and may extend ${verifyFile(job.worktree)} only to cover the acceptance criteria.`,
     `It writes ${dir}/results/${VERIFIER_NAME}.json: "verdict" pass or fail, "failures" (blocking: what this job changed, each with its evidence) and "warnings" (pre-existing failures the verifier showed also fail on the base commit; they never block a pass).`,
-    `If the verdict is blocked, the environment stopped the verifier, not the code: do not route anything to the builders, and it does not count as a round. orka has run orka doctor (see orka digest). If a listed fix is repo-local, run orka doctor ${job.id} --fix or do it, then start the verifier again; anything else (a system package, a trust dialog, sudo) you report to Olaf and wait.`,
+    `If the verdict is blocked, the environment stopped the verifier, not the code: do not route anything to the builders, and it does not count as a round. 0xagent has run 0xagent doctor (see 0xagent digest). If a listed fix is repo-local, run 0xagent doctor ${job.id} --fix or do it, then start the verifier again; anything else (a system package, a trust dialog, sudo) you report to Olaf and wait.`,
     `If the verdict is fail, read ${dir}/results/${VERIFIER_NAME}.json and route each blocking failure WITH its evidence to the builder that owns those files (a new or resumed builder worker). Ignore warnings for routing. Wait for their reports, then start the verifier again.`,
-    `Run orka status ${job.id} after each verifier round. If it reports a stall, do NOT repeat the same instruction. A stall is either kind "checks" (the same check failing two rounds in a row) or kind "rounds" (${job.stallAfter || DEFAULT_STALL_AFTER} consecutive fail rounds, --stall-after, even when the failing checks differ). On kind "rounds", also ask the verifier for a class sweep: every instance of the failing class, not the first one found. The next verifier prompt asks for it by itself.`,
+    `Run 0xagent status ${job.id} after each verifier round. If it reports a stall, do NOT repeat the same instruction. A stall is either kind "checks" (the same check failing two rounds in a row) or kind "rounds" (${job.stallAfter || DEFAULT_STALL_AFTER} consecutive fail rounds, --stall-after, even when the failing checks differ). On kind "rounds", also ask the verifier for a class sweep: every instance of the failing class, not the first one found. The next verifier prompt asks for it by itself.`,
     `Before changing strategy, attack the premise: write in one sentence the premise the failed fixes share, list what else could explain the failure (a census), and pick the strategy that drops that premise.`,
     `Change strategy instead: rewrite the worker prompt using the verifier's evidence verbatim, split the work differently, start a fresh worker instead of resuming one, or take a different approach.`,
-    `Record the change with: orka strategy ${job.id} --premise "<the shared premise you dropped>" "<what you changed>", then re-verify.`,
-    `Log every split, routing and strategy decision so it survives compaction: orka log ${job.id} <phase> "<decision>" "<why>" "<evidence>" "<result>" (phase: split, routing or strategy). orka strategy logs its own row.`,
+    `Record the change with: 0xagent strategy ${job.id} --premise "<the shared premise you dropped>" "<what you changed>", then re-verify.`,
+    `Log every split, routing and strategy decision so it survives compaction: 0xagent log ${job.id} <phase> "<decision>" "<why>" "<evidence>" "<result>" (phase: split, routing or strategy). 0xagent strategy logs its own row.`,
     job.maxRounds
-      ? `There is a round ceiling of ${job.maxRounds} verifier rounds (--max-rounds). orka refuses a round beyond it; if the verdict is still fail, run orka done ${job.id} --give-up "<the failing checks>".`
+      ? `There is a round ceiling of ${job.maxRounds} verifier rounds (--max-rounds). 0xagent refuses a round beyond it; if the verdict is still fail, run 0xagent done ${job.id} --give-up "<the failing checks>".`
       : `There is no round limit. Keep going until the verdict is pass.`,
-    `Stop only when you genuinely cannot progress: the same failure survived 3 different strategy changes, or the fix needs a human decision or a secret. Then run: orka done ${job.id} --give-up "<plain reason>".`,
-    `You never run orka verify yourself and never edit ${verifyFile(job.worktree)} or any check. You may only run trivial read-only commands to read results.`,
+    `Stop only when you genuinely cannot progress: the same failure survived 3 different strategy changes, or the fix needs a human decision or a secret. Then run: 0xagent done ${job.id} --give-up "<plain reason>".`,
+    `You never run 0xagent verify yourself and never edit ${verifyFile(job.worktree)} or any check. You may only run trivial read-only commands to read results.`,
     `Do not invent a URL or a checks file unless the goal asked for checks.`,
   ],
   done: [
     `Keep every other field, including verify.`,
-    `Do not change verify or verifier; the verifier and orka done write those.`,
+    `Do not change verify or verifier; the verifier and 0xagent done write those.`,
     ...SIGNOFF_LINES(job, { refuses: "It refuses while the verifier verdict is fail or stale.", redo: "workers, then the verifier again", records: ", records the verifier verdict" }),
   ],
 });
 // Investigation swaps the verifier and finish section for a citation check by the orchestrator: no verifier runs, no verdict is waited for.
 const INVESTIGATION_FLOW = (job, dir) => ({
-  reap: `When a worker has finished, run orka reap ${job.id} --worker <name> to close its browsers (its pane stays open).`,
+  reap: `When a worker has finished, run 0xagent reap ${job.id} --worker <name> to close its browsers (its pane stays open).`,
   modelNote: [],
-  digest: `When a worker note arrives, run orka digest ${job.id} and trust it over memory after compaction. Do not read the job JSON, verify.log, or a pane transcript. Open results/<name>.json only if the digest says the note is missing or ok is not true.`,
+  digest: `When a worker note arrives, run 0xagent digest ${job.id} and trust it over memory after compaction. Do not read the job JSON, verify.log, or a pane transcript. Open results/<name>.json only if the digest says the note is missing or ok is not true.`,
   digestUse: "status",
   summaryFrom: "only from the claims whose citations held",
   verify: [
     `When every worker has reported, check the research summaries yourself. Open each cited file or re-run each cited command and confirm it says what the summary claims. Send a worker back for any claim that fails, then check again.`,
     `You may only run trivial read-only commands to read results and check citations.`,
-    `Log every split and routing decision so it survives compaction: orka log ${job.id} <phase> "<decision>" "<why>" "<evidence>" "<result>" (phase: split or routing).`,
-    `Stop only when you genuinely cannot progress: the question needs a human decision or a secret. Then run: orka done ${job.id} --give-up "<plain reason>".`,
+    `Log every split and routing decision so it survives compaction: 0xagent log ${job.id} <phase> "<decision>" "<why>" "<evidence>" "<result>" (phase: split or routing).`,
+    `Stop only when you genuinely cannot progress: the question needs a human decision or a secret. Then run: 0xagent done ${job.id} --give-up "<plain reason>".`,
   ],
   done: [
     `Keep every other field.`,
@@ -2286,12 +2279,12 @@ function gatePromptLines(job, dir) {
   if (!gatePending(job)) return [];
   return [
     `DIRECTION GATE (on: this is a new feature). Plan first, then wait for Olaf's direction before building:`,
-    `1. Plan only. Read what you need. You may start research workers (names starting with research); orka refuses builder and verifier workers until the approach is approved.`,
+    `1. Plan only. Read what you need. You may start research workers (names starting with research); 0xagent refuses builder and verifier workers until the approach is approved.`,
     `2. Write ${dir}/approach.md as the agreement Olaf approves: a few lines, one labelled field each (${APPROACH_FIELDS.map(([, label]) => `${label}:`).join(" ")}).`,
     `   Outcome: what Olaf can do afterwards. Scope: the files or areas that change, and what is out of scope. Boundaries: the principles to keep, each with its reason, and what counts as failure.`,
     `   Proof: one line per outcome, how it will be shown, by the same rule as a checkable ACCEPTANCE line (an outside proof preferred: a command and its expected output, a test, a number, an HTTP response, a file diff, a reference image; "no external proof: <what is subjective>" when it is taste).`,
-    `3. Run orka propose ${job.id}. It sets the job to ${AWAITING} and notifies Olaf. Then stop and wait; do not build.`,
-    `4. orka approve sends you "Direction approved" with the Proof lines, which orka copies into the job: then split and build as below, and put every Proof line into the verifier --task with its proof. orka steer sends a revision: update approach.md, run orka propose ${job.id} again, and wait again.`,
+    `3. Run 0xagent propose ${job.id}. It sets the job to ${AWAITING} and notifies Olaf. Then stop and wait; do not build.`,
+    `4. 0xagent approve sends you "Direction approved" with the Proof lines, which 0xagent copies into the job: then split and build as below, and put every Proof line into the verifier --task with its proof. 0xagent steer sends a revision: update approach.md, run 0xagent propose ${job.id} again, and wait again.`,
     ``,
   ];
 }
@@ -2299,8 +2292,8 @@ function gatePromptLines(job, dir) {
 // The thin orchestrator: communicate, delegate, track. Every playbook shares this block.
 const THIN_ORCHESTRATOR_LINES = (job, dir) => [
   `You are a thin orchestrator: you only communicate, delegate and track. Never implement the goal yourself, not even a one-line fix.`,
-  `Allowed: orka worker, steer, status, digest, strategy, log, propose, review, done, reap and approve-wait; read-only inspection (git diff, git log, git status, reading files, orka digest); git commit of the worktree before orka review; writing ${dir}/summary.txt.`,
-  `You must never Edit/Write/MultiEdit/NotebookEdit any file in the worktree (${job.worktree}). Every change, including fixing a failing gate, goes to a worker (orka worker, or orka steer to a running one). The only file you write is ${dir}/summary.txt, which is outside the worktree.`,
+  `Allowed: 0xagent worker, steer, status, digest, strategy, log, propose, review, done, reap and approve-wait; read-only inspection (git diff, git log, git status, reading files, 0xagent digest); git commit of the worktree before 0xagent review; writing ${dir}/summary.txt.`,
+  `You must never Edit/Write/MultiEdit/NotebookEdit any file in the worktree (${job.worktree}). Every change, including fixing a failing gate, goes to a worker (0xagent worker, or 0xagent steer to a running one). The only file you write is ${dir}/summary.txt, which is outside the worktree.`,
   `Your pane enforces this with a guard hook: a refused edit is logged to ${dir}/decisions.tsv and tells you to start or steer a worker instead.`,
 ];
 
@@ -2309,10 +2302,10 @@ function orchestratorPrompt(job) {
   const pi = job.kind === "pi";
   const flow = (PLAYBOOK_FLOW[job.playbook] || FEATURE_FLOW)(job, dir);
   return [
-    `You are the orchestrator for orka job ${job.id}, not the implementer.`,
+    `You are the orchestrator for 0xagent job ${job.id}, not the implementer.`,
     ...THIN_ORCHESTRATOR_LINES(job, dir),
     `Split the goal into the smallest set of worker tasks, then start one worker per task.`,
-    `When tasks are independent, start several workers in parallel (several orka worker calls, one per task) instead of one after another.`,
+    `When tasks are independent, start several workers in parallel (several 0xagent worker calls, one per task) instead of one after another.`,
     `Workers share one worktree, so never give two workers the same files. Split by file or area so edits cannot clash.`,
     ``,
     `Worktree (shared by every worker): ${job.worktree}`,
@@ -2324,19 +2317,19 @@ function orchestratorPrompt(job) {
     job.goal.trim(),
     ``,
     ...gatePromptLines(job, dir),
-    `Start each worker with orka, which opens a Herdr pane in this same worktree:`,
-    `  orka worker --job ${job.id} --name <worker> --task "<task>"`,
-    `If orka is not on PATH, run ${ORKA} instead. The binary is the same file.`,
-    `orka worker waits (queues) while memory or panes are tight, up to ${Math.round(guardLimitsOf(job.repo).waitMs / 60000)} minutes, then refuses. Give that call a long timeout (600000 ms) or run it in the background.`,
+    `Start each worker with 0xagent, which opens a Herdr pane in this same worktree:`,
+    `  0xagent worker --job ${job.id} --name <worker> --task "<task>"`,
+    `If 0xagent is not on PATH, run ${OXAGENT} instead. The binary is the same file.`,
+    `0xagent worker waits (queues) while memory or panes are tight, up to ${Math.round(guardLimitsOf(job.repo).waitMs / 60000)} minutes, then refuses. Give that call a long timeout (600000 ms) or run it in the background.`,
     `Write every worker --task as this brief, one labelled section per line: GOAL / SCOPE (files it owns) / CONTEXT (file pointers, not pasted text) / ACCEPTANCE / VERIFY / TIMEBOX / FORBIDDEN / REPORT. Workers cannot ask questions, so a vague task fails quietly.`,
     ...ACCEPTANCE_LINES(job),
-    `Builders run the repo's gates themselves before they write a result and report them in its "gates" field (orka digest shows one gates line per builder). A builder that reports its own gates red is not done: steer it back with orka steer --to <worker> to fix them.`,
+    `Builders run the repo's gates themselves before they write a result and report them in its "gates" field (0xagent digest shows one gates line per builder). A builder that reports its own gates red is not done: steer it back with 0xagent steer --to <worker> to fix them.`,
     `When ${featureMapFile(job.worktree)} exists at the repo root, point workers at it in CONTEXT.`,
-    ...(job.spec?.path ? [`This job has a spec: ${job.spec.path} in the worktree. orka pastes it into every worker and verifier brief, so do not copy it into a --task. Every "Done when" line of it goes into the verifier --task as an acceptance criterion.`] : []),
+    ...(job.spec?.path ? [`This job has a spec: ${job.spec.path} in the worktree. 0xagent pastes it into every worker and verifier brief, so do not copy it into a --task. Every "Done when" line of it goes into the verifier --task as an acceptance criterion.`] : []),
     ...(PLAYBOOK_ORCHESTRATOR_LINES[job.playbook] || PLAYBOOK_ORCHESTRATOR_LINES.feature)(dir),
-    `For a one-command task the brief collapses to GOAL + ACCEPTANCE. orka warns when a builder task has no SCOPE: or ACCEPTANCE:.`,
+    `For a one-command task the brief collapses to GOAL + ACCEPTANCE. 0xagent warns when a builder task has no SCOPE: or ACCEPTANCE:.`,
     `When a worker's task is research or investigation, append this block verbatim to its --task (after REPORT):\n${RESEARCH_REPORT}`,
-    `Worker names must match [a-z][a-z0-9_-]{0,31}. If a name is already taken (by an earlier worker, even a finished one) orka appends -2, -3... and prints the real name.`,
+    `Worker names must match [a-z][a-z0-9_-]{0,31}. If a name is already taken (by an earlier worker, even a finished one) 0xagent appends -2, -3... and prints the real name.`,
     NEVER_CLOSE_PANES,
     flow.reap,
     ...(pi
@@ -2347,20 +2340,20 @@ function orchestratorPrompt(job) {
           ...flow.modelNote,
         ]),
     ``,
-    `Each worker writes ${dir}/results/<name>.json and a one-line note at ${dir}/notes/<name>.txt. Workers never message you: when a worker's turn ends with its result file written, orka sends you one short "orka wake: worker <name> finished" message (state, commits, the start of the result; the full text stays on disk). Do not poll for results or wait on a worker ping.`,
-    `To send a worker a message mid-task, use orka steer ${job.id} --to <worker> "<message>": it lands in that worker's inbox and reaches it at its next tool call (or at once when it is idle). Never type into a worker pane yourself.`,
+    `Each worker writes ${dir}/results/<name>.json and a one-line note at ${dir}/notes/<name>.txt. Workers never message you: when a worker's turn ends with its result file written, 0xagent sends you one short "0xagent wake: worker <name> finished" message (state, commits, the start of the result; the full text stays on disk). Do not poll for results or wait on a worker ping.`,
+    `To send a worker a message mid-task, use 0xagent steer ${job.id} --to <worker> "<message>": it lands in that worker's inbox and reaches it at its next tool call (or at once when it is idle). Never type into a worker pane yourself.`,
     flow.digest,
-    `The finish wake is sent by the orka CLI when orka done marks the job done (or when the job goes failed or stopped). Do not run herdr-finish-watch. Do not run orka stop or orka webhook.`,
+    `The finish wake is sent by the 0xagent CLI when 0xagent done marks the job done (or when the job goes failed or stopped). Do not run herdr-finish-watch. Do not run 0xagent stop or 0xagent webhook.`,
     ``,
     ...flow.verify,
     ``,
     SUMMARY_FROM_DIFF(job),
     CHOICES_MADE,
     COMMIT_BEFORE_DONE(job),
-    `Before orka review, run orka digest ${job.id}, use it only for ${flow.digestUse}; write ${dir}/summary.txt ${flow.summaryFrom} (per the rule above), and set the summary field. Do not load the job JSON into the turn to copy fields.`,
+    `Before 0xagent review, run 0xagent digest ${job.id}, use it only for ${flow.digestUse}; write ${dir}/summary.txt ${flow.summaryFrom} (per the rule above), and set the summary field. Do not load the job JSON into the turn to copy fields.`,
     ...flow.done,
-    `Then stop working. After orka done your pane stays open, so Olaf can still give feedback with orka steer; a follow-up message starts a new round, which ends the same way: orka review ${job.id}, Olaf's orka approve, then orka done ${job.id} (the finish wake is sent again, marked followUp).`,
-    `If you stop and wait on a question, orka's watcher tells Olaf you need input, so ask only the genuine human questions described above.`,
+    `Then stop working. After 0xagent done your pane stays open, so Olaf can still give feedback with 0xagent steer; a follow-up message starts a new round, which ends the same way: 0xagent review ${job.id}, Olaf's 0xagent approve, then 0xagent done ${job.id} (the finish wake is sent again, marked followUp).`,
+    `If you stop and wait on a question, 0xagent's watcher tells Olaf you need input, so ask only the genuine human questions described above.`,
   ].join("\n");
 }
 
@@ -2382,28 +2375,28 @@ function printDryRun(repo, job) {
   console.log(`worktree: ${wt}`);
   console.log(`layout: shared worktree (workers do not get sibling checkouts)`);
   console.log(`git: git -C ${q(repo)} worktree add -b ${q(branch)} ${q(wt)} HEAD`);
-  console.log(`workspace: herdr workspace create --cwd ${q(wt)} --label ${q(brand.workspaceLabel(job.id))} --no-focus --env PATH=<orka-bins>:$PATH${job.port != null ? ` ${bk.envFlags(portEnvArgs(job)).map(q).join(" ")}` : " (+ ORKA_PORT/ORCA_PORT env, allocated at run)"}`);
-  console.log(`port: ${job.port != null ? (job.ports || [job.port]).join(",") : "allocated at run"} (ORKA_PORT in the panes and orka verify scripts; urls and commands in ${verifyFile(job.worktree)} expand \${ORKA_PORT})`);
+  console.log(`workspace: herdr workspace create --cwd ${q(wt)} --label ${q(brand.workspaceLabel(job.id))} --no-focus --env PATH=<0xagent-bins>:$PATH${job.port != null ? ` ${bk.envFlags(portEnvArgs(job)).map(q).join(" ")}` : " (+ OXAGENT_PORT env, allocated at run)"}`);
+  console.log(`port: ${job.port != null ? (job.ports || [job.port]).join(",") : "allocated at run"} (OXAGENT_PORT in the panes and 0xagent verify scripts; urls and commands in ${verifyFile(job.worktree)} expand \${OXAGENT_PORT})`);
   console.log(`lead: herdr ${sh(startArgs(name, "<pane>", kind, orchestratorModel, "<session-id>"))}`);
   if (kind === "claude") {
     const verifierModel = job.verifierModel || workerModel;
     console.log(`models: orchestrator=${orchestratorModel} worker=${workerModel} ${verifierLabel(job)}`);
     console.log(`pane: ${paneCommand(orchestratorModel)}`);
-    console.log(`worker: orka worker --job ${job.id} --name <worker> --task "<task>"`);
+    console.log(`worker: 0xagent worker --job ${job.id} --name <worker> --task "<task>"`);
     console.log(`worker-pane: ${paneCommand(workerModel)}`);
     console.log(`worker-lead: herdr ${sh(startArgs("<worker>", "<pane>", "claude", workerModel, "<session-id>"))}`);
     console.log(`verifier-pane: ${paneCommand(verifierModel)}`);
   } else {
     console.log("role: orchestrator (pi)");
     console.log(`pane: ${paneCommand("")}`);
-    console.log(`worker: orka worker --job ${job.id} --name <worker> --task "<task>"`);
+    console.log(`worker: 0xagent worker --job ${job.id} --name <worker> --task "<task>"`);
     console.log(`worker-pane: ${paneCommand("")}`);
     console.log(`worker-lead: herdr ${sh(startArgs("<worker>", "<pane>", "pi", "", "<session-id>"))}`);
   }
   console.log("finish webhook: posts {job, status, branch} when the CLI marks done, failed, or stopped");
-  console.log("watcher: orka watch <id> (detached) posts {kind:needs-input, job, title, status, question, pane} when the orchestrator waits on a question");
-  console.log("cleanup on finish: browsers, worktree servers and worker panes close at once; the orchestrator pane and workspace stay until orka cleanup finds them idle");
-  console.log(`verify: orka verify ${job.id} (skips when the worktree has no checks file)`);
+  console.log("watcher: 0xagent watch <id> (detached) posts {kind:needs-input, job, title, status, question, pane} when the orchestrator waits on a question");
+  console.log("cleanup on finish: browsers, worktree servers and worker panes close at once; the orchestrator pane and workspace stay until 0xagent cleanup finds them idle");
+  console.log(`verify: 0xagent verify ${job.id} (skips when the worktree has no checks file)`);
 }
 
 function assignClaudeModels(job, args) {
@@ -2439,7 +2432,7 @@ function resolveSpec(repo, raw) {
   const shown = git(repo, ["show", `HEAD:${rel}`]);
   if (shown.code !== 0) {
     const where = existsSync(join(repo, rel)) ? "exists but is not committed" : "not found";
-    fail(`spec ${rel} ${where} at HEAD; commit it first (the job worktree is checked out from HEAD)\nscaffold one with: orka spec init <feature>`);
+    fail(`spec ${rel} ${where} at HEAD; commit it first (the job worktree is checked out from HEAD)\nscaffold one with: 0xagent spec init <feature>`);
   }
   const text = `${shown.out}\n`;
   const parsed = specs.parseSpec(text);
@@ -2465,7 +2458,7 @@ function jobSpecText(job) {
   return shown.code === 0 ? shown.out : "";
 }
 
-// The Proof lines Olaf approved with approach.md (orka approve): acceptance criteria with their proof.
+// The Proof lines Olaf approved with approach.md (0xagent approve): acceptance criteria with their proof.
 function approvedProofLines(job) {
   if (!Array.isArray(job.proof) || !job.proof.length) return [];
   return [`Approved proof (Olaf approved these with approach.md; each is an acceptance criterion, shown by the proof it names):`, ...job.proof.map((l) => `- ${l}`), ``];
@@ -2495,14 +2488,14 @@ function gateLine(job) {
   const g = job.gate;
   if (!g) return "";
   if (!g.on) return `gate: off (${g.reason})`;
-  if (job.status === AWAITING) return `gate: awaiting direction since ${g.proposedAt} (proposal ${g.proposals || 1}); orka approve ${job.id} approves the plan, or orka steer ${job.id} "..."`;
+  if (job.status === AWAITING) return `gate: awaiting direction since ${g.proposedAt} (proposal ${g.proposals || 1}); 0xagent approve ${job.id} approves the plan, or 0xagent steer ${job.id} "..."`;
   if (g.state === "approved") return `gate: approved ${g.approvedAt}${Array.isArray(job.proof) && job.proof.length ? `; ${job.proof.length} proof line(s) for the verifier` : ""}`;
-  return `gate: on, ${g.state === "revising" ? "revising the approach" : "planning"} (builders wait for orka approve)`;
+  return `gate: on, ${g.state === "revising" ? "revising the approach" : "planning"} (builders wait for 0xagent approve)`;
 }
 
 function reviewLine(job) {
-  if (job.status === REVIEW && signedOff(job)) return `review: signed off ${job.signoff.at}; the orchestrator runs orka done ${job.id}`;
-  if (job.status === REVIEW) return `review: awaiting Olaf's sign-off since ${job.review?.at || "?"}; orka approve ${job.id} signs off the result (then orka done), or orka steer ${job.id} "..." requests changes`;
+  if (job.status === REVIEW && signedOff(job)) return `review: signed off ${job.signoff.at}; the orchestrator runs 0xagent done ${job.id}`;
+  if (job.status === REVIEW) return `review: awaiting Olaf's sign-off since ${job.review?.at || "?"}; 0xagent approve ${job.id} signs off the result (then 0xagent done), or 0xagent steer ${job.id} "..." requests changes`;
   return "";
 }
 
@@ -2510,12 +2503,12 @@ const gatePending = (job) => Boolean(job.gate?.on) && job.gate.state !== "approv
 // An orchestrator paused at the gate has ended its turn; herdr reports that as done, never idle.
 const GATE_READY = ["idle", "done"];
 
-// --wake, --wake-file, then ORKA_WAKE. A destination that cannot be used stops orka new, so a job never
+// --wake, --wake-file, then OXAGENT_WAKE. A destination that cannot be used stops 0xagent new, so a job never
 // starts with a wake that would only fail at the end.
 function wakeOfNew(repo, args) {
   if ("wake" in args && "wake-file" in args) fail("use --wake or --wake-file, not both");
-  const envName = (process.env.ORKA_WAKE ?? "").trim();
-  const from = "wake-file" in args ? "--wake-file" : "wake" in args ? "--wake" : envName ? "ORKA_WAKE" : "";
+  const envName = (process.env.OXAGENT_WAKE ?? "").trim();
+  const from = "wake-file" in args ? "--wake-file" : "wake" in args ? "--wake" : envName ? "OXAGENT_WAKE" : "";
   if (!from) return {};
   const wake = from === "--wake-file" ? { wakeFile: resolve(flagValue(args, "wake-file")) } : { wake: from === "--wake" ? flagValue(args, "wake") : envName };
   const config = readFinishConfig(repo, wake);
@@ -2524,11 +2517,11 @@ function wakeOfNew(repo, args) {
 }
 
 async function cmdNew(args) {
-  if ("model" in args) fail("use --worker-model on orka new, not --model");
+  if ("model" in args) fail("use --worker-model on 0xagent new, not --model");
   allowFlags(args, ["cwd", "title", "goal", "kind", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "stall-after", "ui", "playbook", "spec", "no-gate", "stack-on", "wake", "wake-file", "backend"]);
   const kind = args.kind || "claude";
   const repo = requireRepo(args.cwd || process.cwd());
-  // Validated now; only a --backend is stored. Without one the job resolves ORKA_BACKEND > config > hc at run.
+  // Validated now; only a --backend is stored. Without one the job resolves OXAGENT_BACKEND > config > hc at run.
   const backendFlag = flagValue(args, "backend");
   if (backendChoice(repo, backendFlag).name === "t3" && kind !== "claude") fail(T3_ONLY_CLAUDE(kind));
   const spec = "spec" in args ? resolveSpec(repo, flagValue(args, "spec")) : null;
@@ -2592,7 +2585,7 @@ async function cmdNew(args) {
   if (stallAfter) job.stallAfter = stallAfter;
   if (backendFlag) job.backend = backendChoice(repo, backendFlag).name;
   if (spec) job.spec = { path: spec.rel, feature: spec.feature, commit: spec.commit, ...(spec.parsed.kind ? { kind: spec.parsed.kind } : {}) };
-  // orka chain --signoff end: the job's worktree starts from the previous chained job's branch.
+  // 0xagent chain --signoff end: the job's worktree starts from the previous chained job's branch.
   if ("stack-on" in args) {
     const ref = flagValue(args, "stack-on");
     if (git(repo, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]).code !== 0) fail(`--stack-on ${ref}: no such branch or commit`);
@@ -2610,7 +2603,7 @@ function hasHead(repo) {
 }
 
 function addWorktree(repo, job) {
-  if (!hasHead(repo)) fail("target repo has no commits; commit once before orka run");
+  if (!hasHead(repo)) fail("target repo has no commits; commit once before 0xagent run");
   const path = worktreePath(repo, job.id);
   const branch = brand.jobBranch(job);
   if (existsSync(path)) fail(`worktree path already exists: ${path}`);
@@ -2629,8 +2622,8 @@ const DEPS_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 
 // Links node_modules (lib/deps.mjs DEP_DIRS) to the main checkout, or runs a real
 // install when the worktree's lockfile differs from main's; repairs a missing or
-// broken link. Runs at orka run, at every orka worker and on a restored worktree.
-// A workspace repo gets a real install, or "worktreeSetup" from .orka/config.json (docs/cleanup.md).
+// broken link. Runs at 0xagent run, at every 0xagent worker and on a restored worktree.
+// A workspace repo gets a real install, or "worktreeSetup" from .0xagent/config.json (docs/cleanup.md).
 // Lines go to stderr. Never fatal: a job without shared deps still runs.
 function setupDeps(repo, job) {
   if (!job.worktree || !existsSync(job.worktree)) return;
@@ -2662,7 +2655,7 @@ function ensureIgnored(wt, name) {
   mkdirSync(dirname(path), { recursive: true });
   const cur = existsSync(path) ? readFileSync(path, "utf8") : "";
   if (cur.split("\n").includes(`/${name}`)) return;
-  appendFileSync(path, `${cur && !cur.endsWith("\n") ? "\n" : ""}# orka: dependency links in job worktrees\n/${name}\n`);
+  appendFileSync(path, `${cur && !cur.endsWith("\n") ? "\n" : ""}# 0xagent: dependency links in job worktrees\n/${name}\n`);
 }
 
 // Worker prompt lines when the worktree shares a dep dir with the main checkout.
@@ -2684,7 +2677,7 @@ function createWorkspace(job) {
 // Claude Code stops a new session on its folder-trust dialog in a repo it has not trusted yet (trust is
 // kept per repo root in ~/.claude.json). The pane then sits there; herdr reports the agent Blocked, and a
 // retried start used to fail with a misleading "agent name already used". The backend checks the pane
-// (trustDialog, caps.screen; a backend without a screen has no such dialog), orka says what it is and
+// (trustDialog, caps.screen; a backend without a screen has no such dialog), 0xagent says what it is and
 // how to fix it once, by hand. It never accepts the dialog.
 function trustBlocked(kind, pane) {
   return kind === "claude" && tui().trustDialog(pane);
@@ -2694,8 +2687,8 @@ function trustMessage(repo, pane, what) {
   return [
     `${what} did not start: Claude Code is waiting on its folder-trust dialog in pane ${pane}.`,
     `Claude has not trusted ${repo} yet (job worktrees inherit the trust of their repo).`,
-    `One-time fix, by hand: cd ${repo} && claude, choose "Yes, I trust this folder", then /exit. Then run the orka command again.`,
-    `orka does not accept the dialog for you.`,
+    `One-time fix, by hand: cd ${repo} && claude, choose "Yes, I trust this folder", then /exit. Then run the 0xagent command again.`,
+    `0xagent does not accept the dialog for you.`,
   ].join("\n");
 }
 
@@ -2752,7 +2745,7 @@ async function startLeadT3(repo, job) {
 }
 
 async function cmdRun(args) {
-  if ("model" in args) fail("use --orchestrator-model and --worker-model on orka run, not --model");
+  if ("model" in args) fail("use --orchestrator-model and --worker-model on 0xagent run, not --model");
   allowFlags(args, ["cwd", "dry-run", "orchestrator-model", "worker-model", "verifier-model", "keep", "max-rounds", "ui", "playbook", "no-gate", "backend"]);
   const id = args._[1];
   if (!id) fail("need id");
@@ -2840,7 +2833,7 @@ function baseName(name) {
   return String(name).replace(/-\d+$/, "");
 }
 
-// A pane is provably unused when orka recorded delivery failed (a missing or ok delivery is never
+// A pane is provably unused when 0xagent recorded delivery failed (a missing or ok delivery is never
 // proof), it wrote no results/notes file, and right now (re-issue time) agent get succeeds with
 // status exactly idle and the backend's screen shows no conversation activity, no prompt echo and an
 // empty input box (screenUnused). A recorded failure alone is not proof: a hand re-delivery makes the
@@ -3016,7 +3009,7 @@ function runGateRound(repo, job, { task, accept: flag }) {
   return { ok: !blocking.length, round, results, accept: acceptResult };
 }
 
-// The verifier round, decided by orka: green gates and the single acceptance command passed.
+// The verifier round, decided by 0xagent: green gates and the single acceptance command passed.
 function passByGate(repo, job, round, gated) {
   archiveVerifierResult(repo, job, round - 1);
   const path = verifierResultPath(repo, job.id);
@@ -3026,7 +3019,7 @@ function passByGate(repo, job, round, gated) {
     .map((r) => ({ check: r.name, evidence: (r.tail || "").split("\n").slice(-3).join(" | "), base: r.base.commit, proof: `\`${r.command}\` exits ${r.base.exit} on the base commit too` }));
   const checks = [...gated.results, gated.accept].map((r) => ({ name: r.name, outcome: r.status === "pass" ? "pass" : r.status === "preexisting" ? "fail" : "skipped", scope: r.status === "preexisting" ? "preexisting" : "job", notes: r.status === "skipped" && r.why ? `${r.why}: ${r.command}` : r.command }));
   const notRun = [...gated.results, gated.accept].filter((r) => r.status !== "pass" && r.status !== "preexisting").map((r) => ({ check: r.name, reason: r.why || r.status }));
-  const result = { name: "gate", role: "verifier", by: "gate", round, verdict: "pass", checks, ...(notRun.length ? { notRun } : {}), failures: [], warnings, summary: `acceptance \`${gated.accept.command}\` passed and the gates are green; orka started no verifier pane` };
+  const result = { name: "gate", role: "verifier", by: "gate", round, verdict: "pass", checks, ...(notRun.length ? { notRun } : {}), failures: [], warnings, summary: `acceptance \`${gated.accept.command}\` passed and the gates are green; 0xagent started no verifier pane` };
   writeFileSync(path, `${JSON.stringify(result, null, 2)}\n`);
   const state = verifierState(job);
   const { head, patchId, patchRound, stale, ...rest } = job.verifier || {};
@@ -3039,8 +3032,8 @@ function passByGate(repo, job, round, gated) {
 
 function gatePromptLine(job) {
   const g = job.gates?.history?.at(-1);
-  if (!g) return `2. The project's own checks: npm test and npm run check, each only when package.json has that script (orka found no static gates to run first).`;
-  return `2. orka already ran the static gates for this round (gate round ${g.round}: ${g.verdict}${g.warnings?.length ? `, pre-existing on base: ${g.warnings.join(", ")}` : ""}); see orka digest ${job.id}. Do not re-run them; spend the round on the acceptance criteria.`;
+  if (!g) return `2. The project's own checks: npm test and npm run check, each only when package.json has that script (0xagent found no static gates to run first).`;
+  return `2. 0xagent already ran the static gates for this round (gate round ${g.round}: ${g.verdict}${g.warnings?.length ? `, pre-existing on base: ${g.warnings.join(", ")}` : ""}); see 0xagent digest ${job.id}. Do not re-run them; spend the round on the acceptance criteria.`;
 }
 
 async function cmdWorker(args) {
@@ -3057,9 +3050,9 @@ async function cmdWorker(args) {
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, String(id));
   // A dry run starts nothing, so only a real start is held at the gate.
-  if (!args["dry-run"] && job.status === AWAITING) fail(`job ${id} waits at the direction gate for orka approve; no worker starts until then`);
+  if (!args["dry-run"] && job.status === AWAITING) fail(`job ${id} waits at the direction gate for 0xagent approve; no worker starts until then`);
   if (!args["dry-run"] && gatePending(job) && (role === "verifier" || !/^research/.test(String(requested)))) {
-    fail(`direction gate: job ${id} has no approved approach yet; only research workers (name research...) may start. Write approach.md, run orka propose ${id}, and wait for orka approve.`);
+    fail(`direction gate: job ${id} has no approved approach yet; only research workers (name research...) may start. Write approach.md, run 0xagent propose ${id}, and wait for 0xagent approve.`);
   }
   if (role === "verifier" && !args["dry-run"]) recordVerifier(repo, job);
   checkRole(role, String(requested), job);
@@ -3171,7 +3164,7 @@ async function cmdWorker(args) {
   });
   if (!delivered.ok) {
     save(repo, job);
-    fail(`worker ${name} did not start: ${delivered.reason}. Delivery failed; re-issue the task (orka worker ...) instead of waiting for a note.\n${doctorOnStartFailure(repo, job, `worker ${name}`)}`);
+    fail(`worker ${name} did not start: ${delivered.reason}. Delivery failed; re-issue the task (0xagent worker ...) instead of waiting for a note.\n${doctorOnStartFailure(repo, job, `worker ${name}`)}`);
   }
   if (role === "verifier") {
     const state = verifierState(job);
@@ -3194,7 +3187,7 @@ function guardLimitsOf(repo) {
   return guard.guardLimits(cfg, (key) => brand.env(key));
 }
 
-// Orka's own live panes on this host (ORKA_JOB-tagged pane shells, any repo); Olaf's other Herdr
+// 0xagent's own live panes on this host (OXAGENT_JOB-tagged pane shells, any repo); Olaf's other Herdr
 // panes do not count. When /proc cannot be read, the panes this repo's running jobs hold.
 // Panes of a job that is not live, and of a worker or verifier that finished, do not count (they are
 // closed when the job is done or stopped, never while it runs): lib/hygiene.mjs paneIsDone.
@@ -3202,7 +3195,7 @@ function livePaneCount(repo) {
   const jobs = loadAllJobs(repo);
   const byId = new Map(jobs.map((j) => [j.id, j]));
   const workerState = workerStateOf(repo);
-  const tagged = guard.orkaPaneCount(browsers.procRootOf(), { isDone: (p) => hygiene.paneIsDone(p, { jobs: byId, live: LIVE_STATUSES, workerState }) });
+  const tagged = guard.oxagentPaneCount(browsers.procRootOf(), { isDone: (p) => hygiene.paneIsDone(p, { jobs: byId, live: LIVE_STATUSES, workerState }) });
   if (tagged !== null) return tagged;
   return hygiene.recordedLivePanes(jobs, { live: LIVE_STATUSES, workerState });
 }
@@ -3277,12 +3270,12 @@ function waitForRoom(repo, job, name, role) {
       const still = verdict.ok ? "earlier starts still queued" : verdict.reasons.join("; ");
       appendDecision(repo, job.id, ["memory-guard", `did not start ${role} ${name} after ${waited}s`, still, sampleText(sample, limits), "not started"]);
       const held = verdict.ok ? "" : finishedHintOf(repo);
-      fail(`memory guard: ${still}; ${name} not started after ${waited}s. Wait for a worker to finish (or run orka cleanup), then run orka worker again.${held ? `\nmemory guard: ${held}` : ""}`);
+      fail(`memory guard: ${still}; ${name} not started after ${waited}s. Wait for a worker to finish (or run 0xagent cleanup), then run 0xagent worker again.${held ? `\nmemory guard: ${held}` : ""}`);
     }
   }
 }
 
-// Host lines for orka status: free memory, live panes against the guard, and the queue.
+// Host lines for 0xagent status: free memory, live panes against the guard, and the queue.
 function printHost(repo, jobId = null) {
   const limits = guardLimitsOf(repo);
   const sample = hostSample(repo);
@@ -3549,7 +3542,7 @@ function adoptHookAsk(repo, job, slot, m, settings, { dry, log, seen }) {
   log(`handoff ${slot.name}: its hook asked at ${context.pctLabel(m.pct)} (${m.tokens}/${m.window}, ${m.source}) -> ${m.note}`);
 }
 
-// Measure one pane and act on it. force: orka handoff <id> <name> (no threshold, no cap; still
+// Measure one pane and act on it. force: 0xagent handoff <id> <name> (no threshold, no cap; still
 // needs the agent idle, done or working).
 function measureStep(repo, job, slot, rec, settings, { dry, log, seen, force = false }) {
   // The pane's own hook already asked this session: adopt that ask instead of asking again.
@@ -3580,7 +3573,7 @@ function measureStep(repo, job, slot, rec, settings, { dry, log, seen, force = f
     Object.assign(r, flags);
   });
   if (flags.windowUnknown) {
-    appendDecision(repo, job.id, ["handoff", `no automatic handoff for ${slot.name}`, `window unknown (${slot.kind}, model ${ctx.model || "-"}): no statusline capture, [1m] id or registry entry, and no handoff.contextWindow`, "", "skipped; orka handoff <id> <name> still works"]);
+    appendDecision(repo, job.id, ["handoff", `no automatic handoff for ${slot.name}`, `window unknown (${slot.kind}, model ${ctx.model || "-"}): no statusline capture, [1m] id or registry entry, and no handoff.contextWindow`, "", "skipped; 0xagent handoff <id> <name> still works"]);
     log(`handoff ${slot.name}: window unknown for model ${ctx.model || "-"}; no automatic handoff`);
   }
   if (flags.capLogged) {
@@ -3590,7 +3583,7 @@ function measureStep(repo, job, slot, rec, settings, { dry, log, seen, force = f
   if (due.due) askForNote(repo, job, slot, rec, ctx || { tokens: 0, window: 0, pct: 0, source: "unknown" }, settings, due.mode, log);
 }
 
-// One pass over a job's panes. Returns what it saw, for orka handoff --dry-run and the tests.
+// One pass over a job's panes. Returns what it saw, for 0xagent handoff --dry-run and the tests.
 // only: a worker name, or "orchestrator", for a handoff asked by hand.
 function handoffTick(repo, id, { log = console.log, dry = false, only = "" } = {}) {
   const settings = handoffSettingsOf(repo);
@@ -3641,7 +3634,7 @@ function handoffBusy(repo, id) {
 }
 
 // Feature map write-back (docs/feature-map.md), once per finished result file: a builder's
-// "keepInMind" is merged into orka.features.md; at a verifier result, Stale entries are carried one
+// "keepInMind" is merged into 0xagent.features.md; at a verifier result, Stale entries are carried one
 // job further or dropped. Returns the line for the wake, or "" when the map did not change.
 function featureMapStep(repo, job, w, key) {
   if (!key || job.featureMap?.[key] || !job.worktree || !existsSync(job.worktree)) return "";
@@ -3718,7 +3711,7 @@ function endedWithoutResultStep(repo, id, job, w, { log, dry, graceMs, now, lead
     return;
   }
   const tail = w.pane && tui().screen ? String(bk.tail(w.pane).text || "").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim()).slice(-ENDED_PANE_LINES) : [];
-  const text = [`orka wake: worker ${w.name} ended its turn without a result (no ${w.result}).`, `Last pane lines:`, ...(tail.length ? tail : ["(pane unreadable)"]), `Nudge it with orka steer, or run orka digest ${id}.`].join("\n");
+  const text = [`0xagent wake: worker ${w.name} ended its turn without a result (no ${w.result}).`, `Last pane lines:`, ...(tail.length ? tail : ["(pane unreadable)"]), `Nudge it with 0xagent steer, or run 0xagent digest ${id}.`].join("\n");
   seen.push({ kind: "wake", worker: w.name, state: `ended-without-result wake ${mode === "now" ? "sent" : "queued mid-turn"}`, text });
   if (dry) return;
   const sent = mode === "now" ? promptWithRetry(job.agent, text, { readyStatuses: context.SAFE_STATUSES }) : queuePrompt(job.agent, text);
@@ -4002,7 +3995,7 @@ async function wakeTickT3(repo, id, { log = console.log, dry = false, graceMs = 
         seen.push({ kind: "wake", worker: w.name, state: "held: the orchestrator is handing off" });
         continue;
       }
-      const text = [`orka wake: worker ${w.name} ended its turn without a result (no ${w.result}${state === "error" ? "; its T3 run failed" : ""}).`, `Nudge it with orka steer, or run orka digest ${id}.`].join("\n");
+      const text = [`0xagent wake: worker ${w.name} ended its turn without a result (no ${w.result}${state === "error" ? "; its T3 run failed" : ""}).`, `Nudge it with 0xagent steer, or run 0xagent digest ${id}.`].join("\n");
       seen.push({ kind: "wake", worker: w.name, state: `ended-without-result wake ${mode() === "now" ? "sent" : "queued mid-turn"}`, text });
       if (dry) continue;
       const sent = await deliver(text);
@@ -4123,7 +4116,7 @@ async function wakeTickT3(repo, id, { log = console.log, dry = false, graceMs = 
 async function cmdWake(args) {
   allowFlags(args, ["cwd", "dry-run", "live"]);
   const id = args._[1];
-  if (!id) fail("need: orka wake <id> [--dry-run | --live]");
+  if (!id) fail("need: 0xagent wake <id> [--dry-run | --live]");
   const repo = requireRepo(args.cwd || process.cwd());
   if (bkIsT3 || (existsSync(jobPath(repo, String(id))) && load(repo, String(id)).backend === "t3")) {
     needT3();
@@ -4144,7 +4137,7 @@ function cmdHandoff(args) {
   allowFlags(args, ["cwd", "dry-run"]);
   const id = args._[1];
   const only = args._[2] ? String(args._[2]) : "";
-  if (!id) fail("need: orka handoff <id> [<worker>|orchestrator] [--dry-run]");
+  if (!id) fail("need: 0xagent handoff <id> [<worker>|orchestrator] [--dry-run]");
   const repo = requireRepo(args.cwd || process.cwd());
   const settings = handoffSettingsOf(repo);
   if (args["dry-run"]) console.log(`handoff: ${settings.enabled ? `threshold ${context.pctLabel(settings.threshold)}, orchestrator ${settings.orchestrator ? "on" : "off"}, cap ${settings.maxHandoffs}` : "off"}`);
@@ -4263,7 +4256,7 @@ function printVerifierDetail(job) {
   if (v.stall) {
     const [first, last] = [v.stall.rounds[0], v.stall.rounds.at(-1)];
     const what = v.stall.kind === "rounds" ? `rounds ${first}-${last} all failed (${v.stall.checks.join(", ")}); the failures keep moving, so ask the verifier for a class sweep (every instance of the failing class)` : `${v.stall.checks.join(", ")} failed in rounds ${first} and ${last}`;
-    console.log(`  stall: ${what}; change strategy, then run orka strategy ${job.id} --premise "<shared premise>" "<what changed>"`);
+    console.log(`  stall: ${what}; change strategy, then run 0xagent strategy ${job.id} --premise "<shared premise>" "<what changed>"`);
   }
   for (const c of v.strategyChanges || []) console.log(`  strategy change (round ${c.round}): ${c.premise ? `premise: ${c.premise} | change: ` : ""}${c.change}`);
   if (v.stopReason) console.log(`  verifier stop: ${v.stopReason}`);
@@ -4299,7 +4292,7 @@ function decisionRows(repo, id) {
 function cmdLog(args) {
   allowFlags(args, ["cwd"]);
   const [, id, phase, decision, why, evidence, result] = args._;
-  if (args._.length !== 7) fail('need: orka log <id> <phase> <decision> <why> <evidence> <result> (quote each argument)');
+  if (args._.length !== 7) fail('need: 0xagent log <id> <phase> <decision> <why> <evidence> <result> (quote each argument)');
   const repo = requireRepo(args.cwd || process.cwd());
   load(repo, id);
   appendDecision(repo, id, [phase, decision, why, evidence, result]);
@@ -4311,7 +4304,7 @@ function cmdStrategy(args) {
   const id = args._[1];
   const premise = "premise" in args ? flagValue(args, "premise") : "";
   const change = args._.slice(2).join(" ").trim();
-  if (!id || !change) fail('need id and what changed: orka strategy <id> "<what changed>"');
+  if (!id || !change) fail('need id and what changed: 0xagent strategy <id> "<what changed>"');
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   const v = job.verifier || {};
@@ -4431,7 +4424,7 @@ function collectDigestFiles(repo, job) {
 function cmdDigest(args) {
   allowFlags(args, ["cwd"]);
   const id = args._[1];
-  if (!id) fail("need: orka digest <id>");
+  if (!id) fail("need: 0xagent digest <id>");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (job.status === "running") recordBrowserPids(repo, job);
@@ -4449,14 +4442,14 @@ function steerInbox(repo, job, target, message) {
   if (!lead && !rec) fail(`job ${id} has no live worker named ${target}`);
   const name = lead ? job.agent : rec.name;
   const from = brand.env("JOB") ? "orchestrator" : "olaf";
-  const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `orka inbox: a message for you from the ${from}:\n${message}`;
+  const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `0xagent inbox: a message for you from the ${from}:\n${message}`;
   const status = agentStatus(name);
   if (lead && status === "unknown" && !agentExists(name)) fail(paneGone(id, "not steered"));
   const file = inbox.enqueue(dir, target, { from, message, text });
   let delivery = "inbox";
   let reason = "";
   if (!PENDING.has(rec?.handoff?.state) && context.SAFE_STATUSES.includes(status)) {
-    const entries = inbox.claim(dir, target, "orka steer");
+    const entries = inbox.claim(dir, target, "0xagent steer");
     if (entries.length) {
       const sent = promptWithRetry(name, inbox.deliveryText(entries), { readyStatuses: context.SAFE_STATUSES });
       // A prompt that never started the agent may still sit in its input box: not re-queued, so it is
@@ -4527,7 +4520,7 @@ async function steerT3(repo, job, target, message) {
     console.log(`answered ${id}${lead ? "" : ` (${target})`}: ${answer.label}`);
     return;
   }
-  const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `orka inbox: a message for you from the ${from}:\n${message}`;
+  const text = lead ? steerText(renderDigest(digestView(job), collectDigestFiles(repo, job)), message) : `0xagent inbox: a message for you from the ${from}:\n${message}`;
   const sent = await t3Prompt(rec.threadId, text, "steer");
   const now = new Date().toISOString();
   job.steers = job.steers || [];
@@ -4545,7 +4538,7 @@ async function steerT3(repo, job, target, message) {
 
 // The lead of a job, by the handle its backend uses: on t3 the thread id (never the agent name, which T3 does
 // not know), elsewhere the agent name. Selects the job's adapter first, so a command that loaded another
-// job in between (orka chain) still talks to the right backend.
+// job in between (0xagent chain) still talks to the right backend.
 function leadHandle(job) {
   if (job.backend === "t3") {
     if (!bkIsT3) useBackend(job);
@@ -4592,7 +4585,7 @@ async function cmdSteer(args) {
   allowFlags(args, ["cwd", "to"]);
   const id = args._[1];
   const message = args._.slice(2).join(" ").trim();
-  if (!id || !message) fail('need: orka steer <id> [--to <worker>] "message"');
+  if (!id || !message) fail('need: 0xagent steer <id> [--to <worker>] "message"');
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (args.to !== undefined) {
@@ -4607,11 +4600,11 @@ async function cmdSteer(args) {
   if ((job.status !== "running" && !finished && !awaiting && !inReview) || !job.agent) fail(`${id} is ${job.status}; not steered`);
   if (bkIsT3) {
     needT3();
-    if (finished) fail(`${id} is ${job.status}; orka done archived its t3 threads, so a finished t3 job is not steered`);
+    if (finished) fail(`${id} is ${job.status}; 0xagent done archived its t3 threads, so a finished t3 job is not steered`);
     if (!job.lead?.threadId) fail(`${id} has no t3 orchestrator thread recorded; not steered`);
   }
   // A finished job can be steered while its orchestrator pane is still open:
-  // that starts a follow-up round, and the next orka done sends the wake again.
+  // that starts a follow-up round, and the next 0xagent done sends the wake again.
   if (!bkIsT3 && finished && (job.workspaceClosed || !agentExists(job.agent))) {
     fail(`${id} is ${job.status} and its orchestrator pane is gone; not steered`);
   }
@@ -4619,11 +4612,11 @@ async function cmdSteer(args) {
   if (finished) restoreWorktree(repo, job);
   const digest = renderDigest(digestView(job), collectDigestFiles(repo, job));
   // At the gate a steer revises the plan: the orchestrator rewrites approach.md and proposes again.
-  // In review a steer is a change request: the job runs again and comes back through orka review.
+  // In review a steer is a change request: the job runs again and comes back through 0xagent review.
   const text = awaiting
-    ? `Direction gate: Olaf asks you to revise the approach, not to build yet.\n${message}\nUpdate ${join(jobDir(repo, id), "approach.md")} (Outcome / Scope / Boundaries / Proof), run orka propose ${id} again, and wait.`
+    ? `Direction gate: Olaf asks you to revise the approach, not to build yet.\n${message}\nUpdate ${join(jobDir(repo, id), "approach.md")} (Outcome / Scope / Boundaries / Proof), run 0xagent propose ${id} again, and wait.`
     : inReview
-      ? `Review: Olaf asks for changes before he signs off. No sign-off yet; do not run orka done.\n${message}\nMake the changes (workers, then the verifier again), rewrite summary.txt, run orka review ${id} again, and wait.`
+      ? `Review: Olaf asks for changes before he signs off. No sign-off yet; do not run 0xagent done.\n${message}\nMake the changes (workers, then the verifier again), rewrite summary.txt, run 0xagent review ${id} again, and wait.`
       : message;
   const sent = bkIsT3 ? await t3Prompt(job.lead.threadId, steerText(digest, text), awaiting || inReview ? "now" : "steer") : promptWithRetry(job.agent, steerText(digest, text), awaiting || inReview ? { readyStatuses: GATE_READY } : {});
   const now = new Date().toISOString();
@@ -4651,13 +4644,13 @@ async function cmdSteer(args) {
   if (inReview) {
     job.status = "running";
     delete job.signoff;
-    appendDecision(repo, id, ["review", "steer: changes requested", message, "orka steer", "running"]);
+    appendDecision(repo, id, ["review", "steer: changes requested", message, "0xagent steer", "running"]);
   }
   save(repo, job);
   if (finished) startWatcher(repo, job);
-  if (finished) console.log(`steered ${id} (follow-up round ${job.round}; it comes back through orka review)`);
+  if (finished) console.log(`steered ${id} (follow-up round ${job.round}; it comes back through 0xagent review)`);
   else if (awaiting) console.log(`steered ${id} (direction gate: revising the approach; it proposes again)`);
-  else if (inReview) console.log(`steered ${id} (review: changes requested; running again, it comes back through orka review)`);
+  else if (inReview) console.log(`steered ${id} (review: changes requested; running again, it comes back through 0xagent review)`);
   else console.log(`steered ${id}`);
 }
 
@@ -4675,7 +4668,7 @@ function interrupt(name) {
 
 // Every t3 thread of a job, deduplicated: the lead, every worker and verifier, the retired leads, and the
 // threads agents.json knows. The thread this process runs in (T3CODE_THREAD_ID) comes last, because
-// interrupting it ends orka itself.
+// interrupting it ends 0xagent itself.
 function t3ThreadIds(repo, job) {
   const ids = [job.lead?.threadId, ...(job.workers || []).map((w) => w.threadId), ...(job.retiredLeads || []).map((r) => r.threadId)];
   for (const rec of Object.values(agentsMap.readAgents(jobDir(repo, job.id)))) ids.push(rec?.threadId);
@@ -4684,8 +4677,8 @@ function t3ThreadIds(repo, job) {
   return own && all.includes(own) ? [...all.filter((t) => t !== own), own] : all;
 }
 
-// orka stop on t3: interrupt each live thread once. { lead, leadSettled, error, own }. The thread this
-// process runs in is not interrupted here (that ends orka): it is returned as own, for the end of the command.
+// 0xagent stop on t3: interrupt each live thread once. { lead, leadSettled, error, own }. The thread this
+// process runs in is not interrupted here (that ends 0xagent): it is returned as own, for the end of the command.
 async function interruptT3(repo, job) {
   const ids = t3ThreadIds(repo, job);
   const leadId = job.lead?.threadId ? String(job.lead.threadId) : "";
@@ -4715,7 +4708,7 @@ async function interruptT3(repo, job) {
   return out;
 }
 
-// orka done on t3: settle every thread of the job (interrupt if still working, then archive; the
+// 0xagent done on t3: settle every thread of the job (interrupt if still working, then archive; the
 // adapter never deletes a thread or removes the project). The ids are recorded first.
 async function settleT3(repo, job, { keep = false } = {}) {
   if (keep || job.keep) {
@@ -4783,7 +4776,7 @@ async function cmdStop(args) {
         ok = true;
         how = "interrupted";
       } else if (!agentExists(job.agent)) {
-        // Nothing left to interrupt. The workspace stays for orka cleanup.
+        // Nothing left to interrupt. The workspace stays for 0xagent cleanup.
         ok = true;
         how = "agent already gone";
       }
@@ -4820,7 +4813,7 @@ function checkEvidence(repo, job) {
   return out;
 }
 
-// orka done on a spec'd job: append the lessons (rejected approaches, steers, failed and pre-existing
+// 0xagent done on a spec'd job: append the lessons (rejected approaches, steers, failed and pre-existing
 // checks, a give-up reason) to "## Lessons" in the spec and commit that file on the job branch.
 // Never on main: it only writes in the job worktree, and only while it is on the job's own branch.
 function appendSpecLessons(repo, job, { dry = false } = {}) {
@@ -4852,7 +4845,7 @@ function appendSpecLessons(repo, job, { dry = false } = {}) {
   const sha = committed.code === 0 ? git(wt, ["rev-parse", "--short", "HEAD"]).out : "";
   job.lessons = { at: new Date().toISOString(), added: merged.added, bumped: merged.bumped, compressed: merged.compressed, commit: sha || null };
   save(repo, job);
-  appendDecision(repo, job.id, ["lessons", `${counts} in ${job.spec.path}`, "orka done on a spec'd job", sha || "not committed", committed.code === 0 ? "committed" : `commit failed: ${committed.err.slice(0, 120)}`]);
+  appendDecision(repo, job.id, ["lessons", `${counts} in ${job.spec.path}`, "0xagent done on a spec'd job", sha || "not committed", committed.code === 0 ? "committed" : `commit failed: ${committed.err.slice(0, 120)}`]);
   say(committed.code === 0 ? `${counts} in ${job.spec.path}, committed ${sha} on ${branch}` : `${counts} in ${job.spec.path}, written but NOT committed (${committed.err.split("\n")[0] || "git commit failed"})`);
 }
 
@@ -4861,14 +4854,14 @@ function verifierFailReason(rounds, blocking = []) {
   return `verifier failed after ${rounds} round${rounds === 1 ? "" : "s"}${checks.length ? `: ${checks.join(", ")}` : ""}`;
 }
 
-// Olaf's sign-off (orka approve on a job in review) for the current round.
+// Olaf's sign-off (0xagent approve on a job in review) for the current round.
 const signedOff = (job) => Boolean(job.signoff) && job.signoff.round === roundOf(job);
 
 function noSignoff(job) {
   const id = job.id;
-  const give = `To stop without a result: orka done ${id} --give-up "<reason>" (or orka stop ${id}).`;
-  if (job.status === REVIEW) return `no sign-off from Olaf yet; the job is in ${REVIEW}, waiting for orka approve ${id}. ${give}`;
-  return `no sign-off from Olaf. Run orka review ${id} (status ${REVIEW}; Olaf is notified) and wait for orka approve ${id}. ${give}`;
+  const give = `To stop without a result: 0xagent done ${id} --give-up "<reason>" (or 0xagent stop ${id}).`;
+  if (job.status === REVIEW) return `no sign-off from Olaf yet; the job is in ${REVIEW}, waiting for 0xagent approve ${id}. ${give}`;
+  return `no sign-off from Olaf. Run 0xagent review ${id} (status ${REVIEW}; Olaf is notified) and wait for 0xagent approve ${id}. ${give}`;
 }
 
 async function cmdDone(args) {
@@ -4876,12 +4869,12 @@ async function cmdDone(args) {
   const id = args._[1];
   if (!id) fail("need id");
   const giveUp = "give-up" in args ? args["give-up"] : null;
-  if (giveUp !== null && (typeof giveUp !== "string" || !giveUp.trim())) fail('--give-up needs a plain reason: orka done <id> --give-up "<reason>"');
+  if (giveUp !== null && (typeof giveUp !== "string" || !giveUp.trim())) fail('--give-up needs a plain reason: 0xagent done <id> --give-up "<reason>"');
   const reason = args._.slice(2).join(" ").trim() || "completed";
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
-  if (job.status === "queued") fail(`orka done: ${id} is queued, not running; nothing finished`);
-  if (job.status === AWAITING) fail(`orka done: ${id} is waiting at the direction gate; orka approve ${id}, orka steer ${id} "...", or orka stop ${id}`);
+  if (job.status === "queued") fail(`0xagent done: ${id} is queued, not running; nothing finished`);
+  if (job.status === AWAITING) fail(`0xagent done: ${id} is waiting at the direction gate; 0xagent approve ${id}, 0xagent steer ${id} "...", or 0xagent stop ${id}`);
   const terminal = job.status !== "running" && job.status !== REVIEW;
   const unsigned = !terminal && !giveUp && !signedOff(job) ? noSignoff(job) : "";
   if (args["dry-run"]) {
@@ -4921,23 +4914,23 @@ async function cmdDone(args) {
   // An environment block is the more useful answer than a missing sign-off.
   const early = giveUp ? null : computeVerifier(repo, job) || job.verifier;
   if (early?.verdict === "blocked") {
-    console.error(`orka done: ${id} not marked done. ${verifierLine({ ...job, verifier: early })}. Fix what orka doctor ${id} reports and re-run the verifier, or: orka done ${id} --give-up "<reason>".`);
+    console.error(`0xagent done: ${id} not marked done. ${verifierLine({ ...job, verifier: early })}. Fix what 0xagent doctor ${id} reports and re-run the verifier, or: 0xagent done ${id} --give-up "<reason>".`);
     process.exitCode = 1;
     return;
   }
   if (unsigned) {
-    console.error(`orka done: ${id} not marked done: ${unsigned}`);
+    console.error(`0xagent done: ${id} not marked done: ${unsigned}`);
     process.exitCode = 1;
     return;
   }
   const verifier = recordVerifier(repo, job);
   if (!giveUp && verifier?.verdict === "pass" && verifier.stale) {
-    console.error(`orka done: ${id} not marked done. ${verifierLine(job)}; the verifier pass no longer describes the code. Re-run the verifier (orka worker --job ${id} --name ${VERIFIER_NAME} --role verifier --task "..."), then run orka done again. To stop without a verified result: orka done ${id} --give-up "<reason>".`);
+    console.error(`0xagent done: ${id} not marked done. ${verifierLine(job)}; the verifier pass no longer describes the code. Re-run the verifier (0xagent worker --job ${id} --name ${VERIFIER_NAME} --role verifier --task "..."), then run 0xagent done again. To stop without a verified result: 0xagent done ${id} --give-up "<reason>".`);
     process.exitCode = 1;
     return;
   }
   if (!giveUp && verifier?.verdict === "blocked") {
-    console.error(`orka done: ${id} not marked done. ${verifierLine(job)}. Fix what orka doctor ${id} reports and re-run the verifier, or: orka done ${id} --give-up "<reason>".`);
+    console.error(`0xagent done: ${id} not marked done. ${verifierLine(job)}. Fix what 0xagent doctor ${id} reports and re-run the verifier, or: 0xagent done ${id} --give-up "<reason>".`);
     process.exitCode = 1;
     return;
   }
@@ -5109,7 +5102,7 @@ function fillPair(value) {
 function planArgv(args) {
   if (!args.length || args.some((item) => typeof item !== "string" || item.trim() === "")) fail("argv step needs non-empty strings");
   if (args.some((item) => item === "--session" || item.startsWith("--session=") || item === "--json")) {
-    fail("argv step must not set --session or --json; orka sets those");
+    fail("argv step must not set --session or --json; 0xagent sets those");
   }
   const plan = { argv: args };
   if (args[0] === "is" && (args[1] === "visible" || args[1] === "enabled" || args[1] === "checked")) {
@@ -5203,7 +5196,7 @@ function loadPlans(path, job) {
     try {
       return planStep(step);
     } catch (err) {
-      fail(`step ${index + 1}: ${err?.orka ? err.message : err?.message || err}`);
+      fail(`step ${index + 1}: ${err?.oxagent ? err.message : err?.message || err}`);
     }
   });
   if (!plans.some(isAssertion)) fail("checks file does not assert anything (need visible, text, title, url, count, get, is, or wait --text)");
@@ -5297,7 +5290,7 @@ function runPlans(session, plans, cwd, logPath) {
       execPlan(session, plan, cwd);
       appendFileSync(logPath, `ok ${label}\n`);
     } catch (err) {
-      const msg = err?.orka ? err.message : err?.message || String(err);
+      const msg = err?.oxagent ? err.message : err?.message || String(err);
       appendFileSync(logPath, `fail ${label}: ${msg}\n`);
       fail(`step ${index + 1}/${plans.length} (${describePlan(plan)}): ${msg}`);
     }
@@ -5345,7 +5338,7 @@ function runScript(path, cwd, session, logPath, job) {
       AGENT_BROWSER_SESSION: session,
       ...brand.envOf({
         JOB: job.id,
-        WORKER: brand.env("WORKER") || session.replace(/^or[ck]a-[0-9a-f]{8}-/, ""),
+        WORKER: brand.env("WORKER") || session.replace(/^0xagent-[0-9a-f]{8}-/, ""),
         REPO: job.repo,
         WORKTREE: job.worktree,
         BRANCH: job.branch || "",
@@ -5361,7 +5354,7 @@ function runScript(path, cwd, session, logPath, job) {
 }
 
 function recordFailed(repo, job, err, file) {
-  const msg = err?.orka ? err.message : err?.message || String(err);
+  const msg = err?.oxagent ? err.message : err?.message || String(err);
   try {
     recordVerify(repo, job, { status: "failed", summary: msg, file: file || "" });
   } catch {
@@ -5466,7 +5459,7 @@ function cmdVerifyBase(repo, job, args) {
           execPlan(session, plan, tmp);
         } catch (err) {
           outcome = "fail";
-          appendFileSync(logPath, `fail ${index + 1}: ${err?.orka ? err.message : err?.message || String(err)}\n`);
+          appendFileSync(logPath, `fail ${index + 1}: ${err?.oxagent ? err.message : err?.message || String(err)}\n`);
         }
         steps.push({ index: index + 1, name: describePlan(plan), outcome });
       });
@@ -5476,7 +5469,7 @@ function cmdVerifyBase(repo, job, args) {
         runScript(runPath, tmp, session, logPath, { ...job, worktree: tmp });
       } catch (err) {
         outcome = "fail";
-        appendFileSync(logPath, `fail: ${err?.orka ? err.message : err?.message || String(err)}\n`);
+        appendFileSync(logPath, `fail: ${err?.oxagent ? err.message : err?.message || String(err)}\n`);
       }
       steps.push({ index: 1, name: rel, outcome });
     }
@@ -5561,14 +5554,14 @@ function cmdVerify(args) {
     recordVerify(repo, job, { status: "passed", summary: "script passed", file, log: logPath });
     console.log(`verify passed ${id} (script) ${file}`);
   } catch (err) {
-    const msg = err?.orka ? err.message : err?.message || String(err);
+    const msg = err?.oxagent ? err.message : err?.message || String(err);
     try {
       recordVerify(repo, job, { status: "failed", summary: msg, file, log: logPath });
     } catch {
       // keep the verify error
     }
     const withLog = msg.includes(logPath) ? msg : `${msg}\nlog: ${logPath}`;
-    if (err?.orka) {
+    if (err?.oxagent) {
       err.message = `verify failed ${id}: ${withLog}`;
       throw err;
     }
@@ -5578,7 +5571,7 @@ function cmdVerify(args) {
   }
 }
 
-// --older-than, else "staleAfter" in .orka/config.json (such as "12h"), else 12h.
+// --older-than, else "staleAfter" in .0xagent/config.json (such as "12h"), else 12h.
 function staleThreshold(repo, flag) {
   if (flag !== undefined) return lifecycle.parseDuration(flagValue({ "older-than": flag }, "older-than"));
   try {
@@ -5590,7 +5583,7 @@ function staleThreshold(repo, flag) {
   return lifecycle.DEFAULT_STALE_MS;
 }
 
-// Kills orphan `orka.mjs watch` (and old `orca.mjs watch`) processes of this repo. Prints each one.
+// Kills orphan `0xagent.mjs watch` processes of this repo. Prints each one.
 function reapWatchers(repo, jobs, dry, log = console.log) {
   const orphans = watch.selectOrphanWatchers(watch.listWatchers(), { repo, jobs, exists: (p) => Boolean(p) && existsSync(p) });
   for (const o of orphans) {
@@ -5609,7 +5602,7 @@ function reapWatchers(repo, jobs, dry, log = console.log) {
 // processes, orphan watchers, the worktrees of done jobs (the branch stays),
 // then the workspaces idle longer than the threshold. Returns how many things it
 // closed, orphan agent-browser Chrome no job owns included.
-// Only orka cleanup runs it: orka new and orka run never sweep other jobs.
+// Only 0xagent cleanup runs it: 0xagent new and 0xagent run never sweep other jobs.
 function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = CLEANUP_BUDGET_MS, orphanMinAgeMs = ORPHAN_BROWSER_HOURS * 3600000, includeUnowned = false } = {}) {
   const verb = dry ? "would close" : "closed";
   const jobs = loadAllJobs(repo);
@@ -5619,7 +5612,7 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
   const workspaces = jobs.filter((j) => lifecycle.isStale(j, now, thresholdMs)).filter((j) => mayCloseWorkspace(repo, jobs, j, log));
   const names = new Set();
   for (const s of [...browserList(), ...jobs.flatMap((j) => j.browserSessions || [])]) {
-    const owner = jobs.find((j) => s.startsWith(`${browserPrefix(j)}-`) || s === legacyVerifySession(j));
+    const owner = jobs.find((j) => s.startsWith(`${browserPrefix(j)}-`));
     if (owner && !live.includes(owner) && !owner.keep) names.add(s);
   }
   // Dead-daemon sessions of any name.
@@ -5635,7 +5628,7 @@ function sweep(repo, { dry = false, thresholdMs, log = console.log, budgetMs = C
       count++;
     }
   }
-  // Leftover browser processes of this repo's finished jobs (tagged ORKA_JOB/ORCA_JOB,
+  // Leftover browser processes of this repo's finished jobs (tagged OXAGENT_JOB,
   // or named by session), then orphan agent-browser Chrome nobody owns.
   const finished = jobs.filter((j) => !LIVE_STATUSES.has(j.status) && j.status !== "queued" && !j.keep);
   const scan = browsers.scanBrowsers();
@@ -5759,13 +5752,13 @@ function backendPanes(job, cache) {
   return cache.get(name);
 }
 
-// One attribution for orka cleanup --check, --dry-run and plain cleanup: the jobs of this repo, plus every job record of
-// each other repo found by any of: a tagged pane's cwd walking up to <repo>/.orka|.orca/jobs/<id>.json, the per-user repo
-// registry (lib/repos.mjs), and the cwd of a listed pane walking up to a directory with .orka/ or .orca/.
+// One attribution for 0xagent cleanup --check, --dry-run and plain cleanup: the jobs of this repo, plus every job record of
+// each other repo found by any of: a tagged pane's cwd walking up to <repo>/.0xagent/jobs/<id>.json, the per-user repo
+// registry (lib/repos.mjs), and the cwd of a listed pane walking up to a directory with .0xagent/.
 // foreign: [{ repo, job }] every record of those other repos (their panes are theirs, whatever their status);
 // untied: tagged panes whose record is nowhere; tagged: null when /proc cannot be read. listed: the backend's panes.
 function paneAttribution(repo, jobs, listed = []) {
-  const tagged = guard.orkaPanes(browsers.procRootOf());
+  const tagged = guard.oxagentPanes(browsers.procRootOf());
   const own = new Set(jobs.map((j) => j.id));
   const repos = new Set(registeredRepos(repo).repos);
   const untied = [];
@@ -5776,7 +5769,7 @@ function paneAttribution(repo, jobs, listed = []) {
     else untied.push(p);
   }
   for (const p of listed) {
-    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    const root = typeof p?.cwd === "string" && p.cwd ? oxagentRootOf(p.cwd) : null;
     if (root && resolve(root) !== resolve(repo)) repos.add(resolve(root));
   }
   const foreign = [...repos].flatMap((dir) => loadAllJobs(dir).filter((j) => !own.has(j.id)).map((job) => ({ repo: dir, job })));
@@ -5785,7 +5778,7 @@ function paneAttribution(repo, jobs, listed = []) {
 }
 
 // The panes the backends list, merged: [pane records]; [] when none answered. The backends are those of this repo's jobs
-// and the one a new job here would use (--backend/ORKA_BACKEND/config/default): a repo with no job of its own still
+// and the one a new job here would use (--backend/OXAGENT_BACKEND/config/default): a repo with no job of its own still
 // has to see the panes of other repos' jobs (verifier-8: a pane's cwd is what leads to its repo).
 function listedPanes(repo, jobs, cache) {
   const probes = jobs.filter((j) => j.backend !== "t3");
@@ -5803,7 +5796,7 @@ function recordRepoOf(p) {
     return null;
   }
   for (let d = resolve(cwd); ; d = dirname(d)) {
-    for (const state of [".orka", ".orca"]) if (existsSync(join(d, state, "jobs", `${p.job}.json`))) return d;
+    if (existsSync(join(d, brand.STATE_DIR, "jobs", `${p.job}.json`))) return d;
     if (dirname(d) === d) return null;
   }
 }
@@ -5845,18 +5838,16 @@ function mayClosePane(pane, { repo, job = null, jobRepo = repo, repos = [], assu
   return got.ok;
 }
 
-// The nearest directory at or above cwd that holds .orka/ or .orca/ (a repo, or a worktree under its state dir);
+// The nearest directory at or above cwd that holds .0xagent/ (a repo, or a worktree under its state dir);
 // null when none does, undefined when the walk could not be done. A symlinked cwd is checked by both paths.
-function orkaRootOf(cwd) {
+function oxagentRootOf(cwd) {
   const walk = (start) => {
     for (let d = resolve(start); ; d = dirname(d)) {
-      for (const state of [".orka", ".orca"]) {
-        try {
-          statSync(join(d, state));
-          return d;
-        } catch (err) {
-          if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") return undefined;
-        }
+      try {
+        statSync(join(d, brand.STATE_DIR));
+        return d;
+      } catch (err) {
+        if (err?.code !== "ENOENT" && err?.code !== "ENOTDIR") return undefined;
       }
       if (dirname(d) === d) return null;
     }
@@ -5879,7 +5870,7 @@ function proveUnownedPanes(repo, jobs, attr, listed) {
   const registry = registeredRepos(repo);
   const extra = new Set([...attr.foreign.map((e) => resolve(e.repo)), ...registry.repos]);
   for (const p of listed) {
-    const root = typeof p?.cwd === "string" && p.cwd ? orkaRootOf(p.cwd) : null;
+    const root = typeof p?.cwd === "string" && p.cwd ? oxagentRootOf(p.cwd) : null;
     if (root && resolve(root) !== resolve(repo)) extra.add(resolve(root));
   }
   const all = [...jobs, ...[...extra].flatMap((d) => loadAllJobs(d).filter((j) => !jobs.some((o) => o.id === j.id)))];
@@ -5895,14 +5886,14 @@ function proveUnownedPanes(repo, jobs, attr, listed) {
       }
     }
   }
-  return { ...hygiene.proveUnowned(listed, { jobs: all, orkaRootOf, taggedCwds, registryOk: registry.ok }), repos: [...extra], jobs: all };
+  return { ...hygiene.proveUnowned(listed, { jobs: all, oxagentRootOf, taggedCwds, registryOk: registry.ok }), repos: [...extra], jobs: all };
 }
 
-// orka cleanup: close the panes finished jobs left open (orchestrator included, since done and stop close it
+// 0xagent cleanup: close the panes finished jobs left open (orchestrator included, since done and stop close it
 // at once but an older job or a failed close may have left it), of this repo's jobs and of other repos' done jobs
 // found by the shared attribution. A pane closes only through mayClosePane, so a running job's pane never does,
 // tagged or not, in any repo. With includeUnowned also the panes that prove unowned (hygiene.proveUnowned: no tag,
-// cwd outside every orka repo, no record or orka name matches); a pane that cannot be proven is reported and kept.
+// cwd outside every 0xagent repo, no record or 0xagent name matches); a pane that cannot be proven is reported and kept.
 // Records are updated so a second pass finds nothing.
 function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
   const cache = new Map();
@@ -5974,7 +5965,7 @@ function closeFinishedPanes(repo, jobs, { dry, log, includeUnowned }) {
   return count;
 }
 
-// orka cleanup --check: what pane hygiene finds, read-only. Exit 1 when anything is stale.
+// 0xagent cleanup --check: what pane hygiene finds, read-only. Exit 1 when anything is stale.
 function cmdCleanupCheck(args, repo) {
   let cfg = {};
   try {
@@ -6052,7 +6043,7 @@ function killLeftovers(procs, dry, log) {
   }
 }
 
-// Claude Code's scratch root: <tmpdir>/claude-<uid>, or ORKA_CLAUDE_TMP (tests point it at a sandbox).
+// Claude Code's scratch root: <tmpdir>/claude-<uid>, or OXAGENT_CLAUDE_TMP (tests point it at a sandbox).
 function claudeScratchRoot() {
   return brand.env("CLAUDE_TMP") || join(tmpdir(), `claude-${process.getuid()}`);
 }
@@ -6102,7 +6093,7 @@ function hcServing(procRoot) {
   }
 }
 
-// orka doctor (lib/doctor.mjs, docs/doctor.md): this host's probes. Read-only.
+// 0xagent doctor (lib/doctor.mjs, docs/doctor.md): this host's probes. Read-only.
 function doctorChecks(repo, job = null) {
   const env = { ...process.env, PATH: pathPrefix() };
   const which = (cmd) => {
@@ -6137,7 +6128,7 @@ function doctorChecks(repo, job = null) {
   return checks;
 }
 
-// Which backend each source resolves to (no flag on orka doctor) and which wins; a bad source fails.
+// Which backend each source resolves to (no flag on 0xagent doctor) and which wins; a bad source fails.
 function backendDoctorCheck(repo) {
   const config = readRepoConfig(repo);
   const configLabel = `${brand.stateDirName(repo)}/config.json`;
@@ -6187,7 +6178,7 @@ function portUsers(job) {
 }
 
 // Runs the checks for a job, records them (job.doctor, decisions.tsv) and returns the summary.
-function runDoctor(repo, job, { why = "orka doctor --job", verifierRound, quiet = false, extra = [] } = {}) {
+function runDoctor(repo, job, { why = "0xagent doctor --job", verifierRound, quiet = false, extra = [] } = {}) {
   const checks = [...doctorChecks(repo, job), ...extra];
   const s = doctor.summary(checks);
   const at = new Date().toISOString();
@@ -6195,7 +6186,7 @@ function runDoctor(repo, job, { why = "orka doctor --job", verifierRound, quiet 
   job.doctor = { at, why, ok: s.ok, failed: s.failed, warnings: s.warnings, fixes: fixes.slice(0, 6), ...(verifierRound ? { verifierRound } : {}) };
   save(repo, job);
   appendDecision(repo, job.id, ["doctor", why, s.ok ? `ok${s.warnings.length ? `; warnings: ${s.warnings.join(", ")}` : ""}` : `failed: ${s.failed.join(", ")}`, fixes.join(" | ").slice(0, 600), s.ok ? "ok" : `${s.failed.length} failed`]);
-  if (!quiet) console.error(`orka doctor (${why}):\n${doctor.render(checks)}`);
+  if (!quiet) console.error(`0xagent doctor (${why}):\n${doctor.render(checks)}`);
   return { checks, ...s };
 }
 
@@ -6212,20 +6203,20 @@ async function t3DoctorChecks(repo, job) {
   }
   const resolved = backends.resolveBackend({ env: process.env, config, strict: false });
   const isT3 = (job ? job.backend : resolved.name) === "t3";
-  // ORKA_T3_BIN names the t3 binary; set but empty means "no t3 on this host" (tests set it so no test reaches the real t3).
-  const hasOverride = "ORKA_T3_BIN" in process.env;
-  const bin = process.env.ORKA_T3_BIN || "t3";
-  if (hasOverride && !process.env.ORKA_T3_BIN) return [];
+  // OXAGENT_T3_BIN names the t3 binary; set but empty means "no t3 on this host" (tests set it so no test reaches the real t3).
+  const hasOverride = "OXAGENT_T3_BIN" in process.env;
+  const bin = process.env.OXAGENT_T3_BIN || "t3";
+  if (hasOverride && !process.env.OXAGENT_T3_BIN) return [];
   const onPath = spawnSync("sh", ["-c", `command -v ${q(bin)}`], { encoding: "utf8", env }).status === 0;
   if (!isT3 && !onPath) return [];
   return doctor.t3Checks({ url: t3.url, baseDir: t3.baseDir, bin, env });
 }
 
-// orka t3 login: OAuth sign-in at the T3 server for the full-access credential (docs/backends.md). Orka only
+// 0xagent t3 login: OAuth sign-in at the T3 server for the full-access credential (docs/backends.md). 0xagent only
 // prints the approval URL; Olaf approves it in his browser.
 async function cmdT3(args) {
   const sub = args._[1];
-  if (sub !== "login") fail("usage: orka t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]");
+  if (sub !== "login") fail("usage: 0xagent t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]");
   allowFlags(args, ["cwd", "url", "callback-port"]);
   let url = args.url && args.url !== true ? String(args.url) : "";
   if (!url) {
@@ -6246,7 +6237,7 @@ async function cmdT3(args) {
   }
   try {
     const got = await t3oauth.login({ base, callbackPort: port, readPasted, env: process.env });
-    console.log(`orka t3 login: full-access credential stored at ${got.file} (expires ${got.expiresAt}). New t3 threads launch in full-access.`);
+    console.log(`0xagent t3 login: full-access credential stored at ${got.file} (expires ${got.expiresAt}). New t3 threads launch in full-access.`);
   } catch (e) {
     fail(`t3 login: ${e?.message || e}`);
   } finally {
@@ -6263,9 +6254,9 @@ async function cmdDoctor(args) {
     setupDeps(repo, job);
     save(repo, job);
   }
-  console.log(`orka doctor ${repo}${job ? ` job ${job.id}` : ""}`);
+  console.log(`0xagent doctor ${repo}${job ? ` job ${job.id}` : ""}`);
   const extra = await t3DoctorChecks(repo, job);
-  const checks = job ? runDoctor(repo, job, { why: `orka doctor --job${args.fix ? " --fix" : ""}`, quiet: true, extra }).checks : [...doctorChecks(repo), ...extra];
+  const checks = job ? runDoctor(repo, job, { why: `0xagent doctor --job${args.fix ? " --fix" : ""}`, quiet: true, extra }).checks : [...doctorChecks(repo), ...extra];
   console.log(doctor.render(checks));
   if (!doctor.summary(checks).ok) process.exitCode = 1;
 }
@@ -6274,9 +6265,9 @@ async function cmdDoctor(args) {
 function doctorOnStartFailure(repo, job, what) {
   try {
     const got = runDoctor(repo, job, { why: `${what} did not start`, quiet: true });
-    return got.ok ? "orka doctor found nothing wrong with the environment" : `orka doctor: ${got.failed.join(", ")} failed (${job.doctor.fixes.join(" | ").slice(0, 400)})`;
+    return got.ok ? "0xagent doctor found nothing wrong with the environment" : `0xagent doctor: ${got.failed.join(", ")} failed (${job.doctor.fixes.join(" | ").slice(0, 400)})`;
   } catch (err) {
-    return `orka doctor could not run: ${err?.message || err}`;
+    return `0xagent doctor could not run: ${err?.message || err}`;
   }
 }
 
@@ -6328,7 +6319,7 @@ function cmdCleanup(args) {
   allowFlags(args, ["cwd", "dry-run", "older-than", "orphan-hours", "check", "idle-minutes", "include-unowned"]);
   const repo = requireRepo(args.cwd || process.cwd());
   if (args.check) return cmdCleanupCheck(args, repo);
-  if (args["idle-minutes"] !== undefined) fail("--idle-minutes belongs to orka cleanup --check");
+  if (args["idle-minutes"] !== undefined) fail("--idle-minutes belongs to 0xagent cleanup --check");
   let orphanMinAgeMs = (Number(brand.env("ORPHAN_BROWSER_HOURS")) || ORPHAN_BROWSER_HOURS) * 3600000;
   if (args["orphan-hours"] !== undefined) {
     const hours = Number(args["orphan-hours"]);
@@ -6344,7 +6335,7 @@ function needsInputPoster(repo, id, job, log) {
     const cfg = readFinishConfig(repo, job);
     if (cfg.off) return log("no finish webhook configured; needs-input not sent");
     if (cfg.error) {
-      // Not in <id>.finish.json: this detached process would race orka done, whose claim on that file gates the finish POST.
+      // Not in <id>.finish.json: this detached process would race 0xagent done, whose claim on that file gates the finish POST.
       appendDecision(repo, id, ["wake", `needs-input ${payload.status} not sent`, cfg.error, cfg.path || "", "failed"]);
       return log(`finish webhook config invalid (${cfg.error}); needs-input not sent`);
     }
@@ -6353,7 +6344,7 @@ function needsInputPoster(repo, id, job, log) {
   };
 }
 
-// Hidden: runs detached from orka run. Posts needs-input to the finish webhook until the job is terminal.
+// Hidden: runs detached from 0xagent run. Posts needs-input to the finish webhook until the job is terminal.
 async function cmdWatch(args) {
   allowFlags(args, ["cwd", "dry-run"]);
   const id = args._[1];
@@ -6434,7 +6425,7 @@ async function cmdWatchT3(args, repo, id, job, log) {
 function cmdSpec(args) {
   allowFlags(args, ["cwd"]);
   const sub = args._[1];
-  if (sub !== "init") fail("need: orka spec init <feature>");
+  if (sub !== "init") fail("need: 0xagent spec init <feature>");
   const feature = specs.assertFeature(args._[2]);
   const { top } = gitMeta(args.cwd || process.cwd());
   const rel = specs.specRelPath(feature);
@@ -6443,7 +6434,7 @@ function cmdSpec(args) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, specs.specTemplate(feature));
   console.log(`created ${path}`);
-  console.log(`fill What, Why, Limits and Done when, commit it, then: orka new --spec ${rel}`);
+  console.log(`fill What, Why, Limits and Done when, commit it, then: 0xagent new --spec ${rel}`);
 }
 
 function currentBranch(cwd) {
@@ -6485,8 +6476,8 @@ function cmdAutonomy(args) {
   }
   if (sub === "set") {
     const level = String(args._[2] || "").toUpperCase();
-    if (!autonomy.LEVELS.includes(level)) fail(`need: orka autonomy set <${autonomy.LEVELS.join("|")}>`);
-    if (brand.env("JOB")) fail("orka autonomy set is refused inside a job pane (ORKA_JOB is set); Olaf sets levels from his own shell");
+    if (!autonomy.LEVELS.includes(level)) fail(`need: 0xagent autonomy set <${autonomy.LEVELS.join("|")}>`);
+    if (brand.env("JOB")) fail("0xagent autonomy set is refused inside a job pane (OXAGENT_JOB is set); Olaf sets levels from his own shell");
     const path = autonomy.writeLevel(repo, level);
     console.log(`autonomy: ${repo} set to ${level} (${autonomy.LEVEL_TEXT[level]}) in ${path}`);
     return;
@@ -6494,8 +6485,8 @@ function cmdAutonomy(args) {
   if (sub === "check") {
     // Called by the guard hooks. Exit 0 allows. A refusal prints why on stderr, is logged to the job's decisions.tsv, and exits 1.
     const action = args._[2];
-    if (!action) fail("need: orka autonomy check <action>");
-    // A pane without ORKA_JOB (a backend with no per-pane env) is found by its job worktree.
+    if (!action) fail("need: 0xagent autonomy check <action>");
+    // A pane without OXAGENT_JOB (a backend with no per-pane env) is found by its job worktree.
     const jobId = flagValue(args, "job") || brand.env("JOB") || jobOfWorktree(repo, cwd);
     const branch = currentBranch(cwd);
     const mains = mainBranches(repo);
@@ -6507,18 +6498,18 @@ function cmdAutonomy(args) {
     for (const a of actions) requireLevel(repo, a, { jobId, evidence: `${args.hook || "check"} on ${branch || "?"} in ${cwd}` });
     return;
   }
-  fail("need: orka autonomy [show] | set <L0|L1|L2|L3> | check <action>");
+  fail("need: 0xagent autonomy [show] | set <L0|L1|L2|L3> | check <action>");
 }
 
 // L2: push the job branch to origin, and with --pr open a PR for it.
 function cmdPush(args) {
   allowFlags(args, ["cwd", "dry-run", "pr"]);
   const id = args._[1];
-  if (!id) fail("need: orka push <id> [--pr]");
+  if (!id) fail("need: 0xagent push <id> [--pr]");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   const branch = brand.jobBranch(job);
-  const level = requireLevel(repo, args.pr ? "pr" : "push", { jobId: id, evidence: `orka push ${id}${args.pr ? " --pr" : ""}` });
+  const level = requireLevel(repo, args.pr ? "pr" : "push", { jobId: id, evidence: `0xagent push ${id}${args.pr ? " --pr" : ""}` });
   if (git(repo, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]).code !== 0) fail(`branch ${branch} does not exist`);
   const base = mainOf(repo);
   if (args["dry-run"]) {
@@ -6548,13 +6539,13 @@ function hasTestScript(dir) {
 
 // L3: merge --no-ff the job branch into main in the primary checkout, run npm test when the repo has one
 // (twice before giving up, to rule out a flaky run), commit, and with push push main. Aborts the merge on
-// a conflict or red tests. Throws an orka error with the reason.
-// chainAuto: orka chain --signoff auto merges locally at any level (Olaf's decision, 2026-10-23);
+// a conflict or red tests. Throws an 0xagent error with the reason.
+// chainAuto: 0xagent chain --signoff auto merges locally at any level (Olaf's decision, 2026-10-23);
 // pushing main still needs L3.
 function landJob(repo, job, { push = false, log = console.log, chainAuto = false } = {}) {
   const branch = brand.jobBranch(job);
   const base = mainOf(repo);
-  const evidence = chainAuto ? `orka chain --signoff auto ${job.id}` : `orka land ${job.id}${push ? " --push" : ""}`;
+  const evidence = chainAuto ? `0xagent chain --signoff auto ${job.id}` : `0xagent land ${job.id}${push ? " --push" : ""}`;
   if (!chainAuto) requireLevel(repo, "merge", { jobId: job.id, evidence });
   if (push) requireLevel(repo, "push-main", { jobId: job.id, evidence });
   const on = currentBranch(repo);
@@ -6605,22 +6596,22 @@ function landJob(repo, job, { push = false, log = console.log, chainAuto = false
 function cmdLand(args) {
   allowFlags(args, ["cwd", "dry-run", "push"]);
   const id = args._[1];
-  if (!id) fail("need: orka land <id> [--push]");
+  if (!id) fail("need: 0xagent land <id> [--push]");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (job.status !== "done") fail(`job ${id} is ${job.status}; land merges only a done job`);
   if (args["dry-run"]) {
-    const level = requireLevel(repo, "merge", { jobId: id, evidence: `orka land ${id} --dry-run` });
-    if (args.push) requireLevel(repo, "push-main", { jobId: id, evidence: `orka land ${id} --dry-run` });
+    const level = requireLevel(repo, "merge", { jobId: id, evidence: `0xagent land ${id} --dry-run` });
+    if (args.push) requireLevel(repo, "push-main", { jobId: id, evidence: `0xagent land ${id} --dry-run` });
     console.log(`dry-run land ${id} (autonomy ${level}): git merge --no-ff ${brand.jobBranch(job)} into ${mainOf(repo)}${hasTestScript(repo) ? ", npm test" : ""}${args.push ? `, git push origin ${mainOf(repo)}` : ""}`);
     return;
   }
   landJob(repo, job, { push: Boolean(args.push) });
 }
 
-// orka chain: runs a queue of tasks one job at a time (the old ~/bin/orca-chain, generalised). What happens
+// 0xagent chain: runs a queue of tasks one job at a time (the old chain script, generalised). What happens
 // on a verifier pass depends on chain.signoff (docs/autonomy.md): auto (default) merges into main, signs
-// off and starts the next task from there; each waits for orka approve, then lands per the autonomy level
+// off and starts the next task from there; each waits for 0xagent approve, then lands per the autonomy level
 // (L0/L1 keep the branch, L2 pushes it and opens a PR, L3 merges, tests and pushes main); end leaves
 // every job in review and stacks the next task on its branch. Pushing main always needs L3.
 //   queue   <state>/chain-queue    lines "NN [verifier-model]" (tasks/NN-*.md; first line runs next)
@@ -6645,7 +6636,7 @@ function takeChainLock(path) {
   } catch (err) {
     if (err.code !== "EEXIST") throw err;
     const pid = Number.parseInt(readFileSync(path, "utf8"), 10);
-    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pidAlive(pid)) fail(`orka chain already running (pid ${pid}, lock ${path})`);
+    if (Number.isInteger(pid) && pid > 1 && pid !== process.pid && pidAlive(pid)) fail(`0xagent chain already running (pid ${pid}, lock ${path})`);
     writeFileSync(path, `${process.pid}\n`);
   }
   process.on("exit", () => {
@@ -6661,7 +6652,7 @@ function chainGoal(file, attempt, failure) {
 Wrap-up:
 - Tests for the new behaviour; keep the project's tests green.
 - Mark the task done in its file (Status: done plus a short Done note: what changed, test counts).
-- Commit on the job branch. Do NOT merge and do NOT push: orka chain lands the branch after a verifier pass (chain.signoff and the repo's autonomy level decide how).
+- Commit on the job branch. Do NOT merge and do NOT push: 0xagent chain lands the branch after a verifier pass (chain.signoff and the repo's autonomy level decide how).
 - summary.txt: what changed and the test pass/fail counts.
 
 Resources: ONE builder worker at a time plus ONE verifier. No browsers unless the task file asks for them; then one named agent-browser session, closed before reporting.`;
@@ -6673,12 +6664,12 @@ const basenameOf = (path) => String(path).split(sep).at(-1);
 
 const CHAIN_MODES = ["auto", "each", "end"];
 const CHAIN_MODE_TEXT = {
-  auto: "auto: orka signs off a job whose verifier passed, merges it into main and starts the next task from there",
-  each: "each: every job stops in review for orka approve",
+  auto: "auto: 0xagent signs off a job whose verifier passed, merges it into main and starts the next task from there",
+  each: "each: every job stops in review for 0xagent approve",
   end: "end: jobs stop in review without blocking; each task stacks on the previous branch; one review at the end",
 };
 
-// One line from the terminal, read synchronously (orka chain asks at most once per repo).
+// One line from the terminal, read synchronously (0xagent chain asks at most once per repo).
 function askLine(question) {
   process.stderr.write(question);
   const buf = Buffer.alloc(256);
@@ -6698,7 +6689,7 @@ function askLine(question) {
   return text.split("\n")[0].trim().toLowerCase();
 }
 
-// chain.signoff in .orka/config.json. --signoff sets and saves it. Unset: ask once on a TTY
+// chain.signoff in .0xagent/config.json. --signoff sets and saves it. Unset: ask once on a TTY
 // (each / end / auto [auto]); without a TTY use auto, say so once and save it.
 function chainSignoff(repo, flag, { dry = false } = {}) {
   const path = configPath(repo);
@@ -6716,7 +6707,7 @@ function chainSignoff(repo, flag, { dry = false } = {}) {
   if (CHAIN_MODES.includes(cfg.chain?.signoff)) return cfg.chain.signoff;
   let mode = "auto";
   if (process.stdin.isTTY && !dry) {
-    console.error(`orka chain: how should chained jobs be signed off in this repo?\n  ${CHAIN_MODES.map((m) => CHAIN_MODE_TEXT[m]).join("\n  ")}`);
+    console.error(`0xagent chain: how should chained jobs be signed off in this repo?\n  ${CHAIN_MODES.map((m) => CHAIN_MODE_TEXT[m]).join("\n  ")}`);
     for (;;) {
       const got = askLine("sign-off: each / end / auto [auto] ");
       if (!got) break;
@@ -6726,7 +6717,7 @@ function chainSignoff(repo, flag, { dry = false } = {}) {
       }
     }
   } else {
-    console.error(`orka chain: no chain.signoff set for this repo; using auto (${CHAIN_MODE_TEXT.auto}). Change it with orka chain --signoff each|end|auto, or "chain": {"signoff": ...} in ${path}.`);
+    console.error(`0xagent chain: no chain.signoff set for this repo; using auto (${CHAIN_MODE_TEXT.auto}). Change it with 0xagent chain --signoff each|end|auto, or "chain": {"signoff": ...} in ${path}.`);
   }
   save(mode);
   return mode;
@@ -6742,7 +6733,7 @@ async function cmdChain(args) {
     console.error(text);
     if (!dry) appendFileSync(p.log, `${text}\n`);
   };
-  const self = (argv, timeout) => spawnSync(process.execPath, [ORKA, ...argv, "--cwd", repo], { encoding: "utf8", env: { ...process.env, PATH: pathPrefix() }, timeout });
+  const self = (argv, timeout) => spawnSync(process.execPath, [OXAGENT, ...argv, "--cwd", repo], { encoding: "utf8", env: { ...process.env, PATH: pathPrefix() }, timeout });
   const { level } = autonomy.readLevel(repo);
   const mode = chainSignoff(repo, args.signoff, { dry });
   const pushText = level === "L3" ? "push main" : level === "L2" ? "push the job branch" : "no push";
@@ -6754,10 +6745,10 @@ async function cmdChain(args) {
   const notify = async (status, message) => {
     log(`NOTIFY [${status}] ${message}`);
     if (dry) return;
-    // Chain alerts belong to no job; ORKA_WAKE is what the chain's own jobs get from orka new.
-    const cfg = readFinishConfig(repo, process.env.ORKA_WAKE?.trim() ? { wake: process.env.ORKA_WAKE.trim() } : null);
+    // Chain alerts belong to no job; OXAGENT_WAKE is what the chain's own jobs get from 0xagent new.
+    const cfg = readFinishConfig(repo, process.env.OXAGENT_WAKE?.trim() ? { wake: process.env.OXAGENT_WAKE.trim() } : null);
     if (cfg.off || cfg.error) return log(`no webhook (${cfg.error || "off"}), skipped`);
-    const sent = await postFinish(cfg, { kind: status === "done" ? "orka-chain" : "needs-input", job: "orka-chain", title: `orka chain ${basenameOf(repo)}`, status, question: message, log: p.log });
+    const sent = await postFinish(cfg, { kind: status === "done" ? "0xagent-chain" : "needs-input", job: "0xagent-chain", title: `0xagent chain ${basenameOf(repo)}`, status, question: message, log: p.log });
     log(`webhook ${sent.outcome}${sent.http ? ` http=${sent.http}` : ""}`);
   };
   const stop = async (why) => {
@@ -6813,18 +6804,18 @@ async function cmdChain(args) {
     const on = mode === "end" ? stacked().at(-1)?.[1] : "";
     log(`starting task ${nn} (${file}) attempt ${attempt}${vm ? `, verifier ${vm}` : ""}${on ? `, stacked on ${on}` : ""}`);
     if (dry) {
-      log(`dry-run: orka new --title '${title}'${vm ? ` --verifier-model ${vm}` : ""}${on ? ` --stack-on ${on}` : ""} --goal <${goal.length} chars>; orka run <id>`);
+      log(`dry-run: 0xagent new --title '${title}'${vm ? ` --verifier-model ${vm}` : ""}${on ? ` --stack-on ${on}` : ""} --goal <${goal.length} chars>; 0xagent run <id>`);
       return true;
     }
     const models = [["orchestrator-model", brand.env("CHAIN_ORCHESTRATOR_MODEL")], ["worker-model", brand.env("CHAIN_WORKER_MODEL")]].flatMap(([flag, alias]) => (alias ? [`--${flag}`, alias] : []));
     // The task file Olaf wrote is the approved direction: chained jobs skip the direction gate.
     const made = self(["new", "--title", title, "--goal", goal, "--no-gate", ...models, ...(vm ? ["--verifier-model", vm] : []), ...(on ? ["--stack-on", on] : [])]);
     const id = (made.stdout || "").trim().split("\n").find((l) => /^\d{17}-/.test(l));
-    if (!id) await stop(`orka new failed for task ${nn} (it is no longer in the queue; re-add the line '${nn}${vm ? ` ${vm}` : ""}' at the top): ${(made.stderr || "").trim().slice(0, 300)}`);
+    if (!id) await stop(`0xagent new failed for task ${nn} (it is no longer in the queue; re-add the line '${nn}${vm ? ` ${vm}` : ""}' at the top): ${(made.stderr || "").trim().slice(0, 300)}`);
     writeFileSync(p.current, `${nn} ${id} ${attempt} ${vm || "-"}\n`);
     const ran = self(["run", id]);
     appendFileSync(p.log, `${ran.stdout || ""}${ran.stderr || ""}`);
-    if (ran.status !== 0) log(`orka run ${id} exited ${ran.status} (job status decides)`);
+    if (ran.status !== 0) log(`0xagent run ${id} exited ${ran.status} (job status decides)`);
     log(`task ${nn} running as ${id}`);
     return true;
   };
@@ -6859,30 +6850,30 @@ async function cmdChain(args) {
       if (r.status !== 0) await stop(`push/PR failed for task ${nn} (${branch}): ${(r.stderr || "").trim().slice(0, 400)}`);
       log(`task ${nn}: pushed ${branch}; ${(r.stdout || "").trim().split("\n").at(-1)}`);
     } else {
-      appendDecision(repo, job.id, ["autonomy", `chain kept ${branch} for review`, `repo at ${level}; landing needs L2 (push, PR) or L3 (merge)`, "orka chain", "kept"]);
+      appendDecision(repo, job.id, ["autonomy", `chain kept ${branch} for review`, `repo at ${level}; landing needs L2 (push, PR) or L3 (merge)`, "0xagent chain", "kept"]);
       log(`task ${nn}: verifier pass; kept on ${branch} for review (autonomy ${level}: no push, no merge)`);
     }
   };
   const merged = (job) => git(repo, ["merge-base", "--is-ancestor", brand.jobBranch(job), mainOf(repo)]).code === 0;
   // auto: merge first, so a conflict or a red test leaves the job in review; then sign off and let
-  // the orchestrator run orka done; anything done added to the branch (spec lessons) is merged too.
+  // the orchestrator run 0xagent done; anything done added to the branch (spec lessons) is merged too.
   const autoFinish = async (nn, job) => {
     const branch = brand.jobBranch(job);
     if (dry) return log(`dry-run: would merge ${branch} into ${mainOf(repo)}, sign off ${job.id} (auto), wait for done (${pushText})`);
     try {
       if (!merged(job)) landJob(repo, job, { push: level === "L3", log, chainAuto: true });
     } catch (err) {
-      await stop(`task ${nn}: ${branch} not merged (${err.message.split("\n")[0]}); job ${job.id} stays in review for Olaf (orka approve ${job.id}, or orka steer ${job.id} "...")`);
+      await stop(`task ${nn}: ${branch} not merged (${err.message.split("\n")[0]}); job ${job.id} stays in review for Olaf (0xagent approve ${job.id}, or 0xagent steer ${job.id} "...")`);
     }
     if (job.status === REVIEW) {
-      const sent = await approveResult(repo, job, "verifier passed; merged into main by orka chain", { by: "auto" });
-      if (!sent.ok) await stop(`task ${nn}: signed off ${job.id} automatically but the orchestrator was not prompted (${sent.reason}); run orka done ${job.id}`);
+      const sent = await approveResult(repo, job, "verifier passed; merged into main by 0xagent chain", { by: "auto" });
+      if (!sent.ok) await stop(`task ${nn}: signed off ${job.id} automatically but the orchestrator was not prompted (${sent.reason}); run 0xagent done ${job.id}`);
       const after = await waitSettled(job.id, { review: false });
       if (after?.status !== "done") await stop(`task ${nn}: job ${job.id} ended ${after?.status || "missing"} after the auto sign-off`);
       try {
         if (!merged(after)) landJob(repo, after, { push: level === "L3", log, chainAuto: true });
       } catch (err) {
-        await stop(`task ${nn}: the commits orka done added to ${branch} did not merge (${err.message.split("\n")[0]})`);
+        await stop(`task ${nn}: the commits 0xagent done added to ${branch} did not merge (${err.message.split("\n")[0]})`);
       }
     }
     if (level === "L2") {
@@ -6893,7 +6884,7 @@ async function cmdChain(args) {
   };
 
   if (!dry) takeChainLock(p.lock);
-  log(`orka chain start (pid ${process.pid}, sign-off ${mode}, autonomy ${level}: on a verifier pass ${onPass}, dry-run=${dry})`);
+  log(`0xagent chain start (pid ${process.pid}, sign-off ${mode}, autonomy ${level}: on a verifier pass ${onPass}, dry-run=${dry})`);
   try {
     for (;;) {
       const cur = existsSync(p.current) ? readFileSync(p.current, "utf8").trim() : "";
@@ -6901,8 +6892,8 @@ async function cmdChain(args) {
         const line = nextFromQueue();
         if (!line) {
           const waiting = mode === "end" ? stacked() : [];
-          const review = waiting.length ? ` ${waiting.length} job(s) wait for one review, oldest first: ${waiting.map(([jid, br]) => `${jid} (${br})`).join(", ")}; orka approve <id> each` : "";
-          await notify("done", `orka chain finished: queue empty.${review} See ${p.log}`);
+          const review = waiting.length ? ` ${waiting.length} job(s) wait for one review, oldest first: ${waiting.map(([jid, br]) => `${jid} (${br})`).join(", ")}; 0xagent approve <id> each` : "";
+          await notify("done", `0xagent chain finished: queue empty.${review} See ${p.log}`);
           if (!dry && mode === "end") rmSync(p.stack, { force: true });
           log(`queue empty, chain done${review}`);
           return;
@@ -6999,12 +6990,12 @@ function parseApproach(text) {
 async function cmdPropose(args) {
   allowFlags(args, ["cwd", "dry-run"]);
   const id = args._[1];
-  if (!id) fail("need: orka propose <id>");
+  if (!id) fail("need: 0xagent propose <id>");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (!job.gate?.on) fail(`job ${id} has no direction gate (${job.gate?.reason || "filed before the gate"}); build it`);
   if (job.gate.state === "approved") fail(`job ${id}: the approach is already approved; build it`);
-  if (job.status === AWAITING) fail(`job ${id} is already awaiting direction; wait for orka approve or orka steer`);
+  if (job.status === AWAITING) fail(`job ${id} is already awaiting direction; wait for 0xagent approve or 0xagent steer`);
   if (job.status !== "running") fail(`job ${id} is ${job.status}, not running`);
   const approach = readApproach(repo, id);
   const shape = parseApproach(approach.raw);
@@ -7017,7 +7008,7 @@ async function cmdPropose(args) {
     status: AWAITING,
     branch: brand.jobBranch(job),
     approach: approach.text,
-    question: `Direction for "${job.title}"? Approve: orka approve ${job.id}. Revise: orka steer ${job.id} "<what to change>".`,
+    question: `Direction for "${job.title}"? Approve: 0xagent approve ${job.id}. Revise: 0xagent steer ${job.id} "<what to change>".`,
   };
   const cfg = readFinishConfig(repo, job);
   if (args["dry-run"]) {
@@ -7041,7 +7032,7 @@ async function cmdPropose(args) {
   job.gate.notified = notified;
   save(repo, job);
   console.log(`${id} ${AWAITING} (proposal ${job.gate.proposals}); notification: ${notified}`);
-  console.log(`approve: orka approve ${id}   revise: orka steer ${id} "..."`);
+  console.log(`approve: 0xagent approve ${id}   revise: 0xagent steer ${id} "..."`);
 }
 
 // The orchestrator runs this when the verifier passed and summary.txt is written: the job waits in review
@@ -7049,25 +7040,25 @@ async function cmdPropose(args) {
 async function cmdReview(args) {
   allowFlags(args, ["cwd", "dry-run"]);
   const id = args._[1];
-  if (!id) fail("need: orka review <id>");
+  if (!id) fail("need: 0xagent review <id>");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
-  if (job.status === REVIEW) fail(`job ${id} is already in ${REVIEW}; wait for orka approve or orka steer`);
+  if (job.status === REVIEW) fail(`job ${id} is already in ${REVIEW}; wait for 0xagent approve or 0xagent steer`);
   if (job.status !== "running") fail(`job ${id} is ${job.status}, not running`);
   const verifier = args["dry-run"] ? computeVerifier(repo, job) || job.verifier : recordVerifier(repo, job) || job.verifier;
   const view = { ...job, verifier };
-  if (verifier?.verdict === "fail") fail(`orka review: ${verifierLine(view)}. Route the failures and re-verify, or orka done ${id} --give-up "<reason>"`);
-  if (verifier?.verdict === "blocked") fail(`orka review: ${verifierLine(view)}. Fix what orka doctor ${id} reports, re-run the verifier, or tell Olaf`);
-  if (verifier?.verdict === "pass" && verifier.stale) fail(`orka review: ${verifierLine(view)}; the verifier pass no longer describes the code. Re-run the verifier first`);
+  if (verifier?.verdict === "fail") fail(`0xagent review: ${verifierLine(view)}. Route the failures and re-verify, or 0xagent done ${id} --give-up "<reason>"`);
+  if (verifier?.verdict === "blocked") fail(`0xagent review: ${verifierLine(view)}. Fix what 0xagent doctor ${id} reports, re-run the verifier, or tell Olaf`);
+  if (verifier?.verdict === "pass" && verifier.stale) fail(`0xagent review: ${verifierLine(view)}; the verifier pass no longer describes the code. Re-run the verifier first`);
   const summaryPath = join(jobDir(repo, id), "summary.txt");
   const summary = existsSync(summaryPath) ? readCapped(summaryPath, FILE_READ_MAX).text.trim() : "";
-  if (!summary) fail(`orka review: write ${summaryPath} first (from the git diff)`);
+  if (!summary) fail(`0xagent review: write ${summaryPath} first (from the git diff)`);
   const payload = {
     ...payloadOf(view, REVIEW),
     kind: REVIEW,
     title: job.title,
     summary: summary.slice(0, 2000),
-    question: `Sign off "${job.title}"? Approve the result: orka approve ${id}. Request changes: orka steer ${id} "<what to change>".`,
+    question: `Sign off "${job.title}"? Approve the result: 0xagent approve ${id}. Request changes: 0xagent steer ${id} "<what to change>".`,
   };
   const cfg = readFinishConfig(repo, job);
   if (args["dry-run"]) {
@@ -7092,22 +7083,22 @@ async function cmdReview(args) {
   job.review.notified = notified;
   save(repo, job);
   console.log(`${id} ${REVIEW} (round ${roundOf(job)}); notification: ${notified}`);
-  console.log(`sign off: orka approve ${id}   request changes: orka steer ${id} "..."   (orka done waits for the sign-off)`);
+  console.log(`sign off: 0xagent approve ${id}   request changes: 0xagent steer ${id} "..."   (0xagent done waits for the sign-off)`);
 }
 
 // Olaf's verb for a job waiting on him, dispatched on status: at the direction gate it approves the plan
-// (the orchestrator builds), in review it signs off the result (the orchestrator runs orka done).
+// (the orchestrator builds), in review it signs off the result (the orchestrator runs 0xagent done).
 async function cmdApprove(args) {
   allowFlags(args, ["cwd"]);
   const id = args._[1];
-  if (!id) fail('need: orka approve <id> ["note"]');
-  if (brand.env("JOB")) fail("orka approve is Olaf's sign-off; it is refused inside a job pane (ORKA_JOB is set)");
+  if (!id) fail('need: 0xagent approve <id> ["note"]');
+  if (brand.env("JOB")) fail("0xagent approve is Olaf's sign-off; it is refused inside a job pane (OXAGENT_JOB is set)");
   const note = args._.slice(2).join(" ").trim();
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (job.status === AWAITING) return approvePlan(repo, job, note);
   if (job.status === REVIEW) return approveResult(repo, job, note);
-  fail(`orka approve needs a job waiting for Olaf: ${AWAITING} (approves the plan) or ${REVIEW} (signs off the result); ${id} is ${job.status}${job.gate?.on || job.status !== "queued" ? "" : ` (gate ${job.gate ? `off: ${job.gate.reason}` : "not used"})`}`);
+  fail(`0xagent approve needs a job waiting for Olaf: ${AWAITING} (approves the plan) or ${REVIEW} (signs off the result); ${id} is ${job.status}${job.gate?.on || job.status !== "queued" ? "" : ` (gate ${job.gate ? `off: ${job.gate.reason}` : "not used"})`}`);
 }
 
 async function approvePlan(repo, job, note) {
@@ -7116,7 +7107,7 @@ async function approvePlan(repo, job, note) {
   const approachFile = join(jobDir(repo, id), "approach.md");
   const { proof } = parseApproach(existsSync(approachFile) ? readCapped(approachFile, FILE_READ_MAX).text : job.gate?.approach);
   const proofLines = proof.length
-    ? [`Proof (from approach.md; orka copied it into the job as job.proof and pastes it into the verifier brief): put each line into the verifier --task as an acceptance criterion, with its proof as written:`, ...proof.map((l) => `- ${l}`)]
+    ? [`Proof (from approach.md; 0xagent copied it into the job as job.proof and pastes it into the verifier brief): put each line into the verifier --task as an acceptance criterion, with its proof as written:`, ...proof.map((l) => `- ${l}`)]
     : [`approach.md has no Proof lines: build the verifier --task from the builders' ACCEPTANCE lines as usual.`];
   const text = [`Direction approved by Olaf${note ? `: ${note}` : "."}`, `Build it now, following ${approachFile}${note ? " and the note above" : ""}: split into worker tasks and continue with the flow in your first prompt.`, ...proofLines].join("\n");
   const sent = await promptLead(job, text, { readyStatuses: GATE_READY });
@@ -7128,34 +7119,34 @@ async function approvePlan(repo, job, note) {
   if (proof.length) job.proof = proof;
   else delete job.proof;
   save(repo, job);
-  appendDecision(repo, id, ["gate", "approved", note || "approach accepted", "orka approve", `building; ${proof.length} proof line(s) copied`]);
+  appendDecision(repo, id, ["gate", "approved", note || "approach accepted", "0xagent approve", `building; ${proof.length} proof line(s) copied`]);
   console.log(`approved the plan of ${id} (direction gate); the orchestrator builds now`);
 }
 
-// The sign-off is recorded first, so it stands even when the prompt fails: then Olaf runs orka done himself.
-// by "auto": orka chain --signoff auto signs off itself (the CLI's decision, never the orchestrator's).
+// The sign-off is recorded first, so it stands even when the prompt fails: then Olaf runs 0xagent done himself.
+// by "auto": 0xagent chain --signoff auto signs off itself (the CLI's decision, never the orchestrator's).
 async function approveResult(repo, job, note, { by = "olaf" } = {}) {
   const id = job.id;
   const now = new Date().toISOString();
   job.signoff = { round: roundOf(job), at: now, ...(by === "auto" ? { by } : {}), ...(note ? { note } : {}) };
   job.updated = now;
   save(repo, job);
-  appendDecision(repo, id, ["review", by === "auto" ? "signed off by orka chain (auto)" : "signed off", note || "result accepted", by === "auto" ? "chain.signoff auto" : "orka approve", "finishing"]);
-  const who = by === "auto" ? "orka chain signed off the result automatically (chain.signoff auto)" : "Olaf signed off the result";
+  appendDecision(repo, id, ["review", by === "auto" ? "signed off by 0xagent chain (auto)" : "signed off", note || "result accepted", by === "auto" ? "chain.signoff auto" : "0xagent approve", "finishing"]);
+  const who = by === "auto" ? "0xagent chain signed off the result automatically (chain.signoff auto)" : "Olaf signed off the result";
   const gone = !job.agent || !(await leadAlive(job));
-  const sent = gone ? { ok: false, reason: `the orchestrator pane is gone (orka resume ${id} reattaches it; then orka done ${id} can run)` } : await promptLead(job, `${who}${note ? `: ${note}` : "."}\nRun orka done ${id} now (or ${ORKA} done ${id}). Start no new work.`, { readyStatuses: GATE_READY });
+  const sent = gone ? { ok: false, reason: `the orchestrator pane is gone (0xagent resume ${id} reattaches it; then 0xagent done ${id} can run)` } : await promptLead(job, `${who}${note ? `: ${note}` : "."}\nRun 0xagent done ${id} now (or ${OXAGENT} done ${id}). Start no new work.`, { readyStatuses: GATE_READY });
   if (by === "auto") return sent;
   if (!sent.ok) {
-    console.error(`signed off ${id} (review), but the orchestrator was not prompted: ${sent.reason}. Run orka done ${id} yourself.`);
+    console.error(`signed off ${id} (review), but the orchestrator was not prompted: ${sent.reason}. Run 0xagent done ${id} yourself.`);
     process.exitCode = 1;
     return;
   }
-  console.log(`signed off the result of ${id} (review); the orchestrator runs orka done now`);
+  console.log(`signed off the result of ${id} (review); the orchestrator runs 0xagent done now`);
 }
 
 const RESUMABLE = new Set(["running", AWAITING, REVIEW]);
 
-const paneGone = (id, what) => `${id}: the orchestrator pane is gone (herdr restart, reboot or a closed workspace); ${what}. Run orka resume ${id} to reattach it, then run this again.`;
+const paneGone = (id, what) => `${id}: the orchestrator pane is gone (herdr restart, reboot or a closed workspace); ${what}. Run 0xagent resume ${id} to reattach it, then run this again.`;
 
 function paneAlive(pane) {
   if (!pane) return false;
@@ -7186,7 +7177,7 @@ function restartWatcher(repo, job) {
   delete job.watcherPid;
   if (brand.env("NO_WATCH") === "1") return;
   try {
-    job.watcherPid = watch.spawnWatcher({ bin: ORKA, jobId: job.id, repo, logPath: join(ensureJobDir(repo, job.id), "watcher.log") });
+    job.watcherPid = watch.spawnWatcher({ bin: OXAGENT, jobId: job.id, repo, logPath: join(ensureJobDir(repo, job.id), "watcher.log") });
   } catch (err) {
     console.error(`watcher not started: ${err?.message || err}`);
   }
@@ -7194,15 +7185,15 @@ function restartWatcher(repo, job) {
 
 function resumeLines(job, mode, pane) {
   const waiting = {
-    [AWAITING]: `Status ${AWAITING}: approach.md is proposed. Start nothing; wait for Olaf's orka approve or orka steer.`,
-    [REVIEW]: `Status ${REVIEW}: the result is waiting for Olaf's sign-off. Start nothing; wait for orka approve (then run orka done ${job.id}) or orka steer.`,
+    [AWAITING]: `Status ${AWAITING}: approach.md is proposed. Start nothing; wait for Olaf's 0xagent approve or 0xagent steer.`,
+    [REVIEW]: `Status ${REVIEW}: the result is waiting for Olaf's sign-off. Start nothing; wait for 0xagent approve (then run 0xagent done ${job.id}) or 0xagent steer.`,
     running: `Status running: continue the flow where the digest shows it. Workers' panes were not touched: a worker whose result is there is done; start a worker again only when its pane is gone and its result is missing.`,
   }[job.status];
   const head =
     mode === "resume"
-      ? `orka resume: your pane was gone (herdr restart, reboot or a closed workspace), and orka reopened this session in a new pane ${pane}.`
-      : `orka resume: you replace an orchestrator whose pane and session are gone (no transcript was found). You do not have its memory; the digest below, ${decisionsPath(job.repo, job.id)} and the job file are what remains.`;
-  return [head, waiting, `Current state (orka digest ${job.id}):`].join("\n");
+      ? `0xagent resume: your pane was gone (herdr restart, reboot or a closed workspace), and 0xagent reopened this session in a new pane ${pane}.`
+      : `0xagent resume: you replace an orchestrator whose pane and session are gone (no transcript was found). You do not have its memory; the digest below, ${decisionsPath(job.repo, job.id)} and the job file are what remains.`;
+  return [head, waiting, `Current state (0xagent digest ${job.id}):`].join("\n");
 }
 
 // Reattach the orchestrator of a running, awaiting-direction or review job whose pane is gone. The
@@ -7211,17 +7202,17 @@ function resumeLines(job, mode, pane) {
 function cmdResume(args) {
   allowFlags(args, ["cwd", "dry-run"]);
   const id = args._[1];
-  if (!id) fail("need: orka resume <id> [--dry-run]");
+  if (!id) fail("need: 0xagent resume <id> [--dry-run]");
   const repo = requireRepo(args.cwd || process.cwd());
   const job = load(repo, id);
   if (!RESUMABLE.has(job.status)) {
-    const why = FINISH_STATUSES.has(job.status) ? ` (a finished job: orka steer starts a follow-up round while its pane is open)` : job.status === "queued" ? ` (start it with orka run ${id})` : "";
-    fail(`${id} is ${job.status}; orka resume only reattaches a running, ${AWAITING} or ${REVIEW} job${why}`);
+    const why = FINISH_STATUSES.has(job.status) ? ` (a finished job: 0xagent steer starts a follow-up round while its pane is open)` : job.status === "queued" ? ` (start it with 0xagent run ${id})` : "";
+    fail(`${id} is ${job.status}; 0xagent resume only reattaches a running, ${AWAITING} or ${REVIEW} job${why}`);
   }
   if (!job.worktree || !existsSync(job.worktree)) fail(`${id}: worktree ${job.worktree || "(none)"} is missing; cannot resume`);
-  if (job.backend === "t3") fail(`${id} runs on t3: orka resume does not reattach t3 threads yet (orka stop only interrupted them; they stay in the T3 app)`);
+  if (job.backend === "t3") fail(`${id} runs on t3: 0xagent resume does not reattach t3 threads yet (0xagent stop only interrupted them; they stay in the T3 app)`);
   const name = job.agent || agentName(id);
-  if (agentExists(name)) fail(`${id}: the orchestrator ${name} is still alive (pane ${agentPane(name) || job.pane}); nothing to resume. orka steer ${id} "..." talks to it`);
+  if (agentExists(name)) fail(`${id}: the orchestrator ${name} is still alive (pane ${agentPane(name) || job.pane}); nothing to resume. 0xagent steer ${id} "..." talks to it`);
   const kind = job.kind === "pi" ? "pi" : "claude";
   const alias = kind === "claude" ? job.orchestratorModel || job.model : "";
   if (kind === "claude" && !alias) fail("job has no orchestratorModel");
@@ -7258,7 +7249,7 @@ function cmdResume(args) {
   job.updated = at;
   save(repo, job);
   const digest = renderDigest(digestView(job), collectDigestFiles(repo, job));
-  // A reopened session that was waiting on Olaf keeps waiting: orka approve or steer prompts it.
+  // A reopened session that was waiting on Olaf keeps waiting: 0xagent approve or steer prompts it.
   const text = mode === "fresh" ? `${leadPrompt(job)}\n\n${resumeLines(job, mode, pane)}\n${digest}` : job.status === "running" ? `${resumeLines(job, mode, pane)}\n${digest}` : "";
   const sent = text ? promptWithRetry(name, text, job.status === "running" ? {} : { readyStatuses: GATE_READY }) : { ok: true, skipped: true };
   job.leadDelivery = sent.ok ? "ok" : "failed";
@@ -7266,91 +7257,91 @@ function cmdResume(args) {
   save(repo, job);
   appendDecision(repo, id, ["resume", `orchestrator reattached (${mode === "resume" ? "session reopened" : "fresh, from the digest"})`, `old pane ${old.pane || "-"} gone; status ${job.status}`, mode === "resume" ? transcript : "no transcript", sent.ok ? `pane=${pane}${sent.skipped ? " (waiting on Olaf, not prompted)" : ""}` : `prompt failed: ${sent.reason}`]);
   if (!sent.ok) fail(`resumed ${id} in pane ${pane}, but the prompt was not delivered: ${sent.reason}`);
-  console.log(`${id} resumed (${mode === "resume" ? `session ${sessionId} reopened` : "fresh orchestrator from the digest"}) pane=${pane} agent=${name}${sent.skipped ? `; ${job.status}: waiting on Olaf (orka approve / orka steer)` : ""}`);
+  console.log(`${id} resumed (${mode === "resume" ? `session ${sessionId} reopened` : "fresh orchestrator from the digest"}) pane=${pane} agent=${name}${sent.skipped ? `; ${job.status}: waiting on Olaf (0xagent approve / 0xagent steer)` : ""}`);
 }
 
 function help() {
-  console.log(`orka — one job in a linked worktree
+  console.log(`0xagent — one job in a linked worktree
 
-  orka init [--cwd <repo>]
-  orka new --title "..." --goal "..." [--cwd <repo>] [--kind claude|pi] [--keep] [--backend hc|t3|herdr]
-  orka new --spec specs/<feature>/spec.md [--title "..."] [--goal "extra"] [...]   (intake built from a committed spec)
-  orka spec init <feature> [--cwd <repo>]   (scaffolds specs/<feature>/spec.md; you fill and commit it)
+  0xagent init [--cwd <repo>]
+  0xagent new --title "..." --goal "..." [--cwd <repo>] [--kind claude|pi] [--keep] [--backend hc|t3|herdr]
+  0xagent new --spec specs/<feature>/spec.md [--title "..."] [--goal "extra"] [...]   (intake built from a committed spec)
+  0xagent spec init <feature> [--cwd <repo>]   (scaffolds specs/<feature>/spec.md; you fill and commit it)
            [--orchestrator-model <alias>] [--worker-model <alias>] [--verifier-model <alias>] [--max-rounds <N>] [--stall-after <N>]
            [--wake <bot> | --wake-file <path>]   (where this job's webhooks go; docs/webhooks.md)
-  orka run <id> [--dry-run] [--cwd <repo>] [--keep] [--backend hc|t3|herdr]
-           (backend, highest first: --backend (run, else the one orka new stored) > ORKA_BACKEND > .orka/config.json
+  0xagent run <id> [--dry-run] [--cwd <repo>] [--keep] [--backend hc|t3|herdr]
+           (backend, highest first: --backend (run, else the one 0xagent new stored) > OXAGENT_BACKEND > .0xagent/config.json
            "backend" > hc. hc: herdr-core, seen in the Herdr app; herdr: the deprecated herdr TUI; t3: T3 Code threads, --kind claude only.
-           The job keeps it for every later command. Config "t3": {url, baseDir, provider}. orka doctor shows each source; docs/backends.md)
+           The job keeps it for every later command. Config "t3": {url, baseDir, provider}. 0xagent doctor shows each source; docs/backends.md)
            [--orchestrator-model <alias>] [--worker-model <alias>] [--verifier-model <alias>] [--max-rounds <N>]
-  orka worker --job <id> --name <agent> --task "..." [--model <alias>] [--role builder|verifier] [--accept "<cmd>"] [--dry-run]
+  0xagent worker --job <id> --name <agent> --task "..." [--model <alias>] [--role builder|verifier] [--accept "<cmd>"] [--dry-run]
            (--role verifier first runs the static gates; a red gate starts no verifier; a single acceptance
            command that passes records the round as pass by gate. See docs/gates.md)
            (--model is claude only; pi workers have no model flag; --role verifier defaults to the job's verifierModel)
            (--role verifier needs --name verifier; no round limit unless the job has --max-rounds)
            A name already used by a worker of this job, or by a herdr agent, gets -2, -3... appended and
            the real name is printed. Verifier rounds are verifier, verifier-2, verifier-3... Panes are
-           never closed while the job runs; orka frees them on done/stop.
-  orka status [id] [--cwd <repo>]
-  orka digest <id> [--cwd <repo>]
-  orka steer <id> [--to <worker>] "message"   (running job: via the target's inbox, delivered between tool calls or when idle;
+           never closed while the job runs; 0xagent frees them on done/stop.
+  0xagent status [id] [--cwd <repo>]
+  0xagent digest <id> [--cwd <repo>]
+  0xagent steer <id> [--to <worker>] "message"   (running job: via the target's inbox, delivered between tool calls or when idle;
            also on a finished job whose orchestrator pane is still open: starts a follow-up round)
-  orka wake <id> [--dry-run | --live]   (one pass of the watcher's finish wakes and inbox delivery; docs/workers.md)
-  orka propose <id> [--dry-run]   (orchestrator, direction gate: approach.md written; pause and notify Olaf)
-  orka review <id> [--dry-run]   (orchestrator: verifier passed, summary.txt written; status review, Olaf is notified)
-  orka approve <id> ["note"]   (Olaf only; by status: awaiting-direction -> approves the plan, the orchestrator builds;
-           review -> signs off the result, the orchestrator runs orka done. orka steer revises / requests changes instead)
-  orka new ... --no-gate   (skip the direction gate; it is on for new-feature jobs, off for other playbooks and fixes)
-  orka resume <id> [--dry-run]   (reattach the orchestrator of a running, awaiting-direction or review job whose pane is gone:
+  0xagent wake <id> [--dry-run | --live]   (one pass of the watcher's finish wakes and inbox delivery; docs/workers.md)
+  0xagent propose <id> [--dry-run]   (orchestrator, direction gate: approach.md written; pause and notify Olaf)
+  0xagent review <id> [--dry-run]   (orchestrator: verifier passed, summary.txt written; status review, Olaf is notified)
+  0xagent approve <id> ["note"]   (Olaf only; by status: awaiting-direction -> approves the plan, the orchestrator builds;
+           review -> signs off the result, the orchestrator runs 0xagent done. 0xagent steer revises / requests changes instead)
+  0xagent new ... --no-gate   (skip the direction gate; it is on for new-feature jobs, off for other playbooks and fixes)
+  0xagent resume <id> [--dry-run]   (reattach the orchestrator of a running, awaiting-direction or review job whose pane is gone:
            reopens its session in a new pane, or starts it fresh from the digest; restarts the watcher; workers untouched)
-  orka stop <id> [reason] [--dry-run] [--keep]
-  orka strategy <id> [--premise "<shared premise>"] "<what changed>"
-  orka log <id> <phase> <decision> <why> <evidence> <result>   (appends a row to .orka/jobs/<id>/decisions.tsv)
-  orka done <id> [reason] [--give-up "<reason>"] [--dry-run] [--keep] [--cwd <repo>]
-           (refused until orka approve signed off the job in review; --give-up and orka stop always work)
-  orka cleanup [--dry-run] [--older-than <12h>] [--orphan-hours <2>] [--include-unowned] [--cwd <repo>]
-  orka cleanup --check [--idle-minutes <30>] [--cwd <repo>]   (pane hygiene report, read-only; exit 1 when anything is stale)
-  orka reap <id> [--worker <name>] [--dry-run] [--cwd <repo>]   (closes browsers only; panes stay)
-  orka doctor [--job <id>] [--fix] [--cwd <repo>]   (environment check with a fix per problem; read-only, --fix
+  0xagent stop <id> [reason] [--dry-run] [--keep]
+  0xagent strategy <id> [--premise "<shared premise>"] "<what changed>"
+  0xagent log <id> <phase> <decision> <why> <evidence> <result>   (appends a row to .0xagent/jobs/<id>/decisions.tsv)
+  0xagent done <id> [reason] [--give-up "<reason>"] [--dry-run] [--keep] [--cwd <repo>]
+           (refused until 0xagent approve signed off the job in review; --give-up and 0xagent stop always work)
+  0xagent cleanup [--dry-run] [--older-than <12h>] [--orphan-hours <2>] [--include-unowned] [--cwd <repo>]
+  0xagent cleanup --check [--idle-minutes <30>] [--cwd <repo>]   (pane hygiene report, read-only; exit 1 when anything is stale)
+  0xagent reap <id> [--worker <name>] [--dry-run] [--cwd <repo>]   (closes browsers only; panes stay)
+  0xagent doctor [--job <id>] [--fix] [--cwd <repo>]   (environment check with a fix per problem; read-only, --fix
            only relinks the job's node_modules; runs by itself on a blocked verdict or a pane that did not start)
-  orka t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]   (OAuth sign-in for the 30-day full-access credential; prints
+  0xagent t3 login [--url <t3 server>] [--callback-port <n>] [--cwd <repo>]   (OAuth sign-in for the 30-day full-access credential; prints
            the approval URL for you to open, never approves it; docs/backends.md)
-  orka watch <id> [--dry-run] [--cwd <repo>]   (started by orka run; not for hand use)
-  orka handoff <id> [<worker>|orchestrator] [--dry-run] [--cwd <repo>]   (one context-handoff pass; the watcher runs it every poll; a name hands that pane off now)
-  orka webhook <id> [--dry-run] [--force] [--cwd <repo>]
-  orka verify <id> [--base] [--dry-run] [--cwd <repo>]
-  orka autonomy [--cwd <repo>] | autonomy set <L0|L1|L2|L3>   (per-repo level, kept in ~/.config/orka/config.json)
-  orka push <id> [--pr] [--dry-run]   (L2: push the job branch, --pr opens a PR)
-  orka land <id> [--push] [--dry-run]   (L3: merge the job branch into main, npm test, --push pushes main)
-  orka chain [--signoff auto|each|end] [--dry-run] [--cwd <repo>]   (runs <state>/chain-queue one job at a time;
-           auto (default): merge into main + sign off; each: wait for orka approve; end: stack, one review at the end)
-  orka help
+  0xagent watch <id> [--dry-run] [--cwd <repo>]   (started by 0xagent run; not for hand use)
+  0xagent handoff <id> [<worker>|orchestrator] [--dry-run] [--cwd <repo>]   (one context-handoff pass; the watcher runs it every poll; a name hands that pane off now)
+  0xagent webhook <id> [--dry-run] [--force] [--cwd <repo>]
+  0xagent verify <id> [--base] [--dry-run] [--cwd <repo>]
+  0xagent autonomy [--cwd <repo>] | autonomy set <L0|L1|L2|L3>   (per-repo level, kept in ~/.config/0xagent/config.json)
+  0xagent push <id> [--pr] [--dry-run]   (L2: push the job branch, --pr opens a PR)
+  0xagent land <id> [--push] [--dry-run]   (L3: merge the job branch into main, npm test, --push pushes main)
+  0xagent chain [--signoff auto|each|end] [--dry-run] [--cwd <repo>]   (runs <state>/chain-queue one job at a time;
+           auto (default): merge into main + sign off; each: wait for 0xagent approve; end: stack, one review at the end)
+  0xagent help
 
 digest prints a capped snapshot and does not change the job.
 
-Jobs: <repo>/.orka/jobs/<id>.json
-Worktree: <repo>/.orka/worktrees/<id> on branch orka/<id>
+Jobs: <repo>/.0xagent/jobs/<id>.json
+Worktree: <repo>/.0xagent/worktrees/<id> on branch 0xagent/<id>
 Workers share that worktree. Sibling worktrees are not in v0.
 
 kind claude (default)
   Defaults: orchestrator ${DEFAULT_ORCHESTRATOR_MODEL} (Opus 5.5), worker ${DEFAULT_WORKER_MODEL} (Sonnet 5.5).
   The job stores orchestratorModel and workerModel. new sets them. run may replace them.
-  orka worker --model overrides one worker; the job default stays workerModel.
+  0xagent worker --model overrides one worker; the job default stays workerModel.
   Aliases are checked against claude --help. Unknown aliases fail. The error lists the aliases named there.
   A full model name (claude-…) is accepted when help says so.
   run starts the orchestrator (claude --model <orchestratorModel>) in a Herdr pane.
-  It does not implement the goal. It starts workers with orka worker
+  It does not implement the goal. It starts workers with 0xagent worker
   (claude --model <workerModel>) in extra panes, same worktree.
   Herdr has no --model flag. The alias is an agent argument.
 
 kind pi
   run starts a Pi orchestrator (pi) in a Herdr pane. It does not implement the goal.
-  It starts Pi workers with orka worker (pi, no model flag) in extra panes, same worktree.
+  It starts Pi workers with 0xagent worker (pi, no model flag) in extra panes, same worktree.
   No Opus or Sonnet. --orchestrator-model, --worker-model and worker --model are refused.
 
 Multi-worker (both kinds)
   The orchestrator splits the goal and starts one worker per task. Independent tasks
-  start in parallel (several orka worker calls). All workers share one worktree, so no
+  start in parallel (several 0xagent worker calls). All workers share one worktree, so no
   two workers get the same files.
 
 Context handoff (builder workers and the orchestrator, both kinds)
@@ -7359,7 +7350,7 @@ Context handoff (builder workers and the orchestrator, both kinds)
   a [1m] model id, Pi's model registry, then handoff.contextWindow; else "window unknown" and no
   automatic handoff. At handoff.threshold (default 0.4) the pane runs the handoff skill
   (plugin/skills/handoff): at once when idle, or at its next clean stopping point via a message
-  queued mid-turn. The note goes to .orka/jobs/<id>/handoff/<name>-<n>.md, the agent is renamed
+  queued mid-turn. The note goes to .0xagent/jobs/<id>/handoff/<name>-<n>.md, the agent is renamed
   <name>-h<n>, and a fresh <name> continues in a new pane. Old panes stay open until done/stop/cleanup.
   Verifier exempt. At most handoff.maxHandoffs (default 3) per pane.
   Config: "handoff": {"threshold": 0.4, "orchestrator": true, "maxHandoffs": 3,
@@ -7367,29 +7358,29 @@ Context handoff (builder workers and the orchestrator, both kinds)
 
 Verifier (both kinds)
   After every builder reports, the orchestrator starts ONE verifier:
-    orka worker --job <id> --name verifier --role verifier --task "<what was built + acceptance criteria>"
-  Before the pane starts, orka runs the static gates (lint, typecheck, check, test, or "gates" in config); a
+    0xagent worker --job <id> --name verifier --role verifier --task "<what was built + acceptance criteria>"
+  Before the pane starts, 0xagent runs the static gates (lint, typecheck, check, test, or "gates" in config); a
   red gate starts no verifier (docs/gates.md). Fresh context, same worktree, the job's worker model. It runs
-  orka verify and targeted agent-browser checks in one session (<prefix>-verifier). It does not
-  edit product code. It may extend orka.verify.json only to cover the acceptance criteria, never weaken a check.
+  0xagent verify and targeted agent-browser checks in one session (<prefix>-verifier). It does not
+  edit product code. It may extend 0xagent.verify.json only to cover the acceptance criteria, never weaken a check.
   Enforced: a write guard on the verifier pane (Edit/Write only in results/, notes/, the checks file and feature
-  map; Bash is not guarded) and a checks ratchet: orka snapshots the checks file when the round starts; a
+  map; Bash is not guarded) and a checks ratchet: 0xagent snapshots the checks file when the round starts; a
   removed or loosened JSON check, or any change to a script checks file, fails the round with failure
   "checks-ratchet" (docs/verifier.md).
   It writes results/verifier.json {"verdict","failures":[{"check","evidence"}],"warnings":[{"check","evidence","base","proof"}],...}
-  and notes/verifier.txt. failures block; warnings (shown to fail on the base commit too, via orka verify <id> --base)
+  and notes/verifier.txt. failures block; warnings (shown to fail on the base commit too, via 0xagent verify <id> --base)
   never do: the verdict is "pass" when failures is empty.
-  There is no round limit. orka new/run --max-rounds N sets an opt-in ceiling; a round beyond it is refused.
-  orka records every round in job.verifier.history {round,verdict,failing,warnings}. If the same blocking check
+  There is no round limit. 0xagent new/run --max-rounds N sets an opt-in ceiling; a round beyond it is refused.
+  0xagent records every round in job.verifier.history {round,verdict,failing,warnings}. If the same blocking check
   fails in two consecutive rounds ({kind:"checks",checks,rounds:[N-1,N]}), or the last K rounds all fail whatever their
-  checks (K = orka new --stall-after <n>, integer >= 2, default 3; {kind:"rounds",checks:<union>,rounds:[N-K+1..N]}),
-  job.verifier.stall is set and orka status says so. On kind "rounds" the next verifier prompt asks for a class sweep
+  checks (K = 0xagent new --stall-after <n>, integer >= 2, default 3; {kind:"rounds",checks:<union>,rounds:[N-K+1..N]}),
+  job.verifier.stall is set and 0xagent status says so. On kind "rounds" the next verifier prompt asks for a class sweep
   (every instance of the failing class). The orchestrator must then
-  change strategy and record it with orka strategy <id> "<what changed>" before re-verifying.
-  The orchestrator never runs orka verify or edits checks. If it cannot progress (the same failure survived 3
-  strategy changes, or a human decision or secret is needed): orka done <id> --give-up "<reason>" marks the job failed.
+  change strategy and record it with 0xagent strategy <id> "<what changed>" before re-verifying.
+  The orchestrator never runs 0xagent verify or edits checks. If it cannot progress (the same failure survived 3
+  strategy changes, or a human decision or secret is needed): 0xagent done <id> --give-up "<reason>" marks the job failed.
   Every round writes results/verifier.json; starting the next round moves the old one to verifier.round-N.json.
-  orka done reads results/verifier.json, records job.verifier {rounds,verdict,history,stall,strategyChanges},
+  0xagent done reads results/verifier.json, records job.verifier {rounds,verdict,history,stall,strategyChanges},
   and marks the job failed ("verifier failed after N rounds: <checks>") on a final fail. done and status print
   "verified by verifier: pass, round N" (or "verifier: fail, round N"). No verifier run: nothing changes.
   Checks not run (verifier "notRun", checks with outcome skipped, and gate steps the latest gate round skipped, e.g.
@@ -7400,12 +7391,12 @@ Verifier (both kinds)
   It does not change job.verify.
 
 A prompt that is still idle after ~8s is sent once more.
-status reads the job file; the host line counts Orka's own panes (ORKA_JOB-tagged, from /proc). One job also prints the finish-wake record and verify.
+status reads the job file; the host line counts 0xagent's own panes (OXAGENT_JOB-tagged, from /proc). One job also prints the finish-wake record and verify.
 stop interrupts the lead and workers, then marks stopped. It does not close the workspace.
-review: after the verifier passes and summary.txt is written the orchestrator runs orka review <id>: status review,
+review: after the verifier passes and summary.txt is written the orchestrator runs 0xagent review <id>: status review,
   the finish webhook gets {"kind":"review","status":"review",...,"summary","question"}, panes stay open, the job is not
-  finished. orka steer in review is a change request (back to running, sign-off cleared). orka approve in review
-  records job.signoff {round,at,note} and prompts the orchestrator to run orka done.
+  finished. 0xagent steer in review is a change request (back to running, sign-off cleared). 0xagent approve in review
+  records job.signoff {round,at,note} and prompts the orchestrator to run 0xagent done.
 done marks a job done (default reason "completed") and sends the finish wake, only with Olaf's sign-off for the current
   round; without it, it refuses (exit 1) unless --give-up. It refuses a queued job and leaves a finished one alone.
 done does not close the orchestrator pane or the workspace: Olaf may still want to give feedback (see Follow-up rounds).
@@ -7414,92 +7405,89 @@ A failed run marks failed after the worktree or pane exists. Idle is not termina
 Finish wake is automatic from this CLI when it marks a job done, failed, or stopped.
 It POSTs {"job","status","branch"} once (plus "verifier": "verified by verifier: pass, round N" and a "verification" object
 {"verdict","rounds","strategyChanges","blocking":[{"check","evidence"}],"warnings":[...],"notRun"?:[{"check","reason","source"}],"stopReason"?}
-when a verifier ran; "notRun" only when checks were not run, and then "verifier" reads "pass, N checks NOT run (<names>)"), using <repo>/.orka/secrets/finish-webhook.env (mode 600).
+when a verifier ran; "notRun" only when checks were not run, and then "verifier" reads "pass, N checks NOT run (<names>)"), using <repo>/.0xagent/secrets/finish-webhook.env (mode 600).
 Keys are WEBHOOK_URL and WEBHOOK_KEY, the same pair as herdr-finish-wake.env. Off if that file is missing.
-A job can have its own destination, fixed at orka new: --wake <bot> (~/.config/<bot>-finish-wake.env), --wake-file <path>, or ORKA_WAKE.
-It then never uses the repo file: orka new refuses a missing file, and a file missing at send time is recorded as a failed attempt.
+A job can have its own destination, fixed at 0xagent new: --wake <bot> (~/.config/<bot>-finish-wake.env), --wake-file <path>, or OXAGENT_WAKE.
+It then never uses the repo file: 0xagent new refuses a missing file, and a file missing at send time is recorded as a failed attempt.
 This CLI does not read a home path and does not run herdr-finish-watch. Agents must not either.
-A failed POST does not change job status. The attempt is <repo>/.orka/jobs/<id>.finish.json.
-orka webhook retries a failed attempt and records it. --dry-run prints the payload and does not send.
+A failed POST does not change job status. The attempt is <repo>/.0xagent/jobs/<id>.finish.json.
+0xagent webhook retries a failed attempt and records it. --dry-run prints the payload and does not send.
 Example (not a secret): examples/finish-webhook.env
 
 verify
   Runs project checks in the job worktree through agent-browser.
-  Default file: orka.verify.json at the worktree root. Commit it. It is not under .orka/.
-  Override: "verify" in <repo>/.orka/config.json, a path relative to the worktree, or false to disable.
+  Default file: 0xagent.verify.json at the worktree root. Commit it. It is not under .0xagent/.
+  Override: "verify" in <repo>/.0xagent/config.json, a path relative to the worktree, or false to disable.
   No checks file skips (exit 0, verify.status skipped). That is not a pass.
   Invalid or failing checks fail closed (exit 1, verify.status failed).
   The checks file names the URL. This command does not assume a host, port, or app.
   agent-browser must be on PATH. This CLI does not install it.
   Example: {"steps":[["open","http://127.0.0.1:3000/"],{"visible":"h1"},{"text":"h1","includes":"Ready"}]}
-  See README. examples/orka.verify.json is an example only; orka does not run it.
+  See README. examples/0xagent.verify.json is an example only; 0xagent does not run it.
 
 cleanup (delayed, not close-everything)
-  On done, stop or a failed run orka frees at once only: the job's agent-browser sessions (names start with
-  orka-<8 hex of sha1(id)>; workers use <prefix>-<worker>, verify <prefix>-verify), dev/preview servers whose
-  process cwd is inside the job worktree (never orka itself or its ancestors), and the panes of finished
+  On done, stop or a failed run 0xagent frees at once only: the job's agent-browser sessions (names start with
+  0xagent-<8 hex of sha1(id)>; workers use <prefix>-<worker>, verify <prefix>-verify), dev/preview servers whose
+  process cwd is inside the job worktree (never 0xagent itself or its ancestors), and the panes of finished
   workers and the verifier (herdr pane close). What was closed is stored in job.cleanup.
   On done only, it also removes the worktree (git worktree remove, never --force; a worktree with uncommitted
   changes is kept). The branch always stays. A steer on a done job checks the branch out again.
   On done and stop the orchestrator pane closes too (last, after the finish wake; hc kill then rm, herdr pane close;
   --keep skips it). The Herdr workspace stays open. The record and branch always stay.
-  orka cleanup --check [--idle-minutes 30] only reports (docs/pane-hygiene.md): panes of done, stopped and failed jobs,
-  orka-tagged panes of no known job, orchestrators of running jobs idle past the limit with a worker result nobody
-  woke them for ("hygiene": {"idleMinutes": 30} in .orka/config.json), worktrees and merged branches of finished jobs,
-  and, in their own section, panes no job names ("not orka's"). Exit 1 when anything but that last section is found.
-  Plain orka cleanup also closes the panes of finished jobs, orchestrator included; a running job is never touched;
+  0xagent cleanup --check [--idle-minutes 30] only reports (docs/pane-hygiene.md): panes of done, stopped and failed jobs,
+  0xagent-tagged panes of no known job, orchestrators of running jobs idle past the limit with a worker result nobody
+  woke them for ("hygiene": {"idleMinutes": 30} in .0xagent/config.json), worktrees and merged branches of finished jobs,
+  and, in their own section, panes no job names ("not 0xagent's"). Exit 1 when anything but that last section is found.
+  Plain 0xagent cleanup also closes the panes of finished jobs, orchestrator included; a running job is never touched;
   --include-unowned closes the panes no job names too.
-  orka cleanup [--dry-run] [--older-than 12h] closes the workspace of jobs that are finished (done, failed,
-  stopped) and idle longer than the threshold (default 12h; or "staleAfter": "<duration>" in .orka/config.json).
+  0xagent cleanup [--dry-run] [--older-than 12h] closes the workspace of jobs that are finished (done, failed,
+  stopped) and idle longer than the threshold (default 12h; or "staleAfter": "<duration>" in .0xagent/config.json).
   Idle is measured from the latest of finished, steer, verifier and follow-up round times. A job is only closed once.
-  It also closes orka- (and orca-) browser sessions of jobs that are not running and agent-browser sessions whose pid file names a dead process.
+  It also closes 0xagent- browser sessions of jobs that are not running and agent-browser sessions whose pid file names a dead process.
   Closing a session never launches a browser: a session with no live daemon or Chrome only has its state deleted.
-  Browsers are found by ORKA_JOB (or ORCA_JOB) tag and by session name (AGENT_BROWSER_SESSION / --session in the process tree).
+  Browsers are found by OXAGENT_JOB tag and by session name (AGENT_BROWSER_SESSION / --session in the process tree).
   It kills Chrome whose pane or job is gone, and recorded pids (<job dir>/browser-pids.json, same start time) of
   finished jobs and gone panes. It removes the worktrees of past done jobs (the branch stays).
   It also kills orphan agent-browser-chrome-* roots (parent init, older than --orphan-hours, default 2, owned by no running job).
-  Only orka cleanup sweeps other jobs: orka new and orka run never do. orka done cleans only its own job.
+  Only 0xagent cleanup sweeps other jobs: 0xagent new and 0xagent run never do. 0xagent done cleans only its own job.
   No cron, no polling. --keep on new, run, done or stop opts out of everything. --dry-run lists "would close",
-  "would kill" and "would remove worktree" lines with sizes. Wrap orka cleanup in timeout in scripts.
+  "would kill" and "would remove worktree" lines with sizes. Wrap 0xagent cleanup in timeout in scripts.
 
 Shared dependencies
   A job worktree links node_modules to the main checkout's when the lockfile matches, and runs a real install when it
-  differs. orka run and every orka worker repair a missing or broken link.
+  differs. 0xagent run and every 0xagent worker repair a missing or broken link.
 
 Memory guard
-  orka worker checks MemAvailable, memory pressure (PSI) and Orka's live panes (ORKA_JOB-tagged pane shells
-  on the host, not Olaf's other Herdr panes) before it starts a pane. When tight it queues (.orka/queue/)
+  0xagent worker checks MemAvailable, memory pressure (PSI) and 0xagent's live panes (OXAGENT_JOB-tagged pane shells
+  on the host, not Olaf's other Herdr panes) before it starts a pane. When tight it queues (.0xagent/queue/)
   and waits, then refuses past the limit. "memoryGuard": {"minAvailableMb":1024,"perPaneMb":600,"maxPanes":40,"maxMemPsi":10,"wait":"8m","poll":"15s"}
-  in .orka/config.json, or ORKA_MIN_MEM_MB, ORKA_PANE_MB, ORKA_MAX_PANES, ORKA_MAX_MEM_PSI, ORKA_GUARD_WAIT, ORKA_GUARD_POLL, ORKA_MEMORY_GUARD=off.
-  Logged to decisions.tsv; orka status shows memory, live panes and the queue. No disk guard.
+  in .0xagent/config.json, or OXAGENT_MIN_MEM_MB, OXAGENT_PANE_MB, OXAGENT_MAX_PANES, OXAGENT_MAX_MEM_PSI, OXAGENT_GUARD_WAIT, OXAGENT_GUARD_POLL, OXAGENT_MEMORY_GUARD=off.
+  Logged to decisions.tsv; 0xagent status shows memory, live panes and the queue. No disk guard.
 
 Follow-up rounds
-  orka steer <id> "message" works on a done, failed or stopped job whose orchestrator pane still exists. It sets the job
+  0xagent steer <id> "message" works on a done, failed or stopped job whose orchestrator pane still exists. It sets the job
   back to running, bumps job.round, and updates the activity time so the job is not stale. When the orchestrator calls
-  orka done again the finish wake is sent again for that round: the payload adds "round": N and "followUp": true and
+  0xagent done again the finish wake is sent again for that round: the payload adds "round": N and "followUp": true and
   <id>.finish.json keeps a per-round record ("rounds" and a "round" on each attempt). Round 1 payloads are unchanged.
 
 Ports
-  orka new allocates a block of ports for the job (lib/ports.mjs), unique among the other unfinished jobs, and stores
-  job.port and job.ports. ORKA_PORT, ORKA_PORTS and PORT (plus ORCA_PORT, ORCA_PORTS) are exported into the orchestrator and worker panes and into
-  orka verify scripts; the prompts state them too. In orka.verify.json, \${ORKA_PORT}, \${ORKA_PORT_2} (or the old \${ORCA_PORT}, \${ORCA_PORT_2}) and {{port}} expand in
-  every url and command. orka status prints the port. Older jobs without a port keep working (run allocates one).
+  0xagent new allocates a block of ports for the job (lib/ports.mjs), unique among the other unfinished jobs, and stores
+  job.port and job.ports. OXAGENT_PORT, OXAGENT_PORTS and PORT are exported into the orchestrator and worker panes and into
+  0xagent verify scripts; the prompts state them too. In 0xagent.verify.json, \${OXAGENT_PORT}, \${OXAGENT_PORT_2} and {{port}} expand in
+  every url and command. 0xagent status prints the port. Older jobs without a port keep working (run allocates one).
   Prompts tell agents to use their job port for dev servers and to decide operational questions themselves
-  (stop a stale server from a finished orka job, pick their own port); they ask only for a human decision or a secret.
+  (stop a stale server from a finished 0xagent job, pick their own port); they ask only for a human decision or a secret.
 
 Needs-input watcher
-  orka run starts a detached watcher (orka watch <id>, log: <repo>/.orka/jobs/<id>/watcher.log, pid in job.watcherPid).
+  0xagent run starts a detached watcher (0xagent watch <id>, log: <repo>/.0xagent/jobs/<id>/watcher.log, pid in job.watcherPid).
   When the orchestrator is blocked or idle on a question it POSTs, through the finish webhook config,
   {"kind":"needs-input","job","title","status":"blocked"|"idle","question","pane"}. It dedupes per episode and exits when the
   job is terminal (markTerminal also stops it). With no webhook configured it logs and skips. Workers never post;
-  only orka done, stop or a failed run send the finish wake.
+  only 0xagent done, stop or a failed run send the finish wake.
 
-Formerly orca
-  orca still works as a deprecated alias: same commands and output, plus one note on stderr.
-  State dir: .orka/ if it exists, else an existing .orca/ (never moved), else .orka/ is created.
-  Same fallback for orka.verify.json / orca.verify.json and orka.features.md / orca.features.md.
-  New jobs use branch orka/<id>, workspace label orka-<id> and browser sessions orka-<sha8>; jobs from
-  orca keep orca/<id> and orca-<sha8>. Env vars are exported as ORKA_* and ORCA_*; either is read.
+Formerly orka (and orca)
+  Renamed to 0xagent on 2026-12-11 with no compatibility: .orka/ and .orca/ state, orka/<id> branches and
+  ORKA_*/ORCA_* env vars are not read. Moving an old repo over is manual (docs/rename.md).
 
 claude must be on PATH in the pane, and on PATH here so aliases can be checked.
 This CLI does not install it.
@@ -7543,12 +7531,12 @@ async function main() {
   else if (cmd === "handoff") cmdHandoff(args);
   else if (cmd === "wake") await cmdWake(args);
   else if (cmd === "resume") cmdResume(args);
-  else fail(`unknown command ${cmd}\nrun: orka help`);
+  else fail(`unknown command ${cmd}\nrun: 0xagent help`);
 }
 
 try {
   await main();
 } catch (err) {
-  console.error(err && err.orka ? err.message : err?.message || err);
+  console.error(err && err.oxagent ? err.message : err?.message || err);
   process.exit(1);
 }

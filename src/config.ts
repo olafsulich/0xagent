@@ -44,9 +44,11 @@ export interface ProjectConfig {
   merge: Record<Tier, MergeRule>;
   maxDepth: number;
   push: boolean;
+  minFreeMb: number; // a run starts only when this much memory is available; otherwise it queues
 }
 
 export interface UserConfig {
+  command?: string; // the command name agents run; "0xagent" unless set (e.g. "0xagent-next" while two CLIs coexist)
   doors?: string[];
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
@@ -56,7 +58,8 @@ export interface UserConfig {
 export const DEFAULTS: ProjectConfig = {
   runtime: "t3",
   models: {
-    t3: { strong: "claude/claude-opus-5-5", fast: "claude/claude-sonnet-5-5", independent: "codex/default" },
+    // Codex is not installed on this T3 server yet, so "independent" is another Claude model for now.
+    t3: { strong: "claude/claude-opus-5-5", fast: "claude/claude-sonnet-5-5", independent: "claude/claude-opus-5-5" },
     hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
     headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
   },
@@ -67,6 +70,7 @@ export const DEFAULTS: ProjectConfig = {
   merge: { composes: "auto", extends: "human", oneWayDoor: "human" },
   maxDepth: 3,
   push: false,
+  minFreeMb: 1500,
 };
 
 export interface Config { repo: string; project: ProjectConfig; user: UserConfig; projectFile: string; userFile: string }

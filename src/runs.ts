@@ -1,0 +1,343 @@
+// Runs: start, finish, stop and watch Worker sessions (docs/design/factory.md §3, §5).
+// A run is one session from one template. 0xagent owns its lifecycle: it starts it when memory
+// allows, notices when it ends without `finish`, tells its parent, and frees what it left running.
+import { spawn as spawnProcess } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { resolveModel, stateDir } from "./config.ts";
+import type { Config, ModelClass, Runtime as RuntimeName } from "./config.ts";
+import { appendJsonl, readJson, writeJson } from "./fsx.ts";
+import { availableMb, kill, ownedBy, processes } from "./resources.ts";
+import type { Proc } from "./resources.ts";
+import type { Runtime, SessionEvent } from "./runtime.ts";
+import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, TERMINAL } from "./store.ts";
+import type { Run, Starter } from "./store.ts";
+import { assemble, loadTemplate, narrow, render } from "./templates.ts";
+import { getWorkspace } from "./workspace.ts";
+
+export interface Ctx {
+  main: string; // the primary worktree; all state lives under its .0xagent/
+  cfg: Config;
+  runtime: Runtime;
+  memMb?: () => number;
+  procs?: () => Proc[];
+}
+
+const live = (r: Run): boolean => !TERMINAL.includes(r.state);
+const command = (ctx: Ctx): string => ctx.cfg.user.command ?? "0xagent";
+export const runDir = (main: string, id: string): string => join(runsDir(main), id);
+const threadFile = (main: string, threadId: string): string => join(stateDir(main), "threads", `${threadId}.json`);
+
+export function runForThread(main: string, threadId: string | undefined): string | null {
+  if (!threadId) return null;
+  return readJson<{ runId?: string }>(threadFile(main, threadId), {}).runId ?? null;
+}
+
+// The run the caller is: --run, then OXAGENT_RUN, then the T3 thread it runs in.
+export function currentRunId(main: string, explicit?: string, source: NodeJS.ProcessEnv = process.env): string | null {
+  return explicit ?? source.OXAGENT_RUN ?? runForThread(main, source.T3CODE_THREAD_ID);
+}
+
+// ---- claimed paths ----
+
+export function globToRegExp(glob: string): RegExp {
+  const g = glob.replace(/^\.\//, "");
+  let re = "";
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === "*" && g[i + 1] === "*") { re += ".*"; i++; if (g[i + 1] === "/") i++; }
+    else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  if (g.endsWith("/")) re += ".*";
+  return new RegExp(`^${re}$`);
+}
+
+export const claimed = (claims: string[], relPath: string): boolean => claims.some((c) => globToRegExp(c).test(relPath));
+
+// Conservative: two claims overlap when the fixed part of one (before any wildcard) starts the other.
+export function claimsOverlap(a: string, b: string): boolean {
+  const fixed = (g: string): string => g.replace(/^\.\//, "").split(/[*?]/)[0];
+  const fa = fixed(a), fb = fixed(b);
+  return fa.startsWith(fb) || fb.startsWith(fa);
+}
+
+// ---- spawn ----
+
+export interface SpawnOpts {
+  template: string;
+  handoff: string;
+  parentId?: string;
+  taskRef?: string;
+  workspace?: string;
+  claims?: string[];
+  modelClass?: ModelClass;
+  startedBy: Starter;
+}
+
+export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
+  const { main, cfg } = ctx;
+  const t = loadTemplate(main, o.template);
+  const parent = o.parentId ? getRun(main, o.parentId) : undefined;
+  if (parent) {
+    if (!live(parent)) throw new Error(`run ${parent.id} is ${parent.state}; it cannot start Workers`);
+    const pt = loadTemplate(main, parent.template);
+    if (!pt.can.includes("spawn")) throw new Error(`a ${pt.name} cannot start Workers`);
+    const n = narrow(pt, t);
+    if (!n.ok) throw new Error(`a ${pt.name} cannot start a ${t.name}: it would widen ${n.widened.join(", ")}`);
+  }
+  const depth = parent ? parent.depth + 1 : 1;
+  if (depth > cfg.project.maxDepth) throw new Error(`depth ${depth} is over maxDepth ${cfg.project.maxDepth}`);
+  const taskRef = o.taskRef ?? parent?.taskRef;
+  const wsKey = o.workspace ?? parent?.workspace;
+  const ws = wsKey ? getWorkspace(main, wsKey) : null;
+  if (!ws) throw new Error("a run needs a task workspace: start one with `task start <ref>`");
+
+  const claims = o.claims ?? [];
+  if (t.can.includes("write")) {
+    if (!claims.length) throw new Error(`a ${t.name} edits files, so it needs at least one --claim path`);
+    for (const other of listRuns(main).filter((r) => live(r) && r.workspace === ws.key)) {
+      for (const c of claims) {
+        const hit = other.claims.find((x) => claimsOverlap(c, x));
+        if (hit) throw new Error(`claim ${c} overlaps ${hit}, held by run ${other.id} (${other.role})`);
+      }
+    }
+  }
+
+  const runtime = cfg.project.runtime as RuntimeName;
+  const m = resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model, parentClass: o.modelClass });
+  const id = newId("r");
+  const layers = assemble(main, t, { runId: id, taskRef, parentRunId: parent?.id, depth, repo: main, worktree: ws.worktree, command: command(ctx) }, o.handoff);
+  mkdirSync(runDir(main, id), { recursive: true });
+  writeFileSync(join(runDir(main, id), "prompt.md"), render(layers));
+  const run: Run = {
+    id, template: t.name, role: t.role, modelClass: o.modelClass ?? t.model, taskRef, parentId: parent?.id, depth,
+    state: "queued", stamp: stamp(layers, { runtime, provider: m.provider, model: m.model, source: m.source }, o.startedBy),
+    claims, workspace: ws.key, created: now(), updated: now(),
+  };
+  saveRun(main, run);
+  emit(main, { type: "run.spawned", runId: id, taskRef, data: { template: t.name, parentId: parent?.id, depth, claims, model: `${m.provider}/${m.model}` } });
+  return tryStart(ctx, run);
+}
+
+// Starts a queued run when there is memory for it; otherwise leaves it queued for `watch`.
+export async function tryStart(ctx: Ctx, run: Run): Promise<Run> {
+  const { main } = ctx;
+  const free = (ctx.memMb ?? availableMb)();
+  if (free < ctx.cfg.project.minFreeMb) {
+    emit(main, { type: "run.waiting-for-memory", runId: run.id, taskRef: run.taskRef, data: { freeMb: free, needMb: ctx.cfg.project.minFreeMb } });
+    return run;
+  }
+  const ws = getWorkspace(main, run.workspace ?? "");
+  if (!ws?.projectId) return setRunState(main, run.id, "failed", { result: `workspace ${run.workspace} has no ${ctx.runtime.name} project` });
+  setRunState(main, run.id, "starting");
+  try {
+    const h = await ctx.runtime.start({
+      projectId: ws.projectId,
+      title: `${run.role}${run.taskRef ? ` · ${run.taskRef}` : ""}`,
+      provider: run.stamp.provider,
+      model: run.stamp.model,
+      prompt: readFileSync(join(runDir(main, run.id), "prompt.md"), "utf8"),
+      requestKey: run.id,
+    });
+    writeJson(threadFile(main, h.threadId), { runId: run.id });
+    return setRunState(main, run.id, "working", { handle: h });
+  } catch (e) {
+    return setRunState(main, run.id, "failed", { result: `could not start: ${(e as Error).message}` });
+  }
+}
+
+// ---- finish / stop ----
+
+const BRIEF = 600;
+
+export async function finish(ctx: Ctx, runId: string, status: "done" | "failed", summary: string): Promise<Run> {
+  const { main } = ctx;
+  const before = getRun(main, runId);
+  if (!live(before)) throw new Error(`run ${runId} is already ${before.state}`);
+  const file = join(runDir(main, runId), "result.md");
+  writeFileSync(file, `${summary.trim()}\n`);
+  const run = setRunState(main, runId, status, { result: file });
+  emit(main, { type: "worker.finished", runId, taskRef: run.taskRef, data: { status, role: run.role } });
+  await report(ctx, run, summary);
+  return run;
+}
+
+// The parent hears about a child's end as a queued message: status, a short summary, the file.
+async function report(ctx: Ctx, run: Run, summary: string): Promise<void> {
+  const { main } = ctx;
+  if (!run.parentId) {
+    appendJsonl(join(stateDir(main), "inbox.jsonl"), { ts: now(), kind: "tell", taskRef: run.taskRef, runId: run.id, text: `${run.role} ${run.state}: ${summary.slice(0, BRIEF)}` });
+    return;
+  }
+  const parent = getRun(main, run.parentId);
+  if (!parent.handle || !live(parent)) return;
+  const brief = summary.length > BRIEF ? `${summary.slice(0, BRIEF)}…` : summary;
+  const text = `[0xagent] Run ${run.id} (${run.role}) ${run.state}.\n${brief}\nFull result: ${run.result ?? "none"}`;
+  const r = await ctx.runtime.send(parent.handle, text, "queue");
+  if (!r.delivered) emit(main, { type: "report.undelivered", runId: parent.id, data: { child: run.id, error: r.error } });
+}
+
+export async function stop(ctx: Ctx, runId: string, reason: string): Promise<Run[]> {
+  const { main } = ctx;
+  const stopped: Run[] = [];
+  for (const child of listRuns(main).filter((r) => r.parentId === runId && live(r))) stopped.push(...(await stop(ctx, child.id, `parent ${runId} stopped`)));
+  const run = getRun(main, runId);
+  if (!live(run)) return stopped;
+  if (run.handle) await ctx.runtime.stop(run.handle).catch(() => {});
+  freeResources(ctx, [run]);
+  writeFileSync(join(runDir(main, runId), "result.md"), `stopped: ${reason}\n`);
+  stopped.push(setRunState(main, runId, "stopped", { result: join(runDir(main, runId), "result.md") }));
+  return stopped;
+}
+
+// ---- resources ----
+
+function freeResources(ctx: Ctx, runs: Run[]): number[] {
+  const procs = (ctx.procs ?? processes)();
+  const mine = ownedBy(procs, { threadIds: runs.map((r) => r.handle?.threadId).filter(Boolean) as string[], runIds: runs.map((r) => r.id) });
+  return kill(mine);
+}
+
+// Frees what ended runs left running, and archives their sessions once they are idle. A lead's
+// session stays until its task closes, so Olaf can read it.
+export async function sweep(ctx: Ctx): Promise<{ runs: number; killed: number }> {
+  const { main } = ctx;
+  let n = 0, killed = 0;
+  for (const run of listRuns(main).filter((r) => !live(r) && !r.swept)) {
+    killed += freeResources(ctx, [run]).length;
+    if (run.handle && run.depth > 1) {
+      const s = await ctx.runtime.status(run.handle).catch(() => null);
+      if (s && (s.state === "working" || s.state === "needs-input")) continue; // still writing its last turn
+      await ctx.runtime.archive(run.handle).catch(() => {});
+    }
+    saveRun(main, { ...getRun(main, run.id), swept: now() });
+    n++;
+  }
+  if (killed) emit(main, { type: "resources.freed", data: { pids: killed } });
+  return { runs: n, killed };
+}
+
+// ---- watch ----
+
+export const NUDGE = (cmd: string): string =>
+  `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn.`;
+
+export interface WatchState { cursor: unknown; reconciled: boolean }
+
+async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
+  const { main } = ctx;
+  if (!live(run) || !run.handle) return;
+  if (outcome === "failed" || outcome === "interrupted") {
+    const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
+    await report(ctx, r, `The session ${outcome} before the run finished.`);
+    return;
+  }
+  // A run waiting on its own children or on an open ask is allowed to rest.
+  if (listRuns(main).some((c) => c.parentId === run.id && live(c))) return;
+  if (listAsks(main, { status: "open" }).some((q) => q.runId === run.id)) return;
+  if (!run.nudged) {
+    saveRun(main, { ...run, nudged: true });
+    await ctx.runtime.send(run.handle, NUDGE(command(ctx)), "queue");
+    emit(main, { type: "run.nudged", runId: run.id, taskRef: run.taskRef });
+    return;
+  }
+  const r = setRunState(main, run.id, "failed", { result: "ended without finish" });
+  await report(ctx, r, "The session ended twice without `finish`; 0xagent marked it failed.");
+}
+
+export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Promise<{ live: number; queued: number }> {
+  const { main } = ctx;
+  const active = (): Run[] => listRuns(main).filter((r) => live(r) && r.handle && r.state !== "queued");
+  const byThread = (id: string): Run | undefined => active().find((r) => r.handle?.threadId === id);
+
+  // On the first tick, catch up on sessions that settled while nothing was watching.
+  if (!w.reconciled) {
+    w.reconciled = true;
+    for (const r of active()) {
+      const s = await ctx.runtime.status(r.handle!).catch(() => null);
+      if (s?.state === "settled" || s?.state === "error" || s?.state === "stopped") await onSettled(ctx, r, s.state === "settled" ? "completed" : s.state === "error" ? "failed" : "interrupted");
+    }
+  }
+
+  const threads = active().map((r) => r.handle!.threadId);
+  if (threads.length) {
+    const { events, cursor } = await ctx.runtime.events(threads, w.cursor, timeoutMs);
+    w.cursor = cursor;
+    for (const e of events as SessionEvent[]) {
+      const r = byThread(e.threadId);
+      if (!r) continue;
+      if (e.name === "needs-input") setRunState(main, r.id, "needs-input");
+      else if (e.name === "input-resolved" && r.state === "needs-input") setRunState(main, r.id, "working");
+      else if (e.name === "settled") await onSettled(ctx, getRun(main, r.id), e.outcome);
+    }
+  }
+
+  for (const q of listRuns(main).filter((r) => r.state === "queued")) {
+    const r = await tryStart(ctx, q);
+    if (r.state === "queued") break; // still no memory; keep the order
+  }
+  await sweep(ctx);
+  const all = listRuns(main);
+  return { live: all.filter((r) => live(r) && r.state !== "queued").length, queued: all.filter((r) => r.state === "queued").length };
+}
+
+// ---- the background watcher ----
+
+const pidFile = (main: string): string => join(stateDir(main), "watch.pid");
+
+export function watcherAlive(main: string): number | null {
+  const pid = Number(readJson<{ pid?: number }>(pidFile(main), {}).pid);
+  if (!pid) return null;
+  try { process.kill(pid, 0); return pid; } catch { return null; }
+}
+
+// One watcher per repo, detached, logging to .0xagent/watch.log. It exits when nothing is live.
+export function ensureWatcher(main: string): number {
+  const alive = watcherAlive(main);
+  if (alive) return alive;
+  mkdirSync(stateDir(main), { recursive: true });
+  const log = openSync(join(stateDir(main), "watch.log"), "a");
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "cli.ts");
+  const child = spawnProcess(process.execPath, [cli, "watch", "--cwd", main], { detached: true, stdio: ["ignore", log, log], env: process.env });
+  child.unref();
+  closeSync(log);
+  return child.pid ?? 0;
+}
+
+export async function watchLoop(ctx: Ctx, opts: { idleTicks?: number; timeoutMs?: number; extra?: () => void } = {}): Promise<void> {
+  const { main } = ctx;
+  const other = watcherAlive(main);
+  if (other && other !== process.pid) { console.log(`a watcher is already running (pid ${other})`); return; }
+  writeJson(pidFile(main), { pid: process.pid, started: now() });
+  const w: WatchState = { cursor: null, reconciled: false };
+  let idle = 0;
+  try {
+    while (idle < (opts.idleTicks ?? 3)) {
+      try {
+        const s = await watchOnce(ctx, w, opts.timeoutMs);
+        opts.extra?.();
+        idle = s.live || s.queued ? 0 : idle + 1;
+      } catch (e) {
+        console.error(`${now()} watch: ${(e as Error).message}`);
+        await new Promise((r) => setTimeout(r, 5000));
+      }
+    }
+  } finally {
+    if (watcherAlive(main) === process.pid && existsSync(pidFile(main))) unlinkSync(pidFile(main));
+  }
+}
+
+// Inside the worktree, a path is checked against the run's claims; its own run dir is always writable.
+export function pathVerdict(main: string, run: Run, worktree: string, file: string, canWrite: boolean): { ok: boolean; why: string } {
+  const abs = isAbsolute(file) ? resolve(file) : resolve(worktree, file);
+  const own = runDir(main, run.id);
+  if (abs === own || abs.startsWith(`${own}/`)) return { ok: true, why: "own run dir" };
+  if (!canWrite) return { ok: false, why: `a ${run.role} does not edit files; write notes to ${own}/ or start a builder with \`spawn\`` };
+  const rel = relative(worktree, abs);
+  if (rel.startsWith("..") || isAbsolute(rel)) return { ok: false, why: `${abs} is outside this task's worktree ${worktree}` };
+  if (!claimed(run.claims, rel)) return { ok: false, why: `${rel} is outside your claimed paths (${run.claims.join(", ") || "none"}); report it to your parent instead of editing it` };
+  return { ok: true, why: "claimed" };
+}

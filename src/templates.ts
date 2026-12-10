@@ -94,7 +94,7 @@ export function narrow(parent: Pick<Template, "grants">, child: Pick<Template, "
   return widened.length ? { ok: false, widened } : { ok: true };
 }
 
-export interface SessionInfo { runId: string; taskRef?: string; parentRunId?: string; depth: number; repo: string; worktree?: string }
+export interface SessionInfo { runId: string; taskRef?: string; parentRunId?: string; depth: number; repo: string; worktree?: string; command?: string }
 
 function layer(name: string, source: string, text: string, cap: number | null): Layer {
   return { name, source, text: text.trim(), words: words(text), cap, sha: sha(text.trim()) };
@@ -102,14 +102,18 @@ function layer(name: string, source: string, text: string, cap: number | null): 
 
 // The generated block: who this Worker is and how it reaches the rest of the system. Kept short.
 function sessionBlock(t: Template, s: SessionInfo): string {
+  const cmd = s.command ?? "0xagent";
   const lines = [
     `You are a ${t.role} Worker in 0xagent, run ${s.runId}${s.taskRef ? `, task ${s.taskRef}` : ""}${s.parentRunId ? `, started by run ${s.parentRunId}` : ""}.`,
+    s.worktree ? `Work in ${s.worktree}; it is this task's git worktree and branch.` : "",
     `You can: ${t.can.join(", ")}.${t.cannot.length ? ` You cannot: ${t.cannot.join("; ")}.` : ""}`,
-    "Never use your harness's built-in subagents or task tools; when you need another agent, run `0xagent spawn`.",
-    "You never talk to Olaf directly: `0xagent ask` for a decision, `0xagent tell` for an outcome.",
-    `When you are done, run \`0xagent finish\` with: ${t.finish}. Ending without it counts as failed.`,
+    t.can.includes("spawn")
+      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\`; it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`
+      : "Never use your harness's built-in subagents or task tools.",
+    `You never talk to Olaf directly: \`${cmd} ask "<question>" --option a=... --option b=... --recommend a --reason "..."\` for a decision, \`${cmd} tell "<outcome>"\` for news.`,
+    `When you are done, run \`${cmd} finish "<result>"\` (or \`--failed\`) with: ${t.finish}. Ending without it counts as failed.`,
   ];
-  return lines.join("\n");
+  return lines.filter(Boolean).join("\n");
 }
 
 export function assemble(repo: string | null, t: Template, session: SessionInfo, handoff: string, source?: NodeJS.ProcessEnv): Layer[] {

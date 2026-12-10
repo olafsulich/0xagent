@@ -67,8 +67,11 @@ export interface Run {
   stamp: Stamp;
   tier?: Tier;
   claims: string[];
-  handle?: Record<string, unknown>;
+  workspace?: string; // workspace key (one per task)
+  handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
   result?: string;
+  nudged?: boolean; // reminded once to run `finish` after ending a turn without it
+  swept?: string; // when its resources were freed and its session archived
   created: string;
   updated: string;
 }

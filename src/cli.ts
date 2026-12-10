@@ -1,15 +1,24 @@
 #!/usr/bin/env node
-// 0xagent CLI (phase 1, milestone 1: no agents yet). See docs/design/phase-1.md.
-import { cpSync, existsSync, mkdirSync } from "node:fs";
+// 0xagent CLI (phase 1). See docs/design/phase-1.md.
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { routeEvent, routeQuestion } from "./attention.ts";
 import { loadConfig, MODEL_CLASSES, repoRoot, resolveModel, stateDir } from "./config.ts";
-import type { Runtime } from "./config.ts";
+import type { ModelClass, Runtime } from "./config.ts";
 import { appendJsonl } from "./fsx.ts";
-import { answerAsk, emit, getAsk, listAsks, newId, now, readEvents, saveAsk, toolVersion } from "./store.ts";
+import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
 import type { Ask } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
-import { LocalTasks, taskSource } from "./tasks.ts";
+import { LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
+import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
+import type { Ctx } from "./runs.ts";
+import { runtimeFor } from "./runtime.ts";
+import type { Runtime as RuntimeImpl } from "./runtime.ts";
+import { openWorkspace } from "./workspace.ts";
+
+// Tests swap the runtime; the CLI uses the project's.
+let runtimeOverride: RuntimeImpl | null = null;
+export const useRuntime = (r: RuntimeImpl | null): void => { runtimeOverride = r; };
 
 interface Args { _: string[]; flags: Record<string, string[]> }
 
@@ -42,22 +51,38 @@ const USAGE = `0xagent ${toolVersion()}
   answer <ask-id> <answer> [--door name]
   asks [--all]
   tell <text> [--task ref] [--quiet]
-  events [--last n]`;
+  events [--last n]
+
+  task start <ref> [--note text]     open the task's worktree and start its lead
+  spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
+  finish <result> [--failed] [--file f]   end the calling run with its result
+  stop <run-id> [--reason text]      stop a run and its Workers
+  status [--task ref] [--all]        runs and their state
+  sweep                              free what ended runs left running
+  watch [--once]                     follow live runs (started for you by task start and spawn)`;
 
 function out(v: unknown, json: boolean): void {
   if (json || typeof v !== "string") console.log(typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v, null, 2));
   else console.log(v);
 }
 
-export function main(argv: string[]): number {
+export async function main(argv: string[]): Promise<number> {
   const a = parseArgs(argv);
   const json = bool(a, "json");
   const [cmd, sub, ...rest] = a._;
   if (!cmd || cmd === "help" || bool(a, "help")) { console.log(USAGE); return 0; }
   if (cmd === "version") { console.log(toolVersion()); return 0; }
 
-  const repo = repoRoot(flag(a, "cwd") ?? process.cwd());
+  // State and config always come from the primary worktree, also when a Worker calls from a task worktree.
+  const repo = mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd()));
   const cfg = loadConfig(repo);
+  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime) });
+  const me = (): string => {
+    const id = currentRunId(repo, flag(a, "run"));
+    if (!id) throw new Error("not inside a 0xagent run: pass --run <id>");
+    return id;
+  };
+  const watch = (): void => { if (!runtimeOverride && !bool(a, "no-watch")) ensureWatcher(repo); };
 
   if (cmd === "template") {
     if (sub === "list") {
@@ -105,7 +130,78 @@ export function main(argv: string[]): number {
       return 0;
     }
     if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
+    if (sub === "start") {
+      const ref = rest[0] ?? "";
+      const task = src.get(ref);
+      const live = listRuns(repo).find((r) => r.taskRef === task.ref && r.depth === 1 && !TERMINAL.includes(r.state));
+      if (live) throw new Error(`task ${task.ref} already has a lead: run ${live.id} (${live.state})`);
+      const c = ctx();
+      const reach = await c.runtime.reachable();
+      if (!reach.ok) throw new Error(reach.why);
+      const ws = await openWorkspace(repo, task.ref, task.title, c.runtime);
+      const note = flag(a, "note");
+      const handoff = [
+        `Task ${task.ref}: ${task.title}.`,
+        `Read the whole task first: ${task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
+        note ? `From Olaf: ${note}` : "",
+      ].filter(Boolean).join("\n");
+      const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: { kind: "cli", name: flag(a, "door") ?? "cli" } });
+      if (run.state !== "failed") src.start(task.ref, run.id);
+      watch();
+      out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
+      return run.state === "failed" ? 1 : 0;
+    }
   }
+
+  if (cmd === "spawn") {
+    const handoffFile = flag(a, "handoff-file");
+    const handoff = handoffFile ? readFileSync(handoffFile, "utf8") : flag(a, "handoff") ?? "";
+    if (!handoff.trim()) throw new Error("spawn needs --handoff or --handoff-file");
+    const parentId = flag(a, "parent") ?? currentRunId(repo, undefined) ?? undefined;
+    const run = await spawn(ctx(), {
+      template: sub ?? "", handoff, parentId, taskRef: flag(a, "task"), claims: a.flags.claim ?? [],
+      modelClass: flag(a, "class") as ModelClass | undefined,
+      startedBy: parentId ? { kind: "run", name: parentId } : { kind: "cli", name: "cli" },
+    });
+    watch();
+    out(json ? run : `${run.id} ${run.state}${run.state === "queued" ? " (waiting for memory)" : ""}`, json);
+    return run.state === "failed" ? 1 : 0;
+  }
+
+  if (cmd === "finish") {
+    const file = flag(a, "file");
+    const summary = file ? readFileSync(file, "utf8") : [sub, ...rest].filter(Boolean).join(" ");
+    if (!summary.trim()) throw new Error("finish needs the result: finish \"<result>\" or --file f");
+    const run = await finish(ctx(), me(), bool(a, "failed") ? "failed" : "done", summary);
+    out(json ? run : `${run.id} ${run.state}`, json);
+    return 0;
+  }
+
+  if (cmd === "stop") {
+    const stopped = await stop(ctx(), sub ?? "", flag(a, "reason") ?? "stopped from the CLI");
+    out(json ? stopped : stopped.map((r) => `${r.id} stopped`).join("\n") || "nothing to stop", json);
+    return 0;
+  }
+
+  if (cmd === "status") {
+    const task = flag(a, "task");
+    const runs = listRuns(repo).filter((r) => (!task || r.taskRef === task) && (bool(a, "all") || !TERMINAL.includes(r.state) || Date.now() - Date.parse(r.updated) < 86400000));
+    if (json) out(runs, true);
+    else for (const r of runs) console.log(`${"  ".repeat(r.depth - 1)}${r.id} ${r.role.padEnd(10)} ${r.state.padEnd(11)} ${r.taskRef ?? ""} ${r.stamp.model}${r.handle?.link ? ` ${r.handle.link}` : ""}`);
+    return 0;
+  }
+
+  if (cmd === "sweep") { out(await sweep(ctx()), true); return 0; }
+
+  if (cmd === "watch") {
+    const c = ctx();
+    const src = taskSource(repo, cfg.project);
+    const flushOutbox = (): void => { if (src instanceof LocalTasks && src.pending().length) src.flush(); };
+    await watchLoop(c, { idleTicks: bool(a, "once") ? 1 : 3, timeoutMs: bool(a, "once") ? 1000 : 20000, extra: flushOutbox });
+    return 0;
+  }
+
+  if (cmd === "show-run") { out(getRun(repo, sub ?? ""), true); return 0; }
 
   if (cmd === "outbox") {
     const src = taskSource(repo, cfg.project);
@@ -183,11 +279,10 @@ function deliver(repo: string, item: { kind: "ask" | "tell"; askId?: string; tas
   appendJsonl(join(stateDir(repo), "inbox.jsonl"), { ts: now(), ...item });
 }
 
-if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith("/src/cli.ts")) {
-  try {
-    process.exitCode = main(process.argv.slice(2));
-  } catch (e) {
-    console.error(`0xagent: ${(e as Error).message}`);
-    process.exitCode = 1;
-  }
+const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
+if (entry && import.meta.url === `file://${entry}`) {
+  main(process.argv.slice(2)).then(
+    (code) => { process.exitCode = code; },
+    (e) => { console.error(`0xagent: ${(e as Error).message}`); process.exitCode = 1; },
+  );
 }

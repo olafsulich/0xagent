@@ -8,9 +8,9 @@ On by default for `--playbook feature` (the default). Off, with the reason store
 
 | case | reason |
 | --- | --- |
-| `orka new --no-gate` (or `orka run --no-gate` on a queued job) | `--no-gate` |
+| `0xagent new --no-gate` (or `0xagent run --no-gate` on a queued job) | `--no-gate` |
 | `--playbook bug-fix`, `investigation` or `hillclimb` | `playbook <name>` |
-| `orka new --spec` whose spec header says `Kind: bugfix`, `fix` or `trivial` | `spec: Kind: ...` |
+| `0xagent new --spec` whose spec header says `Kind: bugfix`, `fix` or `trivial` | `spec: Kind: ...` |
 | title starts with fix, bug, bugfix, hotfix, typo or trivial | `intake: title names a fix or trivial change` |
 | a goal line `Kind: bugfix`, `Kind: fix` or `Kind: trivial` | `intake: Kind: ...` |
 
@@ -18,8 +18,8 @@ Jobs filed before the gate existed have no `job.gate` and run ungated.
 
 ## The flow
 
-1. **Plan.** The orchestrator prompt gets a DIRECTION GATE block. It reads what it needs and may start research workers (names starting with `research`). `orka worker` refuses builders and the verifier until the approach is approved: the CLI holds the gate, not the prompt.
-2. **Propose.** It writes `.orka/jobs/<id>/approach.md`, the agreement Olaf approves: a few lines, one labelled field each.
+1. **Plan.** The orchestrator prompt gets a DIRECTION GATE block. It reads what it needs and may start research workers (names starting with `research`). `0xagent worker` refuses builders and the verifier until the approach is approved: the CLI holds the gate, not the prompt.
+2. **Propose.** It writes `.0xagent/jobs/<id>/approach.md`, the agreement Olaf approves: a few lines, one labelled field each.
    - **Outcome:** what Olaf can do afterwards.
    - **Scope:** the files or areas that change, and what is out of scope.
    - **Boundaries:** the principles to keep, each with its reason, and what counts as failure.
@@ -27,21 +27,21 @@ Jobs filed before the gate existed have no `job.gate` and run ungated.
 
    A field is a `Proof:` line, a `- Proof:` bullet, `**Proof:**` or a `## Proof` heading; its value runs to the next field. The same four fields work for a code repo and a visual one.
 
-   Then it runs `orka propose <id>`. A missing field is a warning on stderr, not a refusal, so a job planned on the older What / How / Files / Risks template still proposes. The job goes to `awaiting-direction`, decisions.tsv gets a `gate` row, and the webhook (`.orka/secrets/finish-webhook.env`, if present) gets one POST:
+   Then it runs `0xagent propose <id>`. A missing field is a warning on stderr, not a refusal, so a job planned on the older What / How / Files / Risks template still proposes. The job goes to `awaiting-direction`, decisions.tsv gets a `gate` row, and the webhook (`.0xagent/secrets/finish-webhook.env`, if present) gets one POST:
    ```json
-   {"kind":"awaiting-direction","job":"<id>","title":"...","status":"awaiting-direction","branch":"orka/<id>","approach":"<approach.md, up to 2000 chars>","question":"Direction for \"...\"? Approve: orka approve <id>. Revise: orka steer <id> \"<what to change>\"."}
+   {"kind":"awaiting-direction","job":"<id>","title":"...","status":"awaiting-direction","branch":"0xagent/<id>","approach":"<approach.md, up to 2000 chars>","question":"Direction for \"...\"? Approve: 0xagent approve <id>. Revise: 0xagent steer <id> \"<what to change>\"."}
    ```
    The needs-input watcher stays quiet while the job waits, so there is no second "idle" ping.
 3. **Decide.**
-   - `orka approve <id> ["note"]` prompts the orchestrator `Direction approved by Olaf[: note]. Build it now...`, sets the job back to `running` and unlocks builders.
+   - `0xagent approve <id> ["note"]` prompts the orchestrator `Direction approved by Olaf[: note]. Build it now...`, sets the job back to `running` and unlocks builders.
      - It also copies the Proof lines (up to 12) from approach.md into `job.proof`. The prompt repeats them and tells the orchestrator to put each one into the verifier `--task` with its proof.
-     - orka pastes them into every verifier brief as "Approved proof", so they reach the verifier even if the task leaves one out.
-     - The decisions row says how many were copied, and `orka status` shows `gate: approved <time>; N proof line(s) for the verifier`.
-   - `orka steer <id> "what to change"` sends the revision. The job goes back to `running` (state `revising`, builders still refused); the orchestrator updates approach.md and runs `orka propose` again (proposal 2, another POST).
-   - `orka stop <id>` ends it. `orka done` is refused while the job waits.
+     - 0xagent pastes them into every verifier brief as "Approved proof", so they reach the verifier even if the task leaves one out.
+     - The decisions row says how many were copied, and `0xagent status` shows `gate: approved <time>; N proof line(s) for the verifier`.
+   - `0xagent steer <id> "what to change"` sends the revision. The job goes back to `running` (state `revising`, builders still refused); the orchestrator updates approach.md and runs `0xagent propose` again (proposal 2, another POST).
+   - `0xagent stop <id>` ends it. `0xagent done` is refused while the job waits.
 
-`orka status <id>` shows `gate: on, planning`, `gate: awaiting direction since <time> (proposal N)` plus the approach, `gate: approved <time>`, or `gate: off (<reason>)`.
+`0xagent status <id>` shows `gate: on, planning`, `gate: awaiting direction since <time> (proposal N)` plus the approach, `gate: approved <time>`, or `gate: off (<reason>)`.
 
 ## Naming
 
-`orka approve` is dispatched on status: on a job in `awaiting-direction` it approves the plan (this page); on a job in `review` it signs off the finished result ([review.md](review.md)); on any other job it exits 1 and names both. Approve-and-lock of paths (`orka approve <id> <paths...>` in the poteto and retro notes) is not built; if it is, it needs another verb, such as `orka lock`.
+`0xagent approve` is dispatched on status: on a job in `awaiting-direction` it approves the plan (this page); on a job in `review` it signs off the finished result ([review.md](review.md)); on any other job it exits 1 and names both. Approve-and-lock of paths (`0xagent approve <id> <paths...>` in the poteto and retro notes) is not built; if it is, it needs another verb, such as `0xagent lock`.

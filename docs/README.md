@@ -1,23 +1,23 @@
-# orka docs
+# 0xagent docs
 
 - [commands.md](commands.md): every command and flag, in detail
 - [models.md](models.md): model aliases, defaults, the verifier model, Pi jobs
-- [specs.md](specs.md): committed feature specs, `orka spec init`, `orka new --spec`
-- [autonomy.md](autonomy.md): L0-L3 per repo, the guard hooks, `orka push`, `orka land`, `orka chain`
-- [gate.md](gate.md): the direction gate, `orka propose`, `orka approve`, `--no-gate`
-- [review.md](review.md): review and sign-off, `orka review`, `orka approve` on a finished result, when `orka done` is refused
-- [workers.md](workers.md): the harness-sent finish wake and the steer inbox (`orka steer --to`, hooks, watcher)
-- [doctor.md](doctor.md): `orka doctor`, the verifier's `blocked` verdict, what runs on a pane that does not start
-- [verify.md](verify.md): `orka verify` and `orka.verify.json`
+- [specs.md](specs.md): committed feature specs, `0xagent spec init`, `0xagent new --spec`
+- [autonomy.md](autonomy.md): L0-L3 per repo, the guard hooks, `0xagent push`, `0xagent land`, `0xagent chain`
+- [gate.md](gate.md): the direction gate, `0xagent propose`, `0xagent approve`, `--no-gate`
+- [review.md](review.md): review and sign-off, `0xagent review`, `0xagent approve` on a finished result, when `0xagent done` is refused
+- [workers.md](workers.md): the harness-sent finish wake and the steer inbox (`0xagent steer --to`, hooks, watcher)
+- [doctor.md](doctor.md): `0xagent doctor`, the verifier's `blocked` verdict, what runs on a pane that does not start
+- [verify.md](verify.md): `0xagent verify` and `0xagent.verify.json`
 - [gates.md](gates.md): static gates before every verifier round, base comparison, acceptance by gate
 - [verifier.md](verifier.md): the verifier worker, rounds, stall, strategy, patch-id guard
-- [feature-map.md](feature-map.md): `orka.features.md`, Keep in mind from builders, Stale entries
-- [webhooks.md](webhooks.md): the finish wake and `orka webhook`
+- [feature-map.md](feature-map.md): `0xagent.features.md`, Keep in mind from builders, Stale entries
+- [webhooks.md](webhooks.md): the finish wake and `0xagent webhook`
 - [needs-input.md](needs-input.md): the needs-input watcher
-- [follow-up.md](follow-up.md): follow-up rounds with `orka steer`
+- [follow-up.md](follow-up.md): follow-up rounds with `0xagent steer`
 - [cleanup.md](cleanup.md): what is freed when, browser processes, done-job worktrees, shared node_modules, memory guard
 - [ports.md](ports.md): per-job ports
 - [layout.md](layout.md): files on disk, and trust
-- [backends.md](backends.md): herdr or hc (herdr-core, what the Herdr desktop app shows), `ORKA_BACKEND`
+- [backends.md](backends.md): herdr or hc (herdr-core, what the Herdr desktop app shows), `OXAGENT_BACKEND`
 - [diagrams.md](diagrams.md): the README step diagrams, their sources and how to re-render them
-- [rename.md](rename.md): orca to orka, the `orca` alias and what stays backwards compatible
+- [rename.md](rename.md): orka to 0xagent (2026-12-11), a hard cut, and how to move an old repo over

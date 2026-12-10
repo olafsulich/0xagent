@@ -1,15 +1,15 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>orka-readme-5-gates</title>
+<title>0xagent-readme-5-gates</title>
 <script type="module">
 import { Clip } from '/engine/index.js';
 
-// Step 5: before every verifier round orka runs the repo's static gates. A red gate that also fails on the base commit is only a warning; one that fails only on the branch blocks and goes back to the builder.
+// Step 5: before every verifier round 0xagent runs the repo's static gates. A red gate that also fails on the base commit is only a warning; one that fails only on the branch blocks and goes back to the builder.
 const clip = await Clip.create({ duration: 5, skin: 'dark' });
 const B = clip.beat({ build: 0.3, legend: 3.4 });
 
-const start = clip.node({ x: 140, y: 300, name: 'orka worker', sub: '--role verifier', shape: 'pill', type: 'store', minW: 150 });
+const start = clip.node({ x: 140, y: 300, name: '0xagent worker', sub: '--role verifier', shape: 'pill', type: 'store', minW: 150 });
 const gates = clip.node({ x: 420, y: 300, name: 'Static gates', sub: 'lint · typecheck · test', type: 'focal', tag: 'cli', minW: 190 });
 const q1 = clip.node({ x: 680, y: 300, name: 'Green?', shape: 'diamond', minW: 100 });
 const ver = clip.node({ x: 960, y: 300, name: 'Verifier', sub: 'step 6', shape: 'pill', type: 'store', minW: 130 });
@@ -26,7 +26,7 @@ const a6 = clip.arrow(warn, ver, { from: 'top', to: 'bottom', label: 'not blocki
 const a7 = clip.arrow(q2, back, { kind: 'accent', dashed: true, label: 'no: blocks' });
 
 const legend = clip.legend([
-  { shape: 'pill', label: 'Start / next step' }, { node: 'focal', label: 'orka CLI' }, { shape: 'diamond', label: 'Decision' },
+  { shape: 'pill', label: 'Start / next step' }, { node: 'focal', label: '0xagent CLI' }, { shape: 'diamond', label: 'Decision' },
   { arrow: 'accent', label: 'Pass' }, { arrow: 'accent', dashed: true, label: 'Block' },
 ]);
 

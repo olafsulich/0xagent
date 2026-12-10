@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<title>orka-readme-6-verifier</title>
+<title>0xagent-readme-6-verifier</title>
 <script type="module">
 import { Clip } from '/engine/index.js';
 
@@ -10,13 +10,13 @@ const clip = await Clip.create({ duration: 5.5, skin: 'dark' });
 const B = clip.beat({ build: 0.3, legend: 4 });
 
 const ver = clip.node({ x: 150, y: 300, name: 'Verifier', sub: 'fresh · round N', type: 'focal', tag: 'verify', minW: 140 });
-const checks = clip.node({ x: 420, y: 300, name: 'Checks', sub: 'orka verify · tests\nagent-browser', minW: 170 });
+const checks = clip.node({ x: 420, y: 300, name: 'Checks', sub: '0xagent verify · tests\nagent-browser', minW: 170 });
 const res = clip.node({ x: 700, y: 300, name: 'verifier.json', sub: 'failures · warnings', type: 'store', minW: 170 });
 const verdict = clip.node({ x: 960, y: 300, name: 'Verdict', shape: 'diamond', minW: 100 });
 const pass = clip.node({ x: 1180, y: 300, name: 'Review', sub: 'step 7', shape: 'pill', type: 'store', minW: 110 });
 const orch = clip.node({ x: 960, y: 490, name: 'Orchestrator', sub: 'routes evidence', tag: 'opus', minW: 150 });
 const build = clip.node({ x: 700, y: 490, name: 'Builder', sub: 'fixes its files', tag: 'sonnet', minW: 140 });
-const strat = clip.node({ x: 960, y: 650, name: 'orka strategy', sub: 'same fail twice', type: 'optional', tag: 'stall', minW: 160 });
+const strat = clip.node({ x: 960, y: 650, name: '0xagent strategy', sub: 'same fail twice', type: 'optional', tag: 'stall', minW: 160 });
 
 const a1 = clip.arrow(ver, checks, { kind: 'accent', label: 'runs' });
 const a2 = clip.arrow(checks, res, { kind: 'accent' });

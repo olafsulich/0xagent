@@ -13,19 +13,9 @@ test("README stays short outside tables", () => {
   assert.ok(prose.length <= 120, `README has ${prose.length} non-table lines`);
 });
 
-test("README sections: install, quickstart, how it works, commands", () => {
+test("README sections: the factory vision, what runs today, the roadmap", () => {
   const h2 = lines.filter((l) => l.startsWith("## "));
-  assert.deepEqual(h2, ["## Install", "## Quickstart", "## How it works", "## Commands and config"]);
-});
-
-test("How it works: eight numbered steps, each with its diagram and a docs link", () => {
-  const steps = readme.split(/^### /m).slice(1);
-  assert.equal(steps.length, 8);
-  steps.forEach((step, i) => {
-    assert.ok(step.startsWith(`${i + 1}. `), `step ${i + 1} heading: ${step.split("\n")[0]}`);
-    assert.match(step, new RegExp(`!\\[[^\\]]+\\]\\(docs/img/readme/${i + 1}-[a-z]+\\.png\\)`), `step ${i + 1} has no diagram`);
-    assert.match(step, /^Docs: \[[a-z-]+\.md\]\(docs\//m, `step ${i + 1} has no docs link`);
-  });
+  assert.deepEqual(h2, ["## The idea", "## How a task flows", "## Workers and templates", "## When you are asked", "## Adapters", "## Per project", "## What runs today", "## Roadmap"]);
 });
 
 test("every README diagram has its source", () => {
@@ -34,8 +24,9 @@ test("every README diagram has its source", () => {
   }
 });
 
-test("README footer credits limen and pstack", () => {
-  assert.match(readme, /Inspired by \[limen\]\(https:\/\/github\.com\/overment\/limen\) and \[pstack\]\(https:\/\/github\.com\/cursor\/plugins\/tree\/main\/pstack\)/);
+test("README credits limen and MEGA", () => {
+  assert.match(readme, /limen/i);
+  assert.match(readme, /MEGA/);
 });
 
 test("README relative links and images resolve", () => {
@@ -48,9 +39,9 @@ test("README relative links and images resolve", () => {
   }
 });
 
-test("README has no task table or backlog", () => {
+test("README has no task table or backlog (the roadmap is phases, not tasks)", () => {
   assert.ok(!/\|\s*\[?\d{2}\]?\s*\(?[^|]*\.md/.test(readme), "task row found");
-  assert.ok(!/^#+\s*(backlog|roadmap|tasks)\b/im.test(readme));
+  assert.ok(!/^#+\s*(backlog|tasks)\b/im.test(readme));
   assert.ok(!/\|\s*(todo|done)\s*\|/i.test(readme));
 });
 

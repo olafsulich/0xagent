@@ -1,123 +1,106 @@
-# Orka
+<p align="center"><img src="docs/img/brand/0xagent.svg" alt="0xagent" width="240"></p>
 
-<img width="1900" height="1059" alt="Screenshot 2026-10-25 at 14 41 32" src="https://github.com/user-attachments/assets/f7b904eb-a74c-4e15-881b-8f995076943d" />
+**0xagent is a software factory for one person.** You talk to one agent. It hands work to 0xagent, which plans it, builds it with a team of agents, gets it proven and reviewed, and opens a PR. You hear back only when a decision is yours.
 
-Orka runs agent jobs in one git repo. You file a task. `orka run` checks out a linked worktree on its own branch and starts an orchestrator agent in a herdr-core terminal, which the Herdr desktop app shows. The orchestrator is thin: it communicates, delegates and tracks, and never edits product files. It splits the work across builder agents, and a fresh verifier checks the result. The CLI enforces the rules: who may start, when a check blocks, and when a job is done. By default nothing is marked done or merged without your sign-off. Node ESM, zero dependencies.
+> **Status:** this README describes where 0xagent is going. The design is in [docs/design/factory.md](docs/design/factory.md). Every section below says what runs today and what is planned.
 
-## Install
+## The idea
 
-Needs Node 22+, git, herdr-core (`hc`, with `herdr-core serve` running) and Claude Code (or Pi 1.1.0+). `agent-browser` is optional and needed only for browser checks. The old herdr TUI is deprecated: `ORKA_BACKEND=herdr` still uses it ([backends.md](docs/backends.md)).
+- **One conversation.** You talk to a single agent, e.g. Grok Bot by voice or a T3 Code session. Behind it, 0xagent runs as many agents as the work needs, each in its own session. You can open any session to look at it, but you rarely need to.
+- **Your attention is the scarce resource.** Agents spend time freely and spend your attention carefully. A worker finishing, a failed check or a retry never reaches you. A product decision that only you can make does.
+- **Outcomes with proof.** Work starts from an agreement: scope, outcome, boundaries and proof. A task is done when its PR is merged, not when an agent says it is.
+- **Everything is swappable.** Where you talk, where agents run, which models they use and where tasks live are all adapters. One project can run on T3 with Codex as the verifier, another on Herdr with Pi.
 
-```bash
-git clone https://github.com/olafsulich/orka.git && cd orka
-npm run install-bin                           # or: bash scripts/install.sh [dir]; links orka + orca alias into ~/bin
-orka doctor                                   # lists anything missing, with the fix
+## How a task flows
+
+```
+you ─► front door ─► intake ─► [plan] ─► build ─► verify ─► PR ─► [review] ─► merge = done
+       Grok Bot,     agreement   lab when   team of   evidence   forge  separate     by risk
+       T3, CLI       complete?   it isn't   Workers   + not run         reviewer     tier
 ```
 
-## Quickstart
+1. **You describe what you want.** The front-door agent talks it through with you, then files a task.
+2. **The task lead checks the agreement.** If the task already has scope, outcome, boundaries and proof, the lead builds. A new feature usually doesn't, so the lead plans first.
+3. **Planning happens in the background.** Researchers explore, a planner writes a short agreement and, when a picture helps, a **lab**: an interactive HTML page of the plan. You get one ask: the link and 2 or 3 decisions, each with a recommended option. You answer "1b, 2a is fine" and the plan becomes tasks.
+4. **Builders work in parallel** on disjoint, claimed paths. A **verifier** on a different model proves each acceptance line with evidence from the project's own tools (tests, agent-browser, lint) and lists what it did not run. 0xagent itself runs no tests.
+5. **A PR opens with the aggregated report:** what changed, what was proven and how, what was not run, and what needs a decision.
+6. **The risk tier decides the rest:**
+
+| Tier | Example | Plan | Reviewer | Merge |
+|---|---|---|---|---|
+| composes | a small fix that uses what exists | no | no | automatic on green CI |
+| extends | changes existing behaviour | if the agreement is incomplete | yes | you, or automatic after review (per project) |
+| one-way door | migrations, auth, payments, set by path rules | always | yes | always you |
+
+## Workers and templates
+
+Every agent is a **Worker** started from a **Template**: lead, researcher, planner, builder, verifier, reviewer. A template is a short markdown file: a header that says what the Worker can and cannot do and which model class it uses (`strong`, `fast`, `independent`), and a body of a few rules. A parent can narrow its child's template at spawn, never widen it. Prompts are layered (principles, template, the project's `AGENTS.md`, the handoff), each layer has a word cap, and `0xagent template show` prints the assembled prompt.
+
+**The lead picks the team's shape per task** and records why:
+
+| Shape | Use for |
+|---|---|
+| Subagent | one question out, one report back |
+| Hierarchy | a feature across areas, up to 3 levels deep |
+| Team | Workers that must agree on an interface |
+| Swarm | a queue of independent low-risk tasks |
+
+Every Worker is a **separate session** that 0xagent starts and tracks. 0xagent never uses a harness's built-in subagents, because they are invisible to it: no record, no claim, no attention routing.
+
+## When you are asked
+
+Every event goes through an attention router:
+
+1. **Rules decide what must reach you:** one-way-door merges, credentials, irreversible actions, conflicting acceptance, changes to the vision or an accepted ADR.
+2. **A fast decision model (Jev) judges the rest** against what the project has already decided and against your `focus.md`. If the question is already answered or cheap to undo, the lead decides, and the decision shows up in your digest under "decided for you".
+3. **Code routes the result:** ask now, add to the digest, or log only.
+
+Agents reach you only through `0xagent ask` (a decision) and `0xagent tell` (an outcome). Each ask is one short decision page with numbered options and a recommendation. Several front doors can serve one project: an answer from any of them resolves the ask everywhere, and delivery follows the one you used last.
+
+## Adapters
+
+| Port | Adapters |
+|---|---|
+| Front door | T3 Code session, Grok Bot (webhook + CLI), CLI |
+| Runtime and harness | T3 (any provider it supports: Claude, Codex, ...), Herdr (Pi, or Claude Code directly), headless |
+| Task source | local `tasks/` files (default), your own script, GitHub issues, Linear |
+| Forge | GitHub (PRs, CI status, review events) |
+
+**Tasks are not 0xagent state.** 0xagent holds a reference such as `tasks/0062` or `gh:owner/repo#91` and makes six calls on it: get, start, comment, finish, list and create. Local task files are updated straight on `main`, and remote ones through their API, at the moment something happens.
+
+## Per project
+
+Each repo commits a `0xagent.json` (comments allowed): the runtime, model classes per runtime, the task source, the verification tools agents may use, the path rules for one-way doors, and the merge rule per tier. The user config in `~/.config/0xagent/` holds what belongs to you: your front doors, `focus.md`, keys, and model overrides for when a subscription limit hits. Local run state lives in `.0xagent/` and is gitignored.
+
+## What runs today
+
+The current CLI is the job runner formerly called orka, renamed to 0xagent with no compatibility layer ([docs/rename.md](docs/rename.md)). It does the following today:
+- It runs one job per git worktree with a thin orchestrator that never edits product files, builders, and a fresh verifier per round.
+- It sends a direction gate and a sign-off to your front door.
+- It runs on hc (Herdr), T3 or herdr, with Claude Code or Pi.
+- It enforces write guards for the orchestrator and the verifier, a checks ratchet, and static gates compared with the base commit.
+- It cleans up worktrees, browsers and panes when a job ends.
+
+Every command and flag: [docs/commands.md](docs/commands.md). All docs: [docs/](docs/README.md).
 
 ```bash
-cd ~/projects/my-app
-claude                     # once per repo: answer "Yes, I trust this folder", then /exit
-orka init                  # marks the repo, gitignores .orka/
-id=$(orka new --title "Fix footer year" --goal "The footer shows 2025; show the current year. Done when npm test passes.")
-orka run "$id"             # worktree, branch orka/<id>, orchestrator pane
-orka status "$id"          # any time
-orka approve "$id"         # when it asks for your sign-off
-git merge "orka/$id"       # orka never merges for you (unless the repo is at L3)
+git clone https://github.com/olafsulich/0xagent.git && cd 0xagent
+npm run install-bin          # links 0xagent into ~/bin
+0xagent doctor               # lists anything missing, with the fix
+cd ~/projects/my-app && 0xagent init
+id=$(0xagent new --title "Fix footer year" --goal "The footer shows 2025; show the current year. Done when npm test passes.")
+0xagent run "$id"
 ```
 
-A title that starts with "Fix" skips the direction gate (step 3). A new feature stops there first, so you can approve the plan.
+Needs Node 22+, git, and Claude Code or Pi. On Herdr it also needs `hc`, and on T3 a running T3 server.
 
-## How it works
+## Roadmap
 
-### 1. File the task
-
-![orka new writes a queued job record from a goal or a committed spec](docs/img/readme/1-file.png)
-
-`orka new` writes a job record under `.orka/jobs/` with status `queued`. The task comes from `--title` and `--goal`, or from a committed spec (`orka spec init`, then `orka new --spec`). Flags choose the agent kind, the models, the playbook, and whether the gate runs.
-Docs: [commands.md](docs/commands.md), [specs.md](docs/specs.md), [models.md](docs/models.md).
-
-### 2. Start the orchestrator
-
-![orka run opens a Herdr workspace and starts the orchestrator in the job's worktree; a watcher runs beside it](docs/img/readme/2-run.png)
-
-`orka run <id>` creates the branch `orka/<id>` in a linked worktree under `.orka/worktrees/<id>`. It starts the orchestrator in a herdr-core terminal (default `opus`), with each worker as its child, so the job shows up in the Herdr app. It also starts a watcher, which delivers wakes, pings you when the orchestrator is stuck on a question, and hands a pane off to a fresh agent when its context fills up. The orchestrator pane has a write guard that refuses file edits inside the worktree ([autonomy.md](docs/autonomy.md#orchestrator-guard)).
-Docs: [layout.md](docs/layout.md), [needs-input.md](docs/needs-input.md), [handoff.md](docs/handoff.md), [ports.md](docs/ports.md).
-
-### 3. Agree on the approach
-
-![The orchestrator writes approach.md and runs orka propose; builders stay locked until you approve, a steer sends it back](docs/img/readme/3-gate.png)
-
-For a new feature, the orchestrator plans before anything is built. It may start read-only research workers. Then it writes `approach.md` and runs `orka propose`, which sends you a webhook. `orka worker` refuses builders until you run `orka approve <id>`. `orka steer <id> "..."` sends the plan back for revision. Fixes, the other playbooks (bug-fix, investigation, hillclimb) and `--no-gate` skip this step.
-Docs: [gate.md](docs/gate.md).
-
-### 4. Builders work in parallel
-
-![The orchestrator starts one builder per task in the shared worktree; orka sends a bounded wake when each one finishes](docs/img/readme/4-workers.png)
-
-The orchestrator starts one builder per task with `orka worker` (default `sonnet`). All builders share the job's worktree, so their tasks must stay off each other's files. A builder only writes `results/<name>.json` and a note. When its turn ends, orka (not the agent) wakes the orchestrator with a bounded summary. `orka steer --to <worker>` reaches a builder between its tool calls.
-Docs: [workers.md](docs/workers.md), [handoff.md](docs/handoff.md).
-
-### 5. Static gates
-
-![Before a verifier round orka runs lint, typecheck and tests; a failure that also fails on the base commit is a warning, otherwise it blocks](docs/img/readme/5-gates.png)
-
-Before each verifier round, `orka worker --role verifier` runs the repo's cheap checks itself: lint, typecheck, check and test, or the list in `.orka/config.json`. If a gate fails, orka reruns it on the base commit. A gate that fails there too is a pre-existing warning. A gate that fails only on the branch blocks: no verifier starts, and the log goes back to the builder.
-Docs: [gates.md](docs/gates.md).
-
-### 6. Verifier rounds
-
-![A fresh verifier runs the checks and writes a verdict; a fail routes evidence back to the builder, a repeated fail forces a strategy change](docs/img/readme/6-verifier.png)
-
-One verifier starts with a fresh context. It runs `orka verify`, the project's checks and targeted `agent-browser` checks, and writes a verdict. It never edits product code. On `fail`, the orchestrator routes each blocking failure, with its evidence, to the builder that owns it, then starts the next round. If the same check fails two rounds in a row, or `--stall-after N` (default 3) fail rounds follow each other whatever the checks, that is a stall, and the orchestrator must change strategy (`orka strategy`).
-Docs: [verifier.md](docs/verifier.md), [verify.md](docs/verify.md), [doctor.md](docs/doctor.md).
-
-### 7. Review and sign-off
-
-![After a pass the orchestrator writes summary.txt and runs orka review; you approve or steer](docs/img/readme/7-review.png)
-
-A pass does not finish the job. The orchestrator writes `summary.txt` from the diff and runs `orka review`, which sends you a webhook. Look at the branch. `orka approve <id>` signs off, and the orchestrator runs `orka done`. `orka steer <id> "..."` asks for changes, and the job goes back through the workers and the verifier.
-Docs: [review.md](docs/review.md), [follow-up.md](docs/follow-up.md).
-
-### 8. Done, cleanup and merge
-
-![orka done sends the finish wake, frees the job's resources and keeps the branch; you merge it, or orka land does at L3](docs/img/readme/8-done.png)
-
-`orka done` refuses without your sign-off. With it, `orka done` sends the finish wake once and closes this job's browsers, dev servers and worker panes. It removes the worktree and keeps the branch. At the default level (L1) you merge `orka/<id>` yourself. At L2 `orka push --pr` opens a PR, and at L3 `orka land` merges, tests and pushes. `orka done` and `orka stop` close the orchestrator pane last; `orka cleanup --check` reports panes left behind ([docs/pane-hygiene.md](docs/pane-hygiene.md)).
-Docs: [cleanup.md](docs/cleanup.md), [pane-hygiene.md](docs/pane-hygiene.md), [webhooks.md](docs/webhooks.md), [autonomy.md](docs/autonomy.md).
-
-## Commands and config
-
-| Command | What it does |
-| --- | --- |
-| `orka init` | mark the repo, gitignore `.orka/` |
-| `orka new` / `spec init` | file a job / scaffold a committed spec |
-| `orka run <id>` | worktree, pane, orchestrator, watcher |
-| `orka worker` | start a builder, or a verifier round (gates first) |
-| `orka status` / `digest` | show a job / a capped snapshot |
-| `orka steer <id> [--to <worker>] "msg"` | message the orchestrator or a worker; a follow-up round on a finished job |
-| `orka propose` / `review` | orchestrator: wait for your direction / your sign-off |
-| `orka approve <id>` | approve the plan, or sign off the result |
-| `orka done` / `stop` | end a job (`done` needs your sign-off, or `--give-up`) |
-| `orka resume <id>` | reattach the orchestrator of a job whose pane is gone |
-| `orka strategy` / `log` | record a strategy change / a decision |
-| `orka verify <id>` | browser checks from `orka.verify.json` |
-| `orka reap` / `cleanup` | free a worker's browsers / sweep finished jobs |
-| `orka doctor` | environment check, with a fix per problem |
-| `orka autonomy`, `push`, `land`, `chain` | per-repo level L0-L3, push and PR, merge into main, run a queue |
-| `orka watch` / `handoff` / `webhook` | watcher (started by `run`), context handoff, finish POST |
-
-| Config | Purpose |
-| --- | --- |
-| `.orka/config.json` | per repo: `gates`, `verify`, `verifierModel`, `staleAfter`, `memoryGuard`, `handoff`, `worktreeSetup` |
-| `~/.config/orka/config.json` | autonomy level per repo (default L1) |
-| `.orka/secrets/finish-webhook.env` | `WEBHOOK_URL`, `WEBHOOK_KEY`; the default for jobs with no wake; no file, no webhooks |
-| `~/.config/<bot>-finish-wake.env` | same keys; one job's webhooks with `orka new --wake <bot>`, `--wake-file <path>` or `ORKA_WAKE` ([webhooks.md](docs/webhooks.md)) |
-| `orka.verify.json` | browser checks at the worktree root; commit it |
-
-Every flag: [commands.md](docs/commands.md). All docs: [docs/](docs/README.md). Diagram sources: [diagrams.md](docs/diagrams.md).
+1. **Core + T3 + local tasks:** templates and prompt layers, separate sessions only, the lead → builders → verifier → PR flow, merge by tier, rules-only attention, resource cleanup per run.
+2. **Review + Grok Bot:** a reviewer on every 0xagent PR, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode.
+3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources.
+4. **Self-improvement:** a weekly audit of where time and rounds went, and repeated review findings proposed as house rules.
 
 ---
 
-Inspired by [limen](https://github.com/overment/limen) and [pstack](https://github.com/cursor/plugins/tree/main/pstack).
+Built on ideas from the MEGA course, [limen](https://github.com/overment/limen) and [pstack](https://github.com/cursor/plugins/tree/main/pstack).

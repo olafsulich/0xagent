@@ -5,3 +5,6 @@ node_modules/
 .orca/
 # orka: job state, worktrees, and secrets (.orca/ above is the pre-rename name; this repo still uses it)
 .orka/
+
+# 0xagent: local run state
+.0xagent/

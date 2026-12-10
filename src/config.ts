@@ -1,0 +1,129 @@
+// Paths and configuration: the repo's committed 0xagent.json, the user's ~/.config/0xagent/config.json,
+// and model resolution per runtime (docs/design/factory.md §8).
+import { execFileSync } from "node:child_process";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { readJsonc } from "./fsx.ts";
+
+export const NAME = "0xagent";
+export const STATE_DIR = ".0xagent";
+export const PROJECT_CONFIG = "0xagent.json";
+export const ENV_PREFIX = "OXAGENT_";
+
+export const env = (key: string, source: NodeJS.ProcessEnv = process.env): string | undefined => source[`${ENV_PREFIX}${key}`];
+
+export function repoRoot(cwd: string = process.cwd()): string {
+  try {
+    return execFileSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    throw new Error(`${cwd} is not inside a git repo`);
+  }
+}
+
+export const stateDir = (repo: string): string => join(repo, STATE_DIR);
+
+export function userConfigDir(source: NodeJS.ProcessEnv = process.env): string {
+  return env("CONFIG_DIR", source) ?? join(source.XDG_CONFIG_HOME || join(homedir(), ".config"), NAME);
+}
+
+export type Runtime = "t3" | "hc" | "headless";
+export type ModelClass = "strong" | "fast" | "independent";
+export const MODEL_CLASSES: ModelClass[] = ["strong", "fast", "independent"];
+export type Tier = "composes" | "extends" | "oneWayDoor";
+export type MergeRule = "auto" | "auto-after-review" | "human";
+
+export interface RuntimeModels { strong?: string; fast?: string; independent?: string; roles?: Record<string, string> }
+
+export interface ProjectConfig {
+  runtime: Runtime;
+  models: Partial<Record<Runtime, RuntimeModels>>;
+  tasks: { source: "files"; dir: string } | { source: "command"; command: string };
+  forge: "github" | "none";
+  tools: string[];
+  risk: { oneWayDoor: string[] };
+  merge: Record<Tier, MergeRule>;
+  maxDepth: number;
+  push: boolean;
+}
+
+export interface UserConfig {
+  doors?: string[];
+  models?: Partial<Record<Runtime, RuntimeModels>>;
+  focus?: string;
+  jev?: { keyFile?: string };
+}
+
+export const DEFAULTS: ProjectConfig = {
+  runtime: "t3",
+  models: {
+    t3: { strong: "claude/claude-opus-5-5", fast: "claude/claude-sonnet-5-5", independent: "codex/default" },
+    hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
+    headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
+  },
+  tasks: { source: "files", dir: "tasks" },
+  forge: "github",
+  tools: [],
+  risk: { oneWayDoor: [] },
+  merge: { composes: "auto", extends: "human", oneWayDoor: "human" },
+  maxDepth: 3,
+  push: false,
+};
+
+export interface Config { repo: string; project: ProjectConfig; user: UserConfig; projectFile: string; userFile: string }
+
+function mergeModels(...layers: (Partial<Record<Runtime, RuntimeModels>> | undefined)[]): Partial<Record<Runtime, RuntimeModels>> {
+  const out: Partial<Record<Runtime, RuntimeModels>> = {};
+  for (const layer of layers) {
+    for (const [rt, m] of Object.entries(layer ?? {}) as [Runtime, RuntimeModels][]) {
+      const prev = out[rt] ?? {};
+      out[rt] = { ...prev, ...m, roles: { ...(prev.roles ?? {}), ...(m.roles ?? {}) } };
+    }
+  }
+  return out;
+}
+
+export function validate(p: ProjectConfig, file: string): void {
+  const fail = (msg: string): never => { throw new Error(`${file}: ${msg}`); };
+  if (!["t3", "hc", "headless"].includes(p.runtime)) fail(`runtime must be t3, hc or headless, not ${JSON.stringify(p.runtime)}`);
+  if (p.merge.oneWayDoor !== "human") fail("merge.oneWayDoor is always \"human\"; it cannot be automatic");
+  for (const [tier, rule] of Object.entries(p.merge)) if (!["auto", "auto-after-review", "human"].includes(rule)) fail(`merge.${tier}: unknown rule ${JSON.stringify(rule)}`);
+  if (!Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 3) fail("maxDepth must be 1, 2 or 3");
+}
+
+export function loadConfig(repo: string, source: NodeJS.ProcessEnv = process.env): Config {
+  const projectFile = join(repo, PROJECT_CONFIG);
+  const userFile = join(userConfigDir(source), "config.json");
+  const raw = readJsonc<Partial<ProjectConfig>>(projectFile, {});
+  const user = readJsonc<UserConfig>(userFile, {});
+  const project: ProjectConfig = {
+    ...DEFAULTS,
+    ...raw,
+    merge: { ...DEFAULTS.merge, ...(raw.merge ?? {}) },
+    risk: { ...DEFAULTS.risk, ...(raw.risk ?? {}) },
+    models: mergeModels(DEFAULTS.models, raw.models, user.models),
+  };
+  validate(project, projectFile);
+  return { repo: resolve(repo), project, user, projectFile, userFile };
+}
+
+export interface ModelChoice { provider: string; model: string; source: string }
+
+export function parseModel(spec: string): { provider: string; model: string } {
+  const i = spec.indexOf("/");
+  if (i <= 0 || i === spec.length - 1) throw new Error(`model "${spec}" must be <provider>/<model>`);
+  return { provider: spec.slice(0, i), model: spec.slice(i + 1) };
+}
+
+// First match wins: the parent's class at spawn, a role pinned on this runtime, the template's
+// class on this runtime, the runtime's strong model.
+export function resolveModel(cfg: ProjectConfig, opts: { runtime?: Runtime; role: string; templateClass: ModelClass; parentClass?: ModelClass }): ModelChoice {
+  const runtime = opts.runtime ?? cfg.runtime;
+  const m = cfg.models[runtime] ?? {};
+  const pinned = m.roles?.[opts.role];
+  if (opts.parentClass && m[opts.parentClass]) return { ...parseModel(m[opts.parentClass] as string), source: `parent class ${opts.parentClass}` };
+  if (pinned) return { ...parseModel(pinned), source: `models.${runtime}.roles.${opts.role}` };
+  const byClass = m[opts.templateClass];
+  if (byClass) return { ...parseModel(byClass), source: `models.${runtime}.${opts.templateClass}` };
+  if (m.strong) return { ...parseModel(m.strong), source: `models.${runtime}.strong (fallback)` };
+  throw new Error(`no model configured for runtime ${runtime}`);
+}

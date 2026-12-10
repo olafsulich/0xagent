@@ -1,0 +1,222 @@
+// Task sources (docs/design/factory.md §4a). 0xagent never knows a task's format: it holds a ref and
+// makes six calls. Local task files are updated straight on main, at the moment something happens;
+// when that is not safe (main not checked out, the file has uncommitted edits) the update waits in
+// .0xagent/outbox/ and is retried, never forced.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, relative } from "node:path";
+import { stateDir } from "./config.ts";
+import type { ProjectConfig } from "./config.ts";
+import { parseHeaderDoc, readJson, withLock, writeJson } from "./fsx.ts";
+import { newId, now } from "./store.ts";
+
+export interface Task { ref: string; title: string; body: string; url: string; status: string }
+export interface Outcome { status: "done" | "failed"; summary: string; pr?: string }
+export interface Draft { title: string; body: string }
+
+export interface TaskSource {
+  get(ref: string): Task;
+  start(ref: string, runId: string): void;
+  comment(ref: string, text: string): void;
+  finish(ref: string, outcome: Outcome): void;
+  list(filter?: { status?: string }): Task[];
+  create(draft: Draft): string;
+}
+
+const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+// The primary worktree: where main is checked out, even when 0xagent runs inside a task worktree.
+export function mainWorktree(repo: string): string {
+  const first = git(repo, ["worktree", "list", "--porcelain"]).split("\n").find((l) => l.startsWith("worktree "));
+  return first ? first.slice("worktree ".length) : repo;
+}
+
+export function defaultBranch(repo: string): string {
+  try {
+    return git(repo, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).replace(/^origin\//, "");
+  } catch {
+    try { git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]); return "main"; } catch { return "master"; }
+  }
+}
+
+// ---- edits on a task file's text ----
+
+const today = (): string => now().slice(0, 10);
+
+export function setHeader(text: string, key: string, value: string): string {
+  const lines = text.split("\n");
+  const doc = parseHeaderDoc(text);
+  const idx = lines.findIndex((l) => l.startsWith(`${key}:`));
+  if (idx >= 0) { lines[idx] = `${key}: ${value}`; return lines.join("\n"); }
+  // Insert after the last existing header line.
+  const keys = Object.keys(doc.header);
+  const last = keys.length ? Math.max(...keys.map((k) => lines.findIndex((l) => l.startsWith(`${k}:`)))) : lines.findIndex((l) => l.startsWith("# "));
+  lines.splice(last + 1, 0, `${key}: ${value}`);
+  return lines.join("\n");
+}
+
+export function appendToSection(text: string, section: string, add: string): string {
+  const heading = `## ${section}`;
+  const lines = text.replace(/\s*$/, "").split("\n");
+  const start = lines.findIndex((l) => l.trim() === heading);
+  if (start < 0) return `${lines.join("\n")}\n\n${heading}\n\n${add.trim()}\n`;
+  let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  while (end > start + 1 && !lines[end - 1].trim()) end--;
+  lines.splice(end, 0, ...(end === start + 1 ? ["", add.trim()] : [add.trim()]));
+  return `${lines.join("\n")}\n`;
+}
+
+// ---- local files ----
+
+type Op = { ref: string; kind: "start"; runId: string } | { ref: string; kind: "comment"; text: string } | { ref: string; kind: "finish"; outcome: Outcome };
+
+export class LocalTasks implements TaskSource {
+  readonly main: string;
+  readonly dir: string;
+  readonly push: boolean;
+  readonly branch: string;
+
+  constructor(repo: string, dir: string, opts: { push?: boolean } = {}) {
+    this.main = mainWorktree(repo);
+    this.dir = dir;
+    this.push = opts.push ?? false;
+    this.branch = defaultBranch(this.main);
+  }
+
+  private abs(): string { return join(this.main, this.dir); }
+
+  // tasks/0062, 0062 or tasks/0062-some-slug.md all name tasks/0062-*.md.
+  fileOf(ref: string): string {
+    const id = basename(ref).replace(/\.md$/, "").match(/^(\d+)/)?.[1];
+    if (!id || !existsSync(this.abs())) throw new Error(`no task ${ref} in ${this.dir}/`);
+    const hit = readdirSync(this.abs()).find((f) => f.startsWith(`${id}-`) && f.endsWith(".md"));
+    if (!hit) throw new Error(`no task ${ref} in ${this.dir}/`);
+    return join(this.abs(), hit);
+  }
+
+  refOf(file: string): string { return `${this.dir}/${basename(file, ".md").match(/^(\d+)/)?.[1]}`; }
+
+  get(ref: string): Task {
+    const file = this.fileOf(ref);
+    const text = readFileSync(file, "utf8");
+    const doc = parseHeaderDoc(text);
+    return { ref: this.refOf(file), title: doc.title, body: text, url: relative(this.main, file), status: doc.header.Status ?? "" };
+  }
+
+  list(filter: { status?: string } = {}): Task[] {
+    if (!existsSync(this.abs())) return [];
+    return readdirSync(this.abs())
+      .filter((f) => /^\d+-.*\.md$/.test(f))
+      .sort()
+      .map((f) => this.get(`${this.dir}/${f}`))
+      .filter((t) => !filter.status || t.status === filter.status);
+  }
+
+  start(ref: string, runId: string): void { this.apply({ ref, kind: "start", runId }); }
+  comment(ref: string, text: string): void { this.apply({ ref, kind: "comment", text }); }
+  finish(ref: string, outcome: Outcome): void { this.apply({ ref, kind: "finish", outcome }); }
+
+  create(draft: Draft): string {
+    return withLock(join(stateDir(this.main), "locks", "main"), () => {
+      const ids = existsSync(this.abs()) ? readdirSync(this.abs()).map((f) => Number(f.match(/^(\d+)-/)?.[1] ?? 0)) : [];
+      const id = String(Math.max(0, ...ids) + 1).padStart(4, "0");
+      const slug = draft.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 6).join("-");
+      const file = join(this.abs(), `${id}-${slug}.md`);
+      const text = `# ${draft.title}\n\nStatus: draft\nCreated: ${today()}\nUpdated: ${today()}\n\n${draft.body.trim()}\n`;
+      this.commitFile(file, text, `tasks: ${id} draft`, true);
+      return `${this.dir}/${id}`;
+    });
+  }
+
+  private edit(text: string, op: Op): string {
+    if (op.kind === "start") return setHeader(setHeader(setHeader(text, "Status", "active"), "Owner", `0xagent:${op.runId}`), "Updated", today());
+    if (op.kind === "comment") return setHeader(appendToSection(text, "Notes", op.text), "Updated", today());
+    const o = op.outcome;
+    let t = setHeader(text, "Updated", today());
+    if (o.status === "done") t = appendToSection(setHeader(t, "Status", "done"), "Result", `${o.summary}${o.pr ? `\n\nPR: ${o.pr}` : ""}`);
+    else t = appendToSection(setHeader(setHeader(t, "Status", "blocked"), "Blocked", o.summary.split("\n")[0]), "Notes", `0xagent run failed: ${o.summary}`);
+    return t;
+  }
+
+  // Apply now if main is safe to commit to; otherwise queue it in the outbox.
+  apply(op: Op): void {
+    withLock(join(stateDir(this.main), "locks", "main"), () => {
+      const why = this.unsafe(op.ref);
+      if (why) { this.queue(op, why); return; }
+      const file = this.fileOf(op.ref);
+      this.commitFile(file, this.edit(readFileSync(file, "utf8"), op), `tasks: ${basename(file, ".md").slice(0, 4)} ${op.kind}`, false);
+    });
+  }
+
+  private unsafe(ref: string): string | null {
+    const head = git(this.main, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    if (head !== this.branch) return `the main checkout is on ${head}, not ${this.branch}`;
+    const file = this.fileOf(ref);
+    if (git(this.main, ["status", "--porcelain", "--", relative(this.main, file)])) return `${relative(this.main, file)} has uncommitted edits`;
+    return null;
+  }
+
+  private commitFile(file: string, text: string, message: string, isNew: boolean): void {
+    const rel = relative(this.main, file);
+    writeFileSync(file, text);
+    if (isNew) git(this.main, ["add", "--", rel]);
+    // `git commit -- <path>` commits only this path, whatever else is staged.
+    git(this.main, ["commit", "--quiet", "--no-verify", "-m", message, "--", rel]);
+    if (this.push) { try { git(this.main, ["push", "--quiet", "origin", this.branch]); } catch { /* the next push carries it */ } }
+  }
+
+  private outbox(): string { return join(stateDir(this.main), "outbox"); }
+
+  private queue(op: Op, why: string): void {
+    writeJson(join(this.outbox(), `${newId("o")}.json`), { op, why, queued: now() });
+  }
+
+  pending(): { file: string; op: Op; why: string }[] {
+    if (!existsSync(this.outbox())) return [];
+    return readdirSync(this.outbox()).filter((f) => f.endsWith(".json")).sort().map((f) => ({ file: join(this.outbox(), f), ...readJson<{ op: Op; why: string }>(join(this.outbox(), f), { op: { ref: "", kind: "comment", text: "" }, why: "" }) }));
+  }
+
+  // Retry queued updates in order; stop at the first one that is still unsafe, to keep the order.
+  flush(): { applied: number; waiting: number; why?: string } {
+    let applied = 0;
+    const items = this.pending();
+    for (const item of items) {
+      const why = withLock(join(stateDir(this.main), "locks", "main"), () => {
+        const w = this.unsafe(item.op.ref);
+        if (w) return w;
+        const file = this.fileOf(item.op.ref);
+        this.commitFile(file, this.edit(readFileSync(file, "utf8"), item.op), `tasks: ${basename(file, ".md").slice(0, 4)} ${item.op.kind}`, false);
+        rmSync(item.file);
+        return null;
+      });
+      if (why) return { applied, waiting: items.length - applied, why };
+      applied++;
+    }
+    return { applied, waiting: 0 };
+  }
+}
+
+// ---- a project's own script: `<command> <call> <json args>` prints JSON on stdout ----
+
+export class CommandTasks implements TaskSource {
+  readonly repo: string;
+  readonly command: string;
+  constructor(repo: string, command: string) { this.repo = repo; this.command = command; }
+  private call<T>(name: string, args: unknown): T {
+    const out = execFileSync("sh", ["-c", `${this.command} "$0" "$1"`, name, JSON.stringify(args)], { cwd: this.repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    return (out.trim() ? JSON.parse(out) : null) as T;
+  }
+  get(ref: string): Task { return this.call("get", { ref }); }
+  start(ref: string, runId: string): void { this.call("start", { ref, runId }); }
+  comment(ref: string, text: string): void { this.call("comment", { ref, text }); }
+  finish(ref: string, outcome: Outcome): void { this.call("finish", { ref, outcome }); }
+  list(filter: { status?: string } = {}): Task[] { return this.call("list", filter) ?? []; }
+  create(draft: Draft): string { return this.call<{ ref: string }>("create", draft).ref; }
+}
+
+export function taskSource(repo: string, cfg: ProjectConfig): TaskSource {
+  const t = cfg.tasks;
+  if (t.source === "command") return new CommandTasks(repo, t.command);
+  return new LocalTasks(repo, t.dir, { push: cfg.push });
+}

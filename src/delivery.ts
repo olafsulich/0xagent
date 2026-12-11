@@ -5,6 +5,8 @@
 // `~/.config/<name>-finish-wake.env` (WEBHOOK_URL, WEBHOOK_KEY), read at send time so no secret is
 // copied into state. The door that starts a task keeps that task's asks and outcomes, so two bots on
 // one repo each hear about their own tasks. Digest items are never pushed; `inbox --digest` reads them.
+import { shadowEvent } from "./jev.ts";
+import { loadConfig } from "./config.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -103,6 +105,8 @@ async function push(main: string, runtime: Runtime | null, door: Door, item: Inb
 export async function deliver(main: string, runtime: Runtime | null, item: Omit<InboxItem, "id" | "ts">): Promise<InboxItem> {
   const full: InboxItem = { id: newId("i"), ts: now(), ...item };
   appendJsonl(inboxFile(main), full);
+  // Jev in shadow mode: it records what it would have done with this message; the rules still decide.
+  if (full.kind !== "ask") await shadowEvent(main, loadConfig(main), { type: full.kind, text: full.text, taskRef: full.taskRef }, full.kind === "tell" ? "now" : "digest").catch(() => null);
   if (full.kind === "digest") return full;
   const door = doorFor(main, full.taskRef);
   if (!door) return full;

@@ -52,7 +52,7 @@ export interface UserConfig {
   doors?: (string | { name: string; webhook?: string; envFile?: string })[]; // webhook doors; a Grok Bot wake file needs no entry
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
-  jev?: { keyFile?: string };
+  jev?: { keyFile?: string; model?: string; mode?: "off" | "shadow"; threshold?: number }; // shadow mode only (§7)
 }
 
 export const DEFAULTS: ProjectConfig = {

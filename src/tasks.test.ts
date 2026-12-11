@@ -7,6 +7,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { appendToSection, LocalTasks, setHeader } from "./tasks.ts";
 import { git, scratchRepo, TASK } from "./testkit.ts";
+import { saveRun } from "./store.ts";
+import { parseOrigin } from "./cli.ts";
 
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]): string => execFileSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: process.env });
@@ -92,9 +94,16 @@ test("cli: ask copies the question to the task, answer resolves it once and copi
 test("cli: tell is one outcome message; a quiet scheduled result is only logged", () => {
   const repo = scratchRepo();
   assert.match(cli(repo, "tell", "PR merged", "--task", "tasks/0001"), /^now/);
-  assert.match(cli(repo, "tell", "nightly: nothing new", "--quiet"), /^log/);
+  // --quiet is honoured only for a task a schedule or an event started; a task Olaf started always reports
+  const lead = (ref: string, kind: "schedule" | "cli") => saveRun(repo, { id: `r-${ref.slice(-4)}`, template: "lead", role: "lead", modelClass: "strong", taskRef: ref, depth: 1, state: "working", claims: [], created: "x", updated: "x", stamp: { layers: [], runtime: "t3", provider: "p", model: "m", modelSource: "s", tool: "t", startedBy: { kind, name: "nightly" } } } as any);
+  lead("tasks/0002", "schedule");
+  lead("tasks/0003", "cli");
+  assert.match(cli(repo, "tell", "nightly: nothing new", "--quiet", "--task", "tasks/0002"), /^log/);
+  assert.match(cli(repo, "tell", "done, nothing new", "--quiet", "--task", "tasks/0003"), /^now/);
   const inbox = readFileSync(join(repo, ".0xagent/inbox.jsonl"), "utf8").trim().split("\n");
-  assert.equal(inbox.length, 1);
+  assert.equal(inbox.length, 2);
+  assert.deepEqual(parseOrigin("schedule:nightly"), { kind: "schedule", name: "nightly" });
+  assert.throws(() => parseOrigin("cron"), /schedule:<name>/);
 });
 
 test("branch mode: a filed task waits as a draft outside main and moves onto its branch at start", async () => {

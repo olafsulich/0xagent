@@ -7,7 +7,7 @@ import { loadConfig, MODEL_CLASSES, repoRoot, resolveModel, stateDir } from "./c
 import type { ModelClass, Runtime } from "./config.ts";
 import { appendJsonl } from "./fsx.ts";
 import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
-import type { Ask } from "./store.ts";
+import type { Ask, Starter } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
 import { defaultBranch, LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
 import { execFileSync } from "node:child_process";
@@ -18,6 +18,7 @@ import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
+import { shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
 import type { Forge } from "./forge.ts";
 import { openPr, TIERS } from "./pipeline.ts";
 import type { Tier } from "./config.ts";
@@ -43,6 +44,14 @@ export function parseArgs(argv: string[]): Args {
 }
 
 const flag = (a: Args, k: string): string | undefined => a.flags[k]?.at(-1);
+
+// `--origin schedule:<name>` or `event:<name>`: who started a task that Olaf did not (§7c).
+export function parseOrigin(v: string | undefined): Starter | null {
+  if (!v) return null;
+  const m = /^(schedule|event):(.+)$/.exec(v);
+  if (!m) throw new Error(`--origin ${v}: use schedule:<name> or event:<name>`);
+  return { kind: m[1] as "schedule" | "event", name: m[2] };
+}
 const bool = (a: Args, k: string): boolean => flag(a, k) === "true";
 
 const USAGE = `0xagent ${toolVersion()}
@@ -59,11 +68,13 @@ const USAGE = `0xagent ${toolVersion()}
   asks [--all]
   tell <text> [--task ref] [--quiet]
   events [--last n]
+  jev                                Jev's shadow calls: what it would have routed, against the rules and Olaf's answers
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
 
-  task start <ref> [--note text]     open the task's worktree and start its lead
-  task new <ref | "free text"> [--title t]   file a draft when given text, then start it
+  task start <ref> [--note text] [--origin schedule:<name>|event:<name>]
+                                     open the task's worktree and start its lead
+  task new <ref | "free text"> [--title t] [--origin ...]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
   finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
   pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
@@ -154,6 +165,7 @@ export async function main(argv: string[]): Promise<number> {
     if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
     if (sub === "start" || sub === "new") {
       const doorName = flag(a, "door");
+      const origin = parseOrigin(flag(a, "origin"));
       if (doorName && !callDoor && doorName !== "cli") throw new Error(`--door ${doorName}: no such door: add it to "doors" in the user config, or create ~/.config/${doorName}-finish-wake.env (WEBHOOK_URL, WEBHOOK_KEY)`);
       // `task new "<free text>"` files a draft first; `task new tasks/0062` is the same as start.
       let ref = rest[0] ?? "";
@@ -184,8 +196,9 @@ export async function main(argv: string[]): Promise<number> {
         `Task ${task.ref}: ${task.title}.`,
         `Read the whole task first: ${task.file ?? task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
         note ? `From Olaf: ${note}` : "",
+        origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
       ].filter(Boolean).join("\n");
-      const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: { kind: "cli", name: flag(a, "door") ?? "cli" } });
+      const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: origin ?? { kind: "cli", name: flag(a, "door") ?? "cli" } });
       if (run.state !== "failed") src.start(task.ref, run.id);
       watch();
       out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
@@ -290,6 +303,7 @@ export async function main(argv: string[]): Promise<number> {
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
     if (ask.route !== "log") await deliver(repo, ctx().runtime, { kind: ask.route === "now" ? "ask" : "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
+    await shadowQuestion(repo, cfg, ask).catch(() => null);
     out(json ? ask : `${ask.id} (${ask.route}: ${ask.routeWhy})`, json);
     return 0;
   }
@@ -318,9 +332,13 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "tell") {
     const text = [sub, ...rest].filter(Boolean).join(" ");
     const taskRef = flag(a, "task");
-    const routed = routeEvent("task.outcome", { quiet: bool(a, "quiet") });
+    // Only a task a schedule or an event started may end quietly; a task Olaf started always reports.
+    const started = taskRef ? listRuns(repo).filter((r) => r.taskRef === taskRef && r.depth === 1).at(-1)?.stamp.startedBy : undefined;
+    const quiet = bool(a, "quiet") && (started?.kind === "schedule" || started?.kind === "event");
+    const routed = routeEvent("task.outcome", { quiet });
     emit(repo, { type: "task.outcome", taskRef, data: { text, route: routed.route } });
     if (routed.route !== "log") await deliver(repo, ctx().runtime, { kind: routed.route === "now" ? "tell" : "digest", taskRef, runId: currentRunId(repo, flag(a, "run")) ?? undefined, text });
+    else await shadowEvent(repo, cfg, { type: "task.outcome", text, taskRef }, "log").catch(() => null);
     out(json ? routed : `${routed.route}: ${routed.why}`, json);
     return 0;
   }
@@ -339,6 +357,8 @@ export async function main(argv: string[]): Promise<number> {
     if (bool(a, "ack")) markDelivered(repo, items.map((i) => i.id), flag(a, "door") ?? "cli");
     return 0;
   }
+
+  if (cmd === "jev") { console.log(shadowReport(repo)); return 0; }
 
   if (cmd === "show-ask") { out(getAsk(repo, sub ?? ""), true); return 0; }
 

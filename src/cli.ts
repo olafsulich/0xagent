@@ -20,6 +20,7 @@ import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
 import { startTask } from "./start.ts";
+import { proposeRules, renderAudit, saveAudit } from "./audit.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
 import { jevSettings, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
 import { availableMb } from "./resources.ts";
@@ -78,6 +79,7 @@ const USAGE = `0xagent ${toolVersion()}
   tell <text> [--task ref] [--quiet] [--before-after "row|before|after"]... [--proof text] [--link url]...
                                      an outcome; with open asks or these flags it is a decision page
   events [--last n]
+  audit [--days 7] [--tell] [--propose]   where the time and rounds went; repeated review findings as proposals
   jev                                Jev's shadow calls: what it would have routed, against the rules and Olaf's answers
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
@@ -137,7 +139,7 @@ export async function main(argv: string[]): Promise<number> {
   // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
   // The door that starts a task keeps that task's asks and outcomes.
   // Delivery follows the door Olaf used last; plumbing and read-only lookups do not move it.
-  const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "jev", "outbox"]);
+  const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "jev", "outbox", "audit"]);
   const callDoor = !QUIET.has(cmd ?? "") ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
   if (callDoor) noteDoor(repo, callDoor);
   const cmdName = cfg.user.command ?? "0xagent";
@@ -376,6 +378,14 @@ export async function main(argv: string[]): Promise<number> {
     const settled = isPageId(sub ?? "") ? answerPage(repo, sub ?? "", rest.join(" "), door) : [answerAsk(repo, sub ?? "", rest.join(" "), door)];
     for (const ask of settled) {
       if (ask.taskRef) taskSource(repo, cfg.project).comment(ask.taskRef, `A (${ask.id}, ${ask.answeredBy}): ${ask.answer}`);
+      // An option with an action (an audit proposal) does it now: Olaf's answer is the second key.
+      const chosen = /^\s*([a-z0-9]+)\b/i.exec(ask.answer ?? "")?.[1]?.toLowerCase();
+      const act = chosen ? ask.actions?.[chosen] : undefined;
+      if (act?.createTask) {
+        const ref = taskSource(repo, cfg.project).create(act.createTask);
+        emit(repo, { type: "task.created", taskRef: ref, data: { from: ask.id, title: act.createTask.title } });
+        console.log(`${ask.id}: filed ${ref} (${act.createTask.title})`);
+      }
       // The run that asked hears the answer in its own session.
       if (ask.runId) {
         try {
@@ -450,6 +460,22 @@ export async function main(argv: string[]): Promise<number> {
     const s = swarmAdd(repo, refs, { max: flag(a, "max") ? Number(flag(a, "max")) : undefined, origin: parseOrigin(flag(a, "origin")) });
     watch();
     out(json ? s : `${s.queue.length} queued, at most ${s.max} at a time: ${s.queue.join(", ")}`, json);
+    return 0;
+  }
+
+  if (cmd === "audit") {
+    // `audit [--days 7] [--tell] [--propose]`: where the time and rounds went; repeated review findings.
+    const sinceMs = Number(flag(a, "days") ?? 7) * 24 * 3600 * 1000;
+    const text = renderAudit(repo, sinceMs);
+    const file = saveAudit(repo, text);
+    const proposals = bool(a, "propose") ? proposeRules(repo, sinceMs) : [];
+    if (bool(a, "tell") || proposals.length) {
+      const summary = text.split("\n").slice(2, 4).join(" ");
+      const page = makePage(repo, { answer: `Weekly audit: ${summary}`, decisions: proposals.map((q) => q.id), beforeAfter: [], links: [file] });
+      await deliver(repo, ctx().runtime, { kind: proposals.length ? "tell" : "digest", pageId: page.id, text: renderPage(repo, page, cmdName) });
+    }
+    console.log(text);
+    console.log(`\nSaved: ${file}${proposals.length ? `; ${proposals.length} proposal(s) sent as one page` : ""}`);
     return 0;
   }
 

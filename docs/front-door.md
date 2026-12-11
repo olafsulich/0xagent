@@ -32,6 +32,9 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
   - **extends** and **one-way door** get a separate reviewer on the PR first. Unless the project lets extends merge after review, they wait for Olaf: you get one page with the PR link once the review passed, or when it failed twice.
 - The task is done when its PR is merged. 0xagent closes it.
 
+**Weekly**
+- Schedule `0xagent audit --propose` once a week: it reports where the time and rounds went and sends one page if a review finding keeps repeating. Relay the page; Olaf's answer files the task.
+
 **Rules**
 - Do not edit the task's worktree or start your own subagents for 0xagent work.
 - Report outcomes in one or two lines with the PR link. Olaf reads the details on the PR.

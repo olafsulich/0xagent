@@ -124,6 +124,7 @@ export interface Ask {
   reversible: boolean;
   route: "now" | "digest" | "log";
   routeWhy: string;
+  actions?: Record<string, { createTask?: { title: string; body: string } }>; // what an option does once chosen
   status: "open" | "answered";
   answer?: string;
   answeredBy?: string;

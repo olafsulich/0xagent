@@ -270,6 +270,19 @@ test("awareness: a lead hears of the other running tasks and their claims; overl
   assert.match(awareness(repo, ws2.key, 2), /builder .* claims src\/quiz\/view\.ts/);
 });
 
+test("cli: a Worker's tell goes to its lead, not to Olaf", async () => {
+  const { repo, f, ctx, lead } = await setup();
+  const { noteDoor } = await import("./delivery.ts");
+  useRuntime(f.rt);
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+    assert.equal(await cli(["tell", "Correction: commit f035181", "--run", b.id, "--cwd", repo]), 0);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 0);
+    assert.match(f.sent.find((s) => s.threadId === "t1")!.text, /From builder .*Correction: commit f035181/);
+  } finally { useRuntime(null); }
+});
+
 test("plan: a planner holds its decisions for one page, files tasks, and its finish closes the plan task", async () => {
   const { repo, f, ctx, ws, lead } = await setup();
   const { noteDoor } = await import("./delivery.ts");

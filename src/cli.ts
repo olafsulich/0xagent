@@ -410,6 +410,13 @@ export async function main(argv: string[]): Promise<number> {
     const taskRef = flag(a, "task") ?? callerTask();
     // A lead whose PR is open reports through the pipeline's page about that PR, not separately.
     const caller = (() => { const id = currentRunId(repo, flag(a, "run")); try { return id ? getRun(repo, id) : null; } catch { return null; } })();
+    // Only the lead (and a planner, for its one decision page) talks to Olaf; another Worker's tell goes to its parent.
+    if (caller && caller.depth > 1 && caller.parentId && caller.role !== "planner") {
+      const parent = await message(ctx(), caller.id, { runId: caller.parentId }, text);
+      emit(repo, { type: "task.outcome", taskRef, data: { text, route: `to lead ${parent.id}` } });
+      out(json ? { route: "lead", to: parent.id } : `to your lead ${parent.id}: only the lead tells Olaf`, json);
+      return 0;
+    }
     if (caller?.depth === 1 && !bool(a, "quiet")) {
       const held = holdLeadSummary(repo, caller.workspace, text);
       if (held === "held") { emit(repo, { type: "task.outcome", taskRef, data: { text, route: "held for the PR page" } }); out(json ? { route: "held" } : "held: it opens the page about your PR", json); return 0; }

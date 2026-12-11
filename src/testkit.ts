@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-for (const k of Object.keys(process.env)) if (k.startsWith("GIT_") || k.startsWith("OXAGENT_")) delete process.env[k];
+for (const k of Object.keys(process.env)) if (k.startsWith("GIT_") || k.startsWith("OXAGENT_") || k.startsWith("T3CODE_")) delete process.env[k];
 process.env.OXAGENT_CONFIG_DIR = mkdtempSync(join(tmpdir(), "0xa-user-"));
 
 export const git = (cwd: string, ...args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();

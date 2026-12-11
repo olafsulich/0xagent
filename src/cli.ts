@@ -15,6 +15,7 @@ import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
 import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
+import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
 import type { Forge } from "./forge.ts";
 import { openPr, TIERS } from "./pipeline.ts";
@@ -57,6 +58,8 @@ const USAGE = `0xagent ${toolVersion()}
   asks [--all]
   tell <text> [--task ref] [--quiet]
   events [--last n]
+  guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
+  inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
 
   task start <ref> [--note text]     open the task's worktree and start its lead
   task new <ref | "free text"> [--title t]   file a draft when given text, then start it
@@ -80,6 +83,11 @@ export async function main(argv: string[]): Promise<number> {
   const [cmd, sub, ...rest] = a._;
   if (!cmd || cmd === "help" || bool(a, "help")) { console.log(USAGE); return 0; }
   if (cmd === "version") { console.log(toolVersion()); return 0; }
+  if (cmd === "guide") {
+    const guide = readFileSync(join(import.meta.dirname, "..", "docs", "front-door.md"), "utf8");
+    console.log(guide);
+    return 0;
+  }
 
   // State and config always come from the primary worktree, also when a Worker calls from a task worktree.
   const repo = mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd()));
@@ -90,6 +98,12 @@ export async function main(argv: string[]): Promise<number> {
     if (!id) throw new Error("not inside a 0xagent run: pass --run <id>");
     return id;
   };
+  // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
+  if (cmd !== "watch" && cmd !== "sweep") {
+    const door = doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) });
+    if (door) noteDoor(repo, door);
+  }
+  const cmdName = cfg.user.command ?? "0xagent";
   const watch = (): void => { if (!runtimeOverride && !bool(a, "no-watch")) ensureWatcher(repo); };
 
   if (cmd === "template") {
@@ -264,7 +278,7 @@ export async function main(argv: string[]): Promise<number> {
       const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
-    if (ask.route === "now") deliver(repo, { kind: "ask", askId: ask.id, taskRef: ask.taskRef, text: ask.question });
+    if (ask.route !== "log") await deliver(repo, ctx().runtime, { kind: ask.route === "now" ? "ask" : "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
     out(json ? ask : `${ask.id} (${ask.route}: ${ask.routeWhy})`, json);
     return 0;
   }
@@ -272,6 +286,13 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "answer") {
     const ask = answerAsk(repo, sub ?? "", rest.join(" "), flag(a, "door") ?? "cli");
     if (ask.taskRef) taskSource(repo, cfg.project).comment(ask.taskRef, `A (${ask.id}, ${ask.answeredBy}): ${ask.answer}`);
+    // The run that asked hears the answer in its own session.
+    if (ask.runId) {
+      try {
+        const r = getRun(repo, ask.runId);
+        if (r.handle && !TERMINAL.includes(r.state)) await ctx().runtime.send(r.handle, `[0xagent] Olaf answered ${ask.id} ("${ask.question}"): ${ask.answer}`, "queue");
+      } catch { /* the run is gone; the answer is on the task */ }
+    }
     out(json ? ask : `answered ${ask.id}`, json);
     return 0;
   }
@@ -288,7 +309,7 @@ export async function main(argv: string[]): Promise<number> {
     const taskRef = flag(a, "task");
     const routed = routeEvent("task.outcome", { quiet: bool(a, "quiet") });
     emit(repo, { type: "task.outcome", taskRef, data: { text, route: routed.route } });
-    if (routed.route !== "log") deliver(repo, { kind: "tell", taskRef, text });
+    if (routed.route !== "log") await deliver(repo, ctx().runtime, { kind: routed.route === "now" ? "tell" : "digest", taskRef, runId: currentRunId(repo, flag(a, "run")) ?? undefined, text });
     out(json ? routed : `${routed.route}: ${routed.why}`, json);
     return 0;
   }
@@ -299,16 +320,21 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
+  if (cmd === "inbox") {
+    const items = inbox(repo, bool(a, "all") ? {} : bool(a, "digest") ? { kind: "digest" } : { undelivered: true });
+    if (json) out(items, true);
+    else if (!items.length) console.log("nothing waiting");
+    else for (const i of items) console.log(`${i.ts.slice(0, 16)} ${i.kind}${i.taskRef ? ` ${i.taskRef}` : ""}: ${i.text}${i.delivered ? ` [delivered ${i.delivered.door}]` : ""}\n`);
+    if (bool(a, "ack")) markDelivered(repo, items.map((i) => i.id), flag(a, "door") ?? "cli");
+    return 0;
+  }
+
   if (cmd === "show-ask") { out(getAsk(repo, sub ?? ""), true); return 0; }
 
   console.error(`unknown command: ${a._.join(" ")}\n\n${USAGE}`);
   return 2;
 }
 
-// Phase 1 delivery: the inbox file. Front-door adapters (T3, Grok Bot) read it in milestone 4.
-function deliver(repo: string, item: { kind: "ask" | "tell"; askId?: string; taskRef?: string; text: string }): void {
-  appendJsonl(join(stateDir(repo), "inbox.jsonl"), { ts: now(), ...item });
-}
 
 const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
 if (entry && import.meta.url === `file://${entry}`) {

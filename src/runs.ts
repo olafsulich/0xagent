@@ -17,6 +17,7 @@ import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
 import { checkPrs, hasOpenPr } from "./pipeline.ts";
+import { deliver } from "./delivery.ts";
 
 export interface Ctx {
   main: string; // the primary worktree; all state lives under its .0xagent/
@@ -173,7 +174,7 @@ export async function finish(ctx: Ctx, runId: string, status: "done" | "failed",
 async function report(ctx: Ctx, run: Run, summary: string): Promise<void> {
   const { main } = ctx;
   if (!run.parentId) {
-    appendJsonl(join(stateDir(main), "inbox.jsonl"), { ts: now(), kind: "tell", taskRef: run.taskRef, runId: run.id, text: `${run.role} ${run.state}: ${summary.slice(0, BRIEF)}` });
+    await deliver(main, ctx.runtime, { kind: "tell", taskRef: run.taskRef, runId: run.id, text: `${run.taskRef ?? run.id}: the ${run.role} ${run.state === "done" ? "finished" : run.state}. ${summary.slice(0, BRIEF)}` });
     return;
   }
   const parent = getRun(main, run.parentId);

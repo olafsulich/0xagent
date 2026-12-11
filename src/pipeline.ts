@@ -13,6 +13,10 @@ import type { Ctx } from "./runs.ts";
 import { emit, getRun, listRuns, now, setRunState, TERMINAL } from "./store.ts";
 import type { Run } from "./store.ts";
 import { loadTemplate } from "./templates.ts";
+import { deliver as push } from "./delivery.ts";
+import type { Runtime } from "./runtime.ts";
+
+const deliver = (main: string, runtime: Runtime, kind: "tell" | "digest", taskRef: string, text: string) => push(main, runtime, { kind, taskRef, text });
 import { defaultBranch, taskSource } from "./tasks.ts";
 import { getWorkspace, listWorkspaces, removeWorkspace } from "./workspace.ts";
 import type { Workspace } from "./workspace.ts";
@@ -98,13 +102,10 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   savePr(main, ws.key, rec);
   emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier } });
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
-  if (cfg.project.merge[tier] === "human") deliver(main, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
+  if (cfg.project.merge[tier] === "human") await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
   return rec;
 }
 
-function deliver(main: string, kind: "tell" | "digest", taskRef: string, text: string): void {
-  appendJsonl(join(stateDir(main), "inbox.jsonl"), { ts: now(), kind, taskRef, text });
-}
 
 // Tell the lead something once per distinct note (CI red, merge blocked), never twice in a row.
 async function noteLead(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text: string): Promise<void> {
@@ -125,7 +126,7 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   taskSource(main, cfg.project).finish(ws.taskRef, { status, summary, pr: pr.url });
   savePr(main, ws.key, { ...pr, closed: now() });
   emit(main, { type: status === "done" ? "task.done" : "task.failed", taskRef: ws.taskRef, data: { pr: pr.url, summary } });
-  if (route !== "log") deliver(main, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
+  if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
   try { removeWorkspace(main, ws); } catch (e) { emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: (e as Error).message } }); }
 }
 
@@ -150,7 +151,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
     const claims = [...allClaims(main, ws), ...(cfg.project.tasks.source === "files" && cfg.project.tasks.writes === "branch" ? [`${cfg.project.tasks.dir}/**`] : [])];
     const outside = s.files.filter((f) => !claimed(claims, f));
-    if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); deliver(main, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
+    if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
     try {
       forge.merge(ws.worktree, pr.number);
       pr.notes.auto = `merged ${now()}: ${v.why}, CI ${s.ci}`;

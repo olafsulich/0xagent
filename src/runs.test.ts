@@ -168,3 +168,24 @@ test("cli: task start opens the worktree, starts the lead and marks the task; fi
     useRuntime(null);
   }
 });
+
+test("delivery: asks go to the last door Olaf used; his answer reaches the asking run", async () => {
+  const { repo, f, lead } = await setup();
+  const { noteDoor, inbox } = await import("./delivery.ts");
+  useRuntime(f.rt);
+  try {
+    // No door yet: the ask waits in the inbox.
+    await cli(["ask", "Which copy?", "--option", "a=short", "--option", "b=long", "--recommend", "a", "--needs-authority", "--run", lead.id, "--cwd", repo]);
+    assert.equal(inbox(repo, { undelivered: true }).length, 1);
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    await cli(["ask", "Ship it?", "--option", "y=yes", "--option", "n=no", "--needs-authority", "--run", lead.id, "--cwd", repo]);
+    const pushed = f.sent.find((s) => s.threadId === "olaf-thread");
+    assert.ok(pushed);
+    assert.match(pushed.text, /Decision needed .*Ship it\?\n  y\) yes/);
+    const id = /\((q[^)]+)\)/.exec(pushed.text)![1];
+    assert.equal(await cli(["answer", id, "y", "--cwd", repo]), 0);
+    assert.ok(f.sent.some((s) => s.threadId === "t1" && /Olaf answered .*: y$/.test(s.text)));
+  } finally {
+    useRuntime(null);
+  }
+});

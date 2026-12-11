@@ -471,7 +471,7 @@ Each phase ends with real ai-course tasks merged through it.
    - The decision page. **Built 2026-12-11** (`src/pages.ts`): asks, outcomes with open asks, and the pipeline's merge messages are pages; `answer <page-id> "1b, 2a"` settles several decisions at once.
    - Jev classifier in shadow mode. **Built 2026-12-11** (`src/jev.ts`): every question and every message to Olaf also goes to Jev, which records what it would have routed in `.0xagent/jev.jsonl`; `0xagent jev` compares it with the rules and with Olaf's answers. API shape checked live.
 3. **Phase 3: lab + shapes.**
-   - The plan kind and the lab (from `16-labs.md`).
+   - The plan kind and the lab (from `16-labs.md`). **Built 2026-12-12:** `task new|start --kind plan` starts a planner as the task's lead, and a lead may start a planner for an unready task. The planner writes `decision.md` and a lab page in its run dir, holds its decisions with `ask --batch` and sends them as one page with `tell --link`, then files ready tasks with `task create`. A lead or planner that finishes without a PR closes the task in its source; a done task's worktree is removed. Publishing the lab as an artifact is up to the planner's harness.
    - Sub-leads (depth 3), Team (ask the claim holder) and Swarm (a queue over the task source).
    - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources.
 4. **Phase 4: self-improvement.**

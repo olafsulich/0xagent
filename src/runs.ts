@@ -14,9 +14,10 @@ import type { Runtime, SessionEvent } from "./runtime.ts";
 import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
-import { getWorkspace } from "./workspace.ts";
+import { getWorkspace, removeWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
-import { checkPrs, hasOpenPr } from "./pipeline.ts";
+import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
+import { taskSource } from "./tasks.ts";
 import { deliver } from "./delivery.ts";
 
 export interface Ctx {
@@ -213,7 +214,23 @@ export async function finish(ctx: Ctx, runId: string, status: "done" | "failed",
   const run = setRunState(main, runId, status, { result: file, ...(verdict ? { verdict } : {}) });
   emit(main, { type: "worker.finished", runId, taskRef: run.taskRef, data: { status, role: run.role } });
   await report(ctx, run, summary);
+  if (run.depth === 1 && run.taskRef && !getPr(main, run.workspace ?? "")) await endTaskWithoutPr(ctx, run, status, summary);
   return run;
+}
+
+// A task whose lead (or planner) ends without a PR: a plan that became tasks, or work given up. The
+// task source hears the outcome; a done task's worktree goes, a failed one stays for Olaf to read.
+async function endTaskWithoutPr(ctx: Ctx, run: Run, status: "done" | "failed", summary: string): Promise<void> {
+  const { main, cfg } = ctx;
+  for (const r of listRuns(main).filter((r) => r.workspace === run.workspace && live(r) && r.id !== run.id)) await stop(ctx, r.id, `the task's ${run.role} finished`);
+  try { taskSource(main, cfg.project).finish(run.taskRef!, { status, summary: summary.slice(0, 2000) }); }
+  catch (e) { emit(main, { type: "task.finish-failed", taskRef: run.taskRef, data: { error: (e as Error).message } }); }
+  emit(main, { type: status === "done" ? "task.done" : "task.failed", runId: run.id, taskRef: run.taskRef, data: { summary: summary.slice(0, 300), pr: null } });
+  const ws = getWorkspace(main, run.workspace ?? "");
+  if (status === "done" && ws) {
+    try { removeWorkspace(main, ws); } catch (e) { emit(main, { type: "workspace.kept", taskRef: run.taskRef, data: { error: (e as Error).message } }); }
+    if (ws.projectId && ctx.runtime.closeWorkspace) await ctx.runtime.closeWorkspace(ws.projectId).catch(() => {});
+  }
 }
 
 // The parent hears about a child's end as a queued message: status, a short summary, the file.

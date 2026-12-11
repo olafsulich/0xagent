@@ -63,9 +63,10 @@ const USAGE = `0xagent ${toolVersion()}
   template edit <name>               copy a template into this repo's ${PROJECT_DIR}/templates/ to change it
   config                             the resolved project config and the model for each role
   task get <ref> | task list [--status s] | task comment <ref> <text> | outbox
+  task create <text> [--title t] [--body-file f]   file a ready-to-start task without starting it
   ask <question> --option a=... --option b=... [--recommend a] [--reason r] [--task ref] [--run id]
       [--irreversible] [--one-way-door] [--changes-decided] [--needs-authority]
-      [--before-after "row|before|after"]... [--proof text] [--link url]...
+      [--before-after "row|before|after"]... [--proof text] [--link url]... [--batch: hold it for the next page]
   answer <ask-id> <answer> | answer <page-id> "1b, 2a" [--door name]
   asks [--all]
   tell <text> [--task ref] [--quiet] [--before-after "row|before|after"]... [--proof text] [--link url]...
@@ -75,7 +76,7 @@ const USAGE = `0xagent ${toolVersion()}
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
 
-  task start <ref> [--note text] [--origin schedule:<name>|event:<name>]
+  task start <ref> [--note text] [--origin schedule:<name>|event:<name>] [--kind build|plan]
                                      open the task's worktree and start its lead
   task new <ref | "free text"> [--title t] [--origin ...]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
@@ -118,6 +119,8 @@ export async function main(argv: string[]): Promise<number> {
   const callDoor = cmd !== "watch" && cmd !== "sweep" ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
   if (callDoor) noteDoor(repo, callDoor);
   const cmdName = cfg.user.command ?? "0xagent";
+  // The task of the run that is calling (by --run, OXAGENT_RUN or its T3 thread), when it did not name one.
+  const callerTask = (): string | undefined => { const id = currentRunId(repo, flag(a, "run")); try { return id ? getRun(repo, id).taskRef : undefined; } catch { return undefined; } };
   const watch = (): void => { if (!runtimeOverride && !bool(a, "no-watch")) ensureWatcher(repo); };
 
   if (cmd === "template") {
@@ -166,6 +169,17 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
+    // File a task without starting it: a planner turns Olaf's answers into ready tasks this way.
+    if (sub === "create") {
+      const bodyFile = flag(a, "body-file");
+      const body = bodyFile ? readFileSync(bodyFile, "utf8") : rest.join(" ");
+      if (!body.trim()) throw new Error("task create needs the task text or --body-file f");
+      const title = flag(a, "title") ?? body.replace(/^#.*\n/, "").trim().split(/[.\n]/)[0].slice(0, 80);
+      const ref = src.create({ title, body });
+      emit(repo, { type: "task.created", taskRef: ref, runId: currentRunId(repo, flag(a, "run")) ?? undefined, data: { title } });
+      out(json ? { ref } : ref, json);
+      return 0;
+    }
     if (sub === "start" || sub === "new") {
       const doorName = flag(a, "door");
       const origin = parseOrigin(flag(a, "origin"));
@@ -201,7 +215,9 @@ export async function main(argv: string[]): Promise<number> {
         note ? `From Olaf: ${note}` : "",
         origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
       ].filter(Boolean).join("\n");
-      const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: origin ?? { kind: "cli", name: flag(a, "door") ?? "cli" } });
+      const kind = flag(a, "kind") ?? "build";
+      if (!["build", "plan"].includes(kind)) throw new Error(`--kind ${kind}: use build or plan`);
+      const run = await spawn(c, { template: kind === "plan" ? "planner" : "lead", handoff: kind === "plan" ? `${handoff}\nThis is a plan task: turn it into an agreement and ready tasks, never build it.` : handoff, taskRef: task.ref, workspace: ws.key, startedBy: origin ?? { kind: "cli", name: flag(a, "door") ?? "cli" } });
       if (run.state !== "failed") src.start(task.ref, run.id);
       watch();
       out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
@@ -295,7 +311,7 @@ export async function main(argv: string[]): Promise<number> {
       reversible: !bool(a, "irreversible"),
     });
     const ask: Ask = {
-      id: newId("q"), taskRef: flag(a, "task"), runId: flag(a, "run") ?? process.env.OXAGENT_RUN, question, options,
+      id: newId("q"), taskRef: flag(a, "task") ?? callerTask(), runId: currentRunId(repo, flag(a, "run")) ?? undefined, question, options,
       recommended: flag(a, "recommend"), reason: flag(a, "reason") ?? "", reversible: !bool(a, "irreversible"),
       route: routed.route, routeWhy: routed.why, status: "open", created: now(),
     };
@@ -305,7 +321,10 @@ export async function main(argv: string[]): Promise<number> {
       const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
-    if (ask.route === "now") {
+    if (ask.route === "now" && bool(a, "batch")) {
+      // Held for the next page about this task (a planner's one ask: the lab link and its decisions).
+      emit(repo, { type: "ask.batched", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id } });
+    } else if (ask.route === "now") {
       const page = makePage(repo, { taskRef: ask.taskRef, answer: `Decision needed (${ask.id}).`, decisions: [ask.id], beforeAfter: (a.flags["before-after"] ?? []).map(parseBeforeAfter), proof: flag(a, "proof"), links: a.flags.link ?? [] });
       await deliver(repo, ctx().runtime, { kind: "ask", askId: ask.id, pageId: page.id, taskRef: ask.taskRef, runId: ask.runId, text: renderPage(repo, page, cmdName) });
     } else if (ask.route === "digest") await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
@@ -341,7 +360,7 @@ export async function main(argv: string[]): Promise<number> {
 
   if (cmd === "tell") {
     const text = [sub, ...rest].filter(Boolean).join(" ");
-    const taskRef = flag(a, "task");
+    const taskRef = flag(a, "task") ?? callerTask();
     // Only a task a schedule or an event started may end quietly; a task Olaf started always reports.
     const started = taskRef ? listRuns(repo).filter((r) => r.taskRef === taskRef && r.depth === 1).at(-1)?.stamp.startedBy : undefined;
     const quiet = bool(a, "quiet") && (started?.kind === "schedule" || started?.kind === "event");

@@ -194,15 +194,16 @@ test("delivery: asks go to the last door Olaf used; his answer reaches the askin
     await cli(["ask", "Keep the flag?", "--option", "k=keep", "--option", "d=drop", "--needs-authority", "--run", lead.id, "--task", "tasks/0001", "--cwd", repo]);
     assert.equal(await cli(["tell", "PR ready for your merge", "--task", "tasks/0001", "--before-after", "quiz page|none|renders", "--proof", "AC-T1 pass", "--link", "https://gh/pr/7", "--cwd", repo]), 0);
     const page = f.sent.filter((s) => s.threadId === "olaf-thread").at(-1)!.text;
-    assert.match(page, /tasks\/0001: PR ready for your merge\n\nDecisions:\n1\. Which name\?\n   1a\) quiz \(recommended\)\n   1b\) test\n2\. Keep the flag\?/);
+    // the run's task is the ask's task, so the earlier open ask is on the page too
+    assert.match(page, /tasks\/0001: PR ready for your merge\n\nDecisions:\n1\. Which copy\?[\s\S]*2\. Which name\?\n   2a\) quiz \(recommended\)\n   2b\) test\n3\. Keep the flag\?/);
     assert.match(page, /- quiz page: none → renders/);
     assert.match(page, /Proof: AC-T1 pass/);
-    const pageId = /answer (p\S+) "1a, 2a"/.exec(page)![1];
-    assert.equal(await cli(["answer", pageId, "1b, 2a is fine", "--cwd", repo]), 0);
+    const pageId = /answer (p\S+) "1a, 2a, 3a"/.exec(page)![1];
+    assert.equal(await cli(["answer", pageId, "2b, 3a is fine", "--cwd", repo]), 0);
     const { listAsks } = await import("./store.ts");
     const answered = listAsks(repo, { status: "answered" }).filter((q) => q.taskRef === "tasks/0001").map((q) => q.answer);
     assert.ok(answered.some((x) => /^b\) test/.test(x ?? "")) && answered.some((x) => /^k\) keep/.test(x ?? "")));
-    await assert.rejects(cli(["answer", pageId, "1a", "--cwd", repo]), /already answered/);
+    await assert.rejects(cli(["answer", pageId, "2a", "--cwd", repo]), /already answered/);
   } finally {
     useRuntime(null);
   }
@@ -242,4 +243,32 @@ test("awareness: a lead hears of the other running tasks and their claims; overl
   assert.deepEqual(warned.sort(), [lead1.handle!.threadId, lead2.handle!.threadId].sort());
   assert.ok(readEvents(repo).some((e) => e.type === "claims.overlap"));
   assert.match(awareness(repo, ws2.key, 2), /builder .* claims src\/quiz\/view\.ts/);
+});
+
+test("plan: a planner holds its decisions for one page, files tasks, and its finish closes the plan task", async () => {
+  const { repo, f, ctx, ws, lead } = await setup();
+  const { noteDoor } = await import("./delivery.ts");
+  useRuntime(f.rt);
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    // the lead converts the unready task: it may start a planner
+    const p = await spawn(ctx, { template: "planner", handoff: "plan it", parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+    assert.match(readFileSync(join(repo, ".0xagent/runs", p.id, "prompt.md"), "utf8"), /task create --title/);
+    await cli(["ask", "Quiz per lesson or per module?", "--option", "a=lesson", "--option", "b=module", "--recommend", "a", "--batch", "--run", p.id, "--cwd", repo]);
+    await cli(["ask", "Show the score?", "--option", "y=yes", "--option", "n=no", "--recommend", "y", "--batch", "--run", p.id, "--cwd", repo]);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 0, "held, not sent");
+    await cli(["tell", "Quizzes: one per lesson, scored.", "--link", "lab.html", "--run", p.id, "--cwd", repo]);
+    const pages = f.sent.filter((s) => s.threadId === "olaf-thread");
+    assert.equal(pages.length, 1);
+    assert.match(pages[0].text, /1\. Quiz per lesson[\s\S]*2\. Show the score\?[\s\S]*Links: lab\.html/);
+    assert.equal(await cli(["task", "create", "## What\n\nA quiz per lesson.", "--title", "Quiz per lesson", "--cwd", repo]), 0);
+    assert.ok(existsSync(join(repo, "tasks/0002-quiz-per-lesson.md")));
+    // the lead finishes without a PR: the task source hears it and the worktree goes
+    await finish(ctx, lead.id, "done", "planned into tasks/0002");
+    assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: done/);
+    assert.equal(getRun(repo, p.id).state, "stopped");
+    assert.ok(!existsSync(ws.worktree));
+  } finally {
+    useRuntime(null);
+  }
 });

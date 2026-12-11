@@ -56,7 +56,18 @@ function writeHooks(main: string, worktree: string): void {
   }
 }
 
+// Task worktrees live under .0xagent/ in the main checkout: make sure git (and tools that follow it)
+// never sees them, even in a repo whose .gitignore does not list .0xagent/ yet.
+export function ensureIgnored(main: string): void {
+  try { git(main, ["check-ignore", "-q", ".0xagent/"]); return; } catch { /* not ignored */ }
+  const exclude = resolve(main, git(main, ["rev-parse", "--git-path", "info/exclude"]));
+  const text = existsSync(exclude) ? readFileSync(exclude, "utf8") : "";
+  mkdirSync(dirname(exclude), { recursive: true });
+  appendFileSync(exclude, `${text && !text.endsWith("\n") ? "\n" : ""}.0xagent/\n`);
+}
+
 export async function openWorkspace(main: string, taskRef: string, title: string, runtime: Runtime | null, base = "HEAD"): Promise<Workspace> {
+  ensureIgnored(main);
   const key = workspaceKey(taskRef);
   const found = getWorkspace(main, key);
   if (found && existsSync(found.worktree)) return found;

@@ -2,7 +2,9 @@
 
 You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build the work yourself: 0xagent does it in separate sessions, and you keep the conversation with Olaf.
 
-**Start of a session:** run `0xagent inbox` and tell Olaf about anything waiting: decisions first, then outcomes.
+**Start of a session:** run `0xagent inbox` in the project's repo and tell Olaf about anything waiting: decisions first, then outcomes.
+
+**Where you run it:** in the project's repo on the VPS (`cd ~/projects/<repo>`, or pass `--cwd <repo>`). A Grok Bot bot adds `--door <bot>` to `task new` and `task start` (e.g. `--door course-platform`): that task's asks and outcomes are then POSTed to the bot's webhook from `~/.config/<bot>-finish-wake.env`. A T3 session needs no flag.
 
 **Starting work**
 - A ready task file: `0xagent task start tasks/0062`. Add `--note "<what Olaf said>"` when he added context.
@@ -11,7 +13,7 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 
 **While it runs**
 - `0xagent status` lists runs with their T3 links. `0xagent events --last 20` shows what happened.
-- Asks and outcomes arrive in this session as `[0xagent] ...` messages. They come to the door Olaf used last.
+- Asks and outcomes arrive as `[0xagent] ...` messages: to the door that started the task, else the one used last. A webhook body is JSON: `source`, `repo`, `kind` (`ask` or `tell`), `taskRef`, `askId` for an ask, and `text`. A missed message is still in `0xagent inbox`.
 - To stop a task: `0xagent stop <lead-run-id> --reason "<why>"`.
 
 **Asks**

@@ -100,10 +100,9 @@ export async function main(argv: string[]): Promise<number> {
     return id;
   };
   // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
-  if (cmd !== "watch" && cmd !== "sweep") {
-    const door = doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) });
-    if (door) noteDoor(repo, door);
-  }
+  // The door that starts a task keeps that task's asks and outcomes.
+  const callDoor = cmd !== "watch" && cmd !== "sweep" ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
+  if (callDoor) noteDoor(repo, callDoor);
   const cmdName = cfg.user.command ?? "0xagent";
   const watch = (): void => { if (!runtimeOverride && !bool(a, "no-watch")) ensureWatcher(repo); };
 
@@ -154,6 +153,8 @@ export async function main(argv: string[]): Promise<number> {
     }
     if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
     if (sub === "start" || sub === "new") {
+      const doorName = flag(a, "door");
+      if (doorName && !callDoor && doorName !== "cli") throw new Error(`--door ${doorName}: no such door: add it to "doors" in the user config, or create ~/.config/${doorName}-finish-wake.env (WEBHOOK_URL, WEBHOOK_KEY)`);
       // `task new "<free text>"` files a draft first; `task new tasks/0062` is the same as start.
       let ref = rest[0] ?? "";
       const text = rest.join(" ");
@@ -163,6 +164,7 @@ export async function main(argv: string[]): Promise<number> {
         ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
       }
       const task = src.get(ref);
+      if (callDoor) noteDoor(repo, callDoor, task.ref);
       const live = listRuns(repo).find((r) => r.taskRef === task.ref && r.depth === 1 && !TERMINAL.includes(r.state));
       if (live) throw new Error(`task ${task.ref} already has a lead: run ${live.id} (${live.state})`);
       const c = ctx();
@@ -180,7 +182,7 @@ export async function main(argv: string[]): Promise<number> {
       const note = flag(a, "note");
       const handoff = [
         `Task ${task.ref}: ${task.title}.`,
-        `Read the whole task first: ${task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
+        `Read the whole task first: ${task.file ?? task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
         note ? `From Olaf: ${note}` : "",
       ].filter(Boolean).join("\n");
       const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: { kind: "cli", name: flag(a, "door") ?? "cli" } });

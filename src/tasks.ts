@@ -14,7 +14,7 @@ import { parseHeaderDoc, readJson, withLock, writeJson } from "./fsx.ts";
 import { newId, now } from "./store.ts";
 import { getWorkspace, workspaceKey } from "./workspace.ts";
 
-export interface Task { ref: string; title: string; body: string; url: string; status: string }
+export interface Task { ref: string; title: string; body: string; url: string; status: string; file?: string }
 export interface Outcome { status: "done" | "failed"; summary: string; pr?: string }
 export interface Draft { title: string; body: string }
 
@@ -118,14 +118,19 @@ export class LocalTasks implements TaskSource {
   get needsResult(): boolean { return this.writes === "branch"; }
 
   private abs(): string { return join(this.main, this.dir); }
+  // Branch mode: a task filed by 0xagent waits here (not committed to main, which only moves through
+  // PRs) until its branch carries it.
+  private drafts(): string { return join(stateDir(this.main), "drafts", this.dir); }
 
   // tasks/0062, 0062 or tasks/0062-some-slug.md all name tasks/0062-*.md.
   fileOf(ref: string): string {
     const id = basename(ref).replace(/\.md$/, "").match(/^(\d+)/)?.[1];
-    if (!id || !existsSync(this.abs())) throw new Error(`no task ${ref} in ${this.dir}/`);
-    const hit = readdirSync(this.abs()).find((f) => f.startsWith(`${id}-`) && f.endsWith(".md"));
-    if (!hit) throw new Error(`no task ${ref} in ${this.dir}/`);
-    return join(this.abs(), hit);
+    for (const dir of [this.abs(), this.drafts()]) {
+      if (!id || !existsSync(dir)) continue;
+      const hit = readdirSync(dir).find((f) => f.startsWith(`${id}-`) && f.endsWith(".md"));
+      if (hit) return join(dir, hit);
+    }
+    throw new Error(`no task ${ref} in ${this.dir}/`);
   }
 
   refOf(file: string): string { return `${this.dir}/${basename(file, ".md").match(/^(\d+)/)?.[1]}`; }
@@ -134,13 +139,13 @@ export class LocalTasks implements TaskSource {
     const file = this.fileOf(ref);
     const text = readFileSync(file, "utf8");
     const doc = parseHeaderDoc(text);
-    return { ref: this.refOf(file), title: doc.title, body: text, url: relative(this.main, file), status: doc.header.Status ?? "" };
+    return { ref: this.refOf(file), title: doc.title, body: text, url: `${this.dir}/${basename(file)}`, status: doc.header.Status ?? "", file };
   }
 
   list(filter: { status?: string } = {}): Task[] {
-    if (!existsSync(this.abs())) return [];
-    return readdirSync(this.abs())
-      .filter((f) => /^\d+-.*\.md$/.test(f))
+    const names = new Set<string>();
+    for (const dir of [this.abs(), this.drafts()]) if (existsSync(dir)) for (const f of readdirSync(dir)) if (/^\d+-.*\.md$/.test(f)) names.add(f);
+    return [...names]
       .sort()
       .map((f) => this.get(`${this.dir}/${f}`))
       .filter((t) => !filter.status || t.status === filter.status);
@@ -149,7 +154,11 @@ export class LocalTasks implements TaskSource {
   start(ref: string, runId: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "start", runId }, "active") : this.apply({ ref, kind: "start", runId }); }
   comment(ref: string, text: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "comment", text }, "notes") : this.apply({ ref, kind: "comment", text }); }
   // On a branch-mode project the merged PR already carried the done state; a closed PR leaves main as it was.
-  finish(ref: string, outcome: Outcome): void { if (this.writes === "main") this.apply({ ref, kind: "finish", outcome }); }
+  finish(ref: string, outcome: Outcome): void {
+    if (this.writes === "main") { this.apply({ ref, kind: "finish", outcome }); return; }
+    // Merged: main has the task now, so 0xagent's draft copy goes.
+    if (outcome.status === "done") for (const f of existsSync(this.drafts()) ? readdirSync(this.drafts()) : []) if (f.startsWith(`${basename(ref).match(/^(\d+)/)?.[1]}-`)) rmSync(join(this.drafts(), f));
+  }
   close(ref: string, result: string): void {
     if (this.writes !== "branch") return;
     this.onBranch(ref, { ref, kind: "finish", outcome: { status: "done", summary: result } }, "done");
@@ -194,7 +203,7 @@ export class LocalTasks implements TaskSource {
     const wt = this.worktreeOf(ref);
     if (!wt) return; // no branch yet: nothing to move
     const src = this.fileOf(ref);
-    const file = join(wt, relative(this.main, src));
+    const file = join(wt, this.dir, basename(src));
     if (!existsSync(file)) { mkdirSync(join(wt, this.dir), { recursive: true }); copyFileSync(src, file); }
     let text = readFileSync(file, "utf8");
     if (op.kind === "finish") text = replaceSection(setHeader(setHeader(text, "Status", "done"), "Updated", today()), "Result", op.outcome.summary);
@@ -217,12 +226,20 @@ export class LocalTasks implements TaskSource {
 
   create(draft: Draft): string {
     return withLock(join(stateDir(this.main), "locks", "main"), () => {
-      const ids = existsSync(this.abs()) ? readdirSync(this.abs()).map((f) => Number(f.match(/^(\d+)-/)?.[1] ?? 0)) : [];
+      // Numbers already taken: main's files (Olaf's uncommitted drafts too), 0xagent's drafts, the remote's main.
+      const names = [this.abs(), this.drafts()].flatMap((d) => (existsSync(d) ? readdirSync(d) : []));
+      try { names.push(...git(this.main, ["ls-tree", "--name-only", `origin/${this.branch}`, `${this.dir}/`]).split("\n").map((f) => basename(f))); } catch { /* no remote */ }
+      const ids = names.map((f) => Number(f.match(/^(\d+)-/)?.[1] ?? 0));
       const id = String(Math.max(0, ...ids) + 1).padStart(4, "0");
       const slug = draft.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 6).join("-");
-      const file = join(this.abs(), `${id}-${slug}.md`);
       const text = `# ${draft.title}\n\nStatus: draft\nCreated: ${today()}\nUpdated: ${today()}\n\n${draft.body.trim()}\n`;
-      this.commitFile(file, text, `tasks: ${id} draft`, true);
+      if (this.writes === "branch") {
+        mkdirSync(this.drafts(), { recursive: true });
+        writeFileSync(join(this.drafts(), `${id}-${slug}.md`), text);
+      } else {
+        mkdirSync(this.abs(), { recursive: true });
+        this.commitFile(join(this.abs(), `${id}-${slug}.md`), text, `tasks: ${id} draft`, true);
+      }
       return `${this.dir}/${id}`;
     });
   }

@@ -14,7 +14,7 @@ Sources:
 
 ## 0. Name
 
-The new system is **0xagent**. The name orka (and orca before it) stays with today's CLI, which keeps running until 0xagent's phase 1 replaces it. In this doc, "orka" always means today's system.
+The new system is **0xagent**. In this doc, "orka" means the job runner that came before it (deleted after phase 1's exit test on 2026-12-11).
 
 | Thing | Name |
 |---|---|

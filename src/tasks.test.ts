@@ -96,3 +96,30 @@ test("cli: tell is one outcome message; a quiet scheduled result is only logged"
   const inbox = readFileSync(join(repo, ".0xagent/inbox.jsonl"), "utf8").trim().split("\n");
   assert.equal(inbox.length, 1);
 });
+
+test("branch mode: a filed task waits as a draft outside main and moves onto its branch at start", async () => {
+  const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+  const remote = scratchRepo({ "tasks/0001-quiz.md": TASK, "tasks/0007-on-origin.md": TASK });
+  git(repo, "remote", "add", "origin", remote);
+  git(repo, "fetch", "--quiet", "origin");
+  const { getWorkspace, openWorkspace, workspaceKey } = await import("./workspace.ts");
+  const t = new LocalTasks(repo, "tasks", { writes: "branch", worktreeOf: (ref) => getWorkspace(repo, workspaceKey(ref))?.worktree ?? null });
+  const ref = t.create({ title: "Bot idea", body: "## What\n\nx\n" });
+  assert.equal(ref, "tasks/0008", "numbers on origin's main are taken too");
+  assert.equal(git(repo, "log", "--format=%s", "-1"), "init", "main gets no commit");
+  assert.equal(git(repo, "status", "--porcelain"), "", "nor an untracked file");
+  assert.ok(t.list().some((x) => x.ref === "tasks/0008"));
+  const rt = { name: "t3", async openWorkspace() { return { projectId: "p" }; } } as any;
+  const ws = await openWorkspace(repo, ref, "Bot idea", rt);
+  t.start(ref, "r1");
+  assert.match(readFileSync(join(ws.worktree, "tasks/0008-bot-idea.md"), "utf8"), /Status: active/);
+  t.finish(ref, { status: "done", summary: "merged" });
+  assert.throws(() => t.get(ref), /no task/, "the draft goes once the merge made it main's");
+});
+
+test("main mode: create makes the tasks folder when the repo has none", () => {
+  const repo = scratchRepo({ "README.md": "x\n" });
+  const t = new LocalTasks(repo, "tasks");
+  assert.equal(t.create({ title: "First", body: "b" }), "tasks/0001");
+  assert.match(git(repo, "log", "--format=%s", "-1"), /0001 draft/);
+});

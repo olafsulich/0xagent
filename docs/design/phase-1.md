@@ -2,7 +2,7 @@
 
 Started 2026-12-11. Design: [factory.md](factory.md). Phase 1 = core + T3 + local tasks. **Exit: three ai-course tasks merged through 0xagent, with at most one message to the front door per task plus real asks.**
 
-The new code lives in `src/` (TypeScript, run directly by Node 24's type stripping, zero runtime dependencies). The exit test passed on 2026-12-11 and `0xagent` now runs `src/cli.ts`. The old CLI (`bin/`, `lib/`) stays as `0xagent-legacy` until it is deleted.
+The new code lives in `src/` (TypeScript, run directly by Node 24's type stripping, zero runtime dependencies). The exit test passed on 2026-12-11 and `0xagent` now runs `src/cli.ts`. The old CLI (`bin/`, `lib/`, `test/`) was deleted the same day.
 
 ## Milestones
 

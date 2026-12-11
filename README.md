@@ -92,7 +92,7 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
 A front-door agent starts with `0xagent guide`.
 
 ```bash
-ln -s "$PWD/src/cli.ts" ~/bin/0xagent
+scripts/install.sh                 # links ~/bin/0xagent -> src/cli.ts
 cd ~/projects/my-app
 0xagent task list --status ready
 0xagent task start tasks/0063      # opens the worktree, starts the lead on T3
@@ -102,7 +102,9 @@ cd ~/projects/my-app
 
 Needs Node 24 (it runs the TypeScript directly), git, `gh`, and a running T3 server.
 
-**The previous job runner** (formerly orka) lives on in `bin/` and `lib/` as `0xagent-legacy` until it is deleted ([docs/rename.md](docs/rename.md), [docs/commands.md](docs/commands.md)). It runs one job per worktree with an orchestrator, builders and a verifier per round, on hc, T3 or herdr.
+**Grok Bot** drives it over SSH like any front door: `0xagent task new "..." --door <bot>` sends that task's asks and outcomes to the bot's webhook, read from `~/.config/<bot>-finish-wake.env` (`WEBHOOK_URL`, `WEBHOOK_KEY`).
+
+The previous job runner (formerly orka) was deleted on 2026-12-11; it is in the git history before that date.
 
 ## Roadmap
 

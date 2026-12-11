@@ -1,7 +1,12 @@
 // Delivery to Olaf (docs/design/factory.md §7b). Every item lands in .0xagent/inbox.jsonl first, so
 // nothing is lost; asks and outcomes are then pushed to the front door used most recently. A door is
 // "used" when Olaf's agent calls 0xagent from it: a T3 thread that is not a run, or `--door <name>`
-// naming a webhook door in the user config. Digest items are never pushed; `inbox --digest` reads them.
+// naming a webhook door. A webhook door is a `doors` entry in the user config, or a Grok Bot wake file
+// `~/.config/<name>-finish-wake.env` (WEBHOOK_URL, WEBHOOK_KEY), read at send time so no secret is
+// copied into state. The door that starts a task keeps that task's asks and outcomes, so two bots on
+// one repo each hear about their own tasks. Digest items are never pushed; `inbox --digest` reads them.
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { stateDir } from "./config.ts";
 import type { Config } from "./config.ts";
@@ -9,25 +14,51 @@ import { appendJsonl, readJson, readJsonl, writeJson } from "./fsx.ts";
 import type { Runtime } from "./runtime.ts";
 import { emit, newId, now } from "./store.ts";
 
-export type Door = { kind: "t3"; threadId: string } | { kind: "webhook"; name: string; url: string } | { kind: "cli" };
+export type Door = { kind: "t3"; threadId: string } | { kind: "webhook"; name: string; url?: string; envFile?: string } | { kind: "cli" };
 export interface InboxItem { id: string; ts: string; kind: "ask" | "tell" | "digest"; text: string; taskRef?: string; askId?: string; runId?: string }
 
 const inboxFile = (main: string): string => join(stateDir(main), "inbox.jsonl");
 const deliveredFile = (main: string): string => join(stateDir(main), "delivered.json");
 const doorsFile = (main: string): string => join(stateDir(main), "doors.json");
 
-export function noteDoor(main: string, door: Door): void {
-  writeJson(doorsFile(main), { last: door, at: now() });
+interface Doors { last?: Door; at?: string; tasks?: Record<string, Door> }
+
+// The door used last; with a task ref, also the door that owns that task.
+export function noteDoor(main: string, door: Door, taskRef?: string): void {
+  const d = readJson<Doors>(doorsFile(main), {});
+  const tasks = { ...(d.tasks ?? {}) };
+  if (taskRef) tasks[taskRef] = door;
+  writeJson(doorsFile(main), { last: door, at: now(), tasks });
 }
 
-export const lastDoor = (main: string): Door | null => readJson<{ last?: Door }>(doorsFile(main), {}).last ?? null;
+export const lastDoor = (main: string): Door | null => readJson<Doors>(doorsFile(main), {}).last ?? null;
+export const doorFor = (main: string, taskRef?: string): Door | null => {
+  const d = readJson<Doors>(doorsFile(main), {});
+  return (taskRef && d.tasks?.[taskRef]) || d.last || null;
+};
+
+export const wakeFile = (name: string, home = homedir()): string => join(home, ".config", `${name}-finish-wake.env`);
+
+// KEY=value lines; `export` and quotes allowed, comments skipped.
+export function readEnvFile(file: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/);
+    if (m) out[m[1]] = m[2].replace(/^(['"])(.*)\1$/, "$2");
+  }
+  return out;
+}
 
 // Which door is calling: a webhook door by name, a T3 thread that is not one of our runs, else none.
-export function doorFromCall(cfg: Config, opts: { door?: string; threadId?: string; isRun: boolean }): Door | null {
+export function doorFromCall(cfg: Config, opts: { door?: string; threadId?: string; isRun: boolean; home?: string }): Door | null {
   if (opts.door) {
     const d = (cfg.user.doors ?? []).find((x: any) => (typeof x === "string" ? x : x?.name) === opts.door) as any;
-    if (d?.webhook) return { kind: "webhook", name: opts.door, url: d.webhook };
+    if (d?.webhook || d?.envFile) return { kind: "webhook", name: opts.door, url: d.webhook, envFile: d.envFile };
     if (opts.door === "cli") return { kind: "cli" };
+    if (!/^[a-z0-9-]+$/.test(opts.door)) return null;
+    const f = wakeFile(opts.door, opts.home);
+    if (existsSync(f)) return { kind: "webhook", name: opts.door, envFile: f };
+    return null; // only a label (e.g. `answer --door t3`); `task start` refuses an unknown door
   }
   if (opts.threadId && !opts.isRun) return { kind: "t3", threadId: opts.threadId };
   return null;
@@ -55,7 +86,12 @@ async function push(main: string, runtime: Runtime | null, door: Door, item: Inb
   }
   if (door.kind === "webhook") {
     try {
-      const res = await fetch(door.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ source: "0xagent", repo: main, ...item, text }), signal: AbortSignal.timeout(10000) });
+      const env = door.envFile ? readEnvFile(door.envFile) : {};
+      const url = env.WEBHOOK_URL ?? door.url;
+      if (!url) return { ok: false, why: `no WEBHOOK_URL in ${door.envFile}`, name: door.name };
+      const headers: Record<string, string> = { "content-type": "application/json" };
+      if (env.WEBHOOK_KEY) { headers.authorization = `Bearer ${env.WEBHOOK_KEY}`; headers["x-automation-key"] = env.WEBHOOK_KEY; }
+      const res = await fetch(url, { method: "POST", headers, body: JSON.stringify({ source: "0xagent", repo: main, ...item, text }), signal: AbortSignal.timeout(10000) });
       return { ok: res.ok, why: res.ok ? undefined : `HTTP ${res.status}`, name: door.name };
     } catch (e) {
       return { ok: false, why: (e as Error).message, name: door.name };
@@ -68,7 +104,7 @@ export async function deliver(main: string, runtime: Runtime | null, item: Omit<
   const full: InboxItem = { id: newId("i"), ts: now(), ...item };
   appendJsonl(inboxFile(main), full);
   if (full.kind === "digest") return full;
-  const door = lastDoor(main);
+  const door = doorFor(main, full.taskRef);
   if (!door) return full;
   const r = await push(main, runtime, door, full).catch((e) => ({ ok: false, why: (e as Error).message, name: door.kind }));
   if (r.ok) markDelivered(main, [full.id], r.name);

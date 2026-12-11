@@ -3,18 +3,16 @@
   "version": "0.0.1",
   "private": true,
   "type": "module",
-  "description": "0xagent: a software factory CLI. Runs agent jobs in a git repo: one linked worktree, an orchestrator, workers on request, a fresh verifier.",
+  "description": "0xagent: a software factory for one person. A lead, builders and a verifier in separate T3 sessions take a task to a merged PR.",
   "bin": {
-    "0xagent": "./src/cli.ts",
-    "0xagent-legacy": "./bin/0xagent.mjs"
+    "0xagent": "./src/cli.ts"
   },
   "scripts": {
-    "test": "node --import ./scripts/hermetic-env.mjs --test --test-concurrency=3",
-    "lint": "node scripts/lint.mjs",
+    "test": "node --test 'src/**/*.test.ts'",
     "install-bin": "bash scripts/install.sh"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=24"
   },
   "license": "UNLICENSED"
 }

@@ -117,3 +117,32 @@ test("attention: mechanics never wake Olaf; one-way doors and authority always d
   assert.equal(routeQuestion({ tier: "oneWayDoor" }).route, "now");
   assert.match(routeQuestion({ needsAuthority: true }).why, /credentials/);
 });
+
+test("doors: a Grok Bot wake file is a webhook door with its key; the door that started a task keeps it", async () => {
+  const { createServer } = await import("node:http");
+  const { deliver, doorFromCall, noteDoor } = await import("./delivery.ts");
+  const got: { auth?: string; key?: string; body: any }[] = [];
+  const server = createServer((req, res) => {
+    let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { got.push({ auth: req.headers.authorization, key: req.headers["x-automation-key"] as string, body: JSON.parse(b) }); res.end("ok"); });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  const port = (server.address() as any).port;
+  const home = mkdtempSync(join(tmpdir(), "0xa-home-"));
+  mkdirSync(join(home, ".config"));
+  writeFileSync(join(home, ".config", "course-platform-finish-wake.env"), `WEBHOOK_URL=http://127.0.0.1:${port}/a\nexport WEBHOOK_KEY="k1"\n`);
+  writeFileSync(join(home, ".config", "vault-finish-wake.env"), `WEBHOOK_URL=http://127.0.0.1:${port}/b\nWEBHOOK_KEY=k2\n`);
+  const repo = scratchRepo();
+  const cfg = loadConfig(repo);
+  const a = doorFromCall(cfg, { door: "course-platform", isRun: false, home })!;
+  const b = doorFromCall(cfg, { door: "vault", isRun: false, home })!;
+  assert.equal(doorFromCall(cfg, { door: "nope", isRun: false, home }), null);
+  assert.ok(!JSON.stringify(a).includes("k1"), "no secret in the door record");
+  noteDoor(repo, a, "tasks/0001");
+  noteDoor(repo, b, "tasks/0002"); // vault used last
+  await deliver(repo, null, { kind: "tell", taskRef: "tasks/0001", text: "PR merged" });
+  await deliver(repo, null, { kind: "ask", taskRef: "tasks/0002", text: "which?" });
+  server.close();
+  assert.deepEqual(got.map((g) => [g.auth, g.key, g.body.taskRef]), [["Bearer k1", "k1", "tasks/0001"], ["Bearer k2", "k2", "tasks/0002"]]);
+  assert.equal(got[0].body.source, "0xagent");
+  assert.match(got[0].body.text, /^\[0xagent\] PR merged/);
+});

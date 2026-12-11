@@ -48,8 +48,8 @@ export interface ProjectConfig {
 }
 
 export interface UserConfig {
-  command?: string; // the command name agents run; "0xagent" unless set (e.g. "0xagent-next" while two CLIs coexist)
-  doors?: string[];
+  command?: string; // the command name agents run; "0xagent" unless set
+  doors?: (string | { name: string; webhook?: string; envFile?: string })[]; // webhook doors; a Grok Bot wake file needs no entry
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
   jev?: { keyFile?: string };

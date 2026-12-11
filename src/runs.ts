@@ -71,6 +71,37 @@ export function claimsOverlap(a: string, b: string): boolean {
   return fa.startsWith(fb) || fb.startsWith(fa);
 }
 
+// ---- pushed awareness (§3.5): what else is running, pushed at start and when claims collide ----
+
+const claimsOf = (r: Run): string => (r.claims.length ? r.claims.join(", ") : "no paths");
+
+// A lead sees the other running tasks roughly; a Worker sees its peers in the same task in detail.
+export function awareness(main: string, workspace: string, depth: number): string {
+  const others = listRuns(main).filter((r) => live(r));
+  if (depth === 1) {
+    const tasks = new Map<string, Run[]>();
+    for (const r of others.filter((r) => r.workspace !== workspace)) tasks.set(r.taskRef ?? r.workspace ?? "?", [...(tasks.get(r.taskRef ?? r.workspace ?? "?") ?? []), r]);
+    if (!tasks.size) return "Other tasks running in this repo: none.";
+    return `Other tasks running in this repo (keep your claims clear of theirs; 0xagent tells you if they collide): ${[...tasks].map(([t, rs]) => `${t} (${rs.length} run${rs.length > 1 ? "s" : ""}; claims ${[...new Set(rs.flatMap((r) => r.claims))].join(", ") || "none yet"})`).join("; ")}.`;
+  }
+  const peers = others.filter((r) => r.workspace === workspace && r.depth > 1);
+  return peers.length ? `Peers in this task: ${peers.map((r) => `${r.role} ${r.id} (${r.state}; claims ${claimsOf(r)})`).join("; ")}. A path outside your claims belongs to its holder: ask your lead.` : "Peers in this task: none yet.";
+}
+
+// A new claim that overlaps another task's live claim: both leads hear about it once, by message.
+async function warnOverlaps(ctx: Ctx, run: Run): Promise<void> {
+  const { main } = ctx;
+  if (!run.claims.length) return;
+  const leadOf = (ws?: string): Run | undefined => listRuns(main).find((r) => r.workspace === ws && r.depth === 1 && live(r));
+  for (const other of listRuns(main).filter((r) => live(r) && r.workspace !== run.workspace && r.claims.length)) {
+    const hit = run.claims.flatMap((c) => other.claims.filter((x) => claimsOverlap(c, x)).map((x) => `${c} ~ ${x}`));
+    if (!hit.length) continue;
+    emit(main, { type: "claims.overlap", runId: run.id, taskRef: run.taskRef, data: { other: other.id, otherTask: other.taskRef, hit } });
+    const text = `[0xagent] Claims collide across tasks: ${run.taskRef}'s ${run.role} ${run.id} and ${other.taskRef}'s ${other.role} ${other.id} (${hit.join("; ")}). Agree who changes what before both edit those paths; the later PR merges the earlier one in.`;
+    for (const l of [leadOf(run.workspace), leadOf(other.workspace)]) if (l?.handle) await ctx.runtime.send(l.handle, text, "queue").catch(() => {});
+  }
+}
+
 // ---- spawn ----
 
 export interface SpawnOpts {
@@ -120,6 +151,7 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   const notes = tasks.source === "files" && tasks.writes === "branch"
     ? [`0xagent itself moves this task on the branch: the "active" commit, the task file's Status and Result, and the regenerated ${tasks.dir}/ index. They are intended, so leave them alone and do not count them against the change.`]
     : [];
+  notes.push(awareness(main, ws.key, depth));
   const layers = assemble(main, t, { runId: id, taskRef, parentRunId: parent?.id, depth, repo: main, worktree: ws.worktree, command: command(ctx), notes }, o.handoff);
   mkdirSync(runDir(main, id), { recursive: true });
   writeFileSync(join(runDir(main, id), "prompt.md"), render(layers));
@@ -130,6 +162,7 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   };
   saveRun(main, run);
   emit(main, { type: "run.spawned", runId: id, taskRef, data: { template: t.name, parentId: parent?.id, depth, claims, model: `${m.provider}/${m.model}` } });
+  await warnOverlaps(ctx, run);
   return tryStart(ctx, run);
 }
 

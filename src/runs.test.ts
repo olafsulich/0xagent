@@ -222,3 +222,24 @@ test("an interrupted turn that restarts is not a failure; a run failed by the wa
   assert.equal(getRun(ctx.main, r.id).state, "done");
   await assert.rejects(finish(ctx, r.id, "done", "twice"), /already done/);
 });
+
+test("awareness: a lead hears of the other running tasks and their claims; overlapping claims across tasks warn both leads", async () => {
+  const { awareness } = await import("./runs.ts");
+  const { readEvents } = await import("./store.ts");
+  const repo = scratchRepo({ "tasks/0001-a.md": TASK, "tasks/0002-b.md": TASK });
+  const f = fakeRuntime();
+  const ctx: Ctx = { main: repo, cfg: loadConfig(repo), runtime: f.rt, memMb: () => 9000, procs: () => [] };
+  const ws1 = await openWorkspace(repo, "tasks/0001", "a", f.rt);
+  const lead1 = await spawn(ctx, { template: "lead", handoff: "x", taskRef: "tasks/0001", workspace: ws1.key, startedBy: { kind: "cli", name: "t" } });
+  assert.match(readFileSync(join(repo, ".0xagent/runs", lead1.id, "prompt.md"), "utf8"), /Other tasks running in this repo: none\./);
+  await spawn(ctx, { template: "builder", handoff: "x", parentId: lead1.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead1.id } });
+  const ws2 = await openWorkspace(repo, "tasks/0002", "b", f.rt);
+  const lead2 = await spawn(ctx, { template: "lead", handoff: "x", taskRef: "tasks/0002", workspace: ws2.key, startedBy: { kind: "cli", name: "t" } });
+  assert.match(readFileSync(join(repo, ".0xagent/runs", lead2.id, "prompt.md"), "utf8"), /tasks\/0001 \(2 runs; claims src\/quiz\/\*\*\)/);
+  const b2 = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead2.id, claims: ["src/quiz/view.ts"], startedBy: { kind: "run", name: lead2.id } });
+  assert.match(readFileSync(join(repo, ".0xagent/runs", b2.id, "prompt.md"), "utf8"), /Peers in this task: none yet/);
+  const warned = f.sent.filter((s) => /Claims collide across tasks/.test(s.text)).map((s) => s.threadId);
+  assert.deepEqual(warned.sort(), [lead1.handle!.threadId, lead2.handle!.threadId].sort());
+  assert.ok(readEvents(repo).some((e) => e.type === "claims.overlap"));
+  assert.match(awareness(repo, ws2.key, 2), /builder .* claims src\/quiz\/view\.ts/);
+});

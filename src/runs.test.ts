@@ -73,9 +73,34 @@ test("spawn starts a lead with the model, prompt and thread map; a child narrows
 
 test("depth is capped by maxDepth", async () => {
   const { ctx, lead } = await setup();
-  const l2 = await spawn(ctx, { template: "lead", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
-  const l3 = await spawn(ctx, { template: "lead", handoff: "x", parentId: l2.id, startedBy: { kind: "run", name: l2.id } });
+  await assert.rejects(spawn(ctx, { template: "lead", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } }), /sub-lead: give it --budget/);
+  const l2 = await spawn(ctx, { template: "lead", handoff: "x", parentId: lead.id, budget: 2, startedBy: { kind: "run", name: lead.id } });
+  const l3 = await spawn(ctx, { template: "lead", handoff: "x", parentId: l2.id, budget: 1, startedBy: { kind: "run", name: l2.id } });
   await assert.rejects(spawn(ctx, { template: "researcher", handoff: "x", parentId: l3.id, startedBy: { kind: "run", name: l3.id } }), /over maxDepth 3/);
+});
+
+test("a sub-lead's budget caps its Workers; its lead hears when it runs out; only the top lead opens the PR", async () => {
+  const { ctx, lead, f } = await setup();
+  const sub = await spawn(ctx, { template: "lead", handoff: "own the api", parentId: lead.id, budget: 1, startedBy: { kind: "run", name: lead.id } });
+  await spawn(ctx, { template: "researcher", handoff: "x", parentId: sub.id, startedBy: { kind: "run", name: sub.id } });
+  await assert.rejects(spawn(ctx, { template: "researcher", handoff: "y", parentId: sub.id, startedBy: { kind: "run", name: sub.id } }), /budget of 1 Workers is used up/);
+  assert.ok(f.sent.some((s) => s.threadId === lead.handle!.threadId && /used its budget of 1/.test(s.text)));
+  const { openPr } = await import("./pipeline.ts");
+  await assert.rejects(openPr(ctx, { name: "x" } as any, sub.id, { title: "t", body: "b", tier: "composes", why: "w" }), /only the task's lead opens its PR/);
+});
+
+test("team: peers in a task message each other and the holder of a path; others go through the lead", async () => {
+  const { ctx, lead, f } = await setup();
+  const { message } = await import("./runs.ts");
+  const by = { kind: "run" as const, name: lead.id };
+  const a = await spawn(ctx, { template: "builder", handoff: "api", parentId: lead.id, claims: ["src/api/**"], team: true, startedBy: by });
+  const b = await spawn(ctx, { template: "builder", handoff: "web", parentId: lead.id, claims: ["src/web/**"], team: true, startedBy: by });
+  const c = await spawn(ctx, { template: "builder", handoff: "docs", parentId: lead.id, claims: ["docs/**"], startedBy: by });
+  assert.match(readFileSync(join(ctx.main, ".0xagent/runs", a.id, "prompt.md"), "utf8"), /You are in a Team/);
+  await message(ctx, b.id, { path: "src/api/quiz.ts" }, "what does GET /quiz return?");
+  assert.ok(f.sent.some((s) => s.threadId === a.handle!.threadId && /From builder .*: what does GET \/quiz return\?/.test(s.text)));
+  await message(ctx, a.id, { runId: lead.id }, "done with the contract"); // child to parent is always allowed
+  await assert.rejects(message(ctx, c.id, { runId: a.id }, "hi"), /not your parent, your child or a Team peer/);
 });
 
 test("a run queues when memory is low and starts when it frees up", async () => {
@@ -271,4 +296,24 @@ test("plan: a planner holds its decisions for one page, files tasks, and its fin
   } finally {
     useRuntime(null);
   }
+});
+
+test("swarm: queued tasks start at most max at a time; the next starts when a lead ends", async () => {
+  const { swarmAdd, swarmTick, getSwarm } = await import("./swarm.ts");
+  const repo = scratchRepo({ "tasks/0001-a.md": TASK, "tasks/0002-b.md": TASK, "tasks/0003-c.md": TASK });
+  const f = fakeRuntime();
+  const ctx: Ctx = { main: repo, cfg: loadConfig(repo), runtime: f.rt, memMb: () => 9000, procs: () => [] };
+  swarmAdd(repo, ["tasks/0001", "tasks/0002", "tasks/0003", "tasks/0009"], { max: 2 });
+  assert.equal(await swarmTick(ctx), 2);
+  const s = getSwarm(repo)!;
+  assert.deepEqual(Object.keys(s.started), ["tasks/0001", "tasks/0002"]);
+  assert.equal(getRun(repo, s.started["tasks/0001"]).stamp.startedBy.kind, "schedule");
+  assert.match(readFileSync(join(repo, "tasks/0001-a.md"), "utf8"), /Status: active/);
+  assert.equal(await swarmTick(ctx), 2, "no slot yet");
+  await finish(ctx, s.started["tasks/0001"], "failed", "gave up");
+  assert.equal(await swarmTick(ctx), 1); // 0003 takes the free slot; 0009 waits
+  assert.ok(getSwarm(repo)!.started["tasks/0003"]);
+  await finish(ctx, s.started["tasks/0002"], "failed", "gave up");
+  assert.equal(await swarmTick(ctx), 0); // 0009 does not exist: recorded as failed, the queue goes on
+  assert.match(getSwarm(repo)!.failed["tasks/0009"], /no task/);
 });

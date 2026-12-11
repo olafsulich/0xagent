@@ -92,6 +92,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const { main, cfg } = ctx;
   const lead = getRun(main, leadId);
   if (!loadTemplate(main, lead.template).can.includes("pr")) throw new Error(`a ${lead.role} cannot open PRs`);
+  if (lead.depth > 1) throw new Error("only the task's lead opens its PR; a sub-lead finishes and reports to it");
   const ws = getWorkspace(main, lead.workspace ?? "");
   if (!ws) throw new Error(`run ${leadId} has no workspace`);
   if (!TIERS.includes(o.tier)) throw new Error(`--tier must be one of ${TIERS.join(", ")}`);

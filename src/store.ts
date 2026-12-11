@@ -67,6 +67,8 @@ export interface Run {
   stamp: Stamp;
   tier?: Tier;
   claims: string[];
+  budget?: number; // a sub-lead: how many Workers it may start
+  team?: boolean; // a Team member: may message its peers in the task (§3.3)
   workspace?: string; // workspace key (one per task)
   handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
   result?: string;

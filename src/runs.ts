@@ -19,6 +19,7 @@ import type { Forge } from "./forge.ts";
 import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
 import { taskSource } from "./tasks.ts";
 import { deliver } from "./delivery.ts";
+import { swarmTick } from "./swarm.ts";
 
 export interface Ctx {
   main: string; // the primary worktree; all state lives under its .0xagent/
@@ -103,6 +104,28 @@ async function warnOverlaps(ctx: Ctx, run: Run): Promise<void> {
   }
 }
 
+// ---- channels (§3.1): parent and child always; Team peers in the same task when both were started --team ----
+
+export async function message(ctx: Ctx, fromId: string, to: { runId?: string; path?: string }, text: string): Promise<Run> {
+  const { main } = ctx;
+  const from = getRun(main, fromId);
+  let target: Run | undefined;
+  if (to.runId) target = getRun(main, to.runId);
+  else if (to.path) {
+    target = listRuns(main).find((r) => live(r) && r.workspace === from.workspace && r.id !== from.id && claimed(r.claims, to.path!));
+    if (!target) throw new Error(`no live run in this task claims ${to.path}; ask your lead`);
+  }
+  if (!target) throw new Error("message needs a run id or --to-claim <path>");
+  const family = target.id === from.parentId || target.parentId === from.id;
+  const peers = Boolean(from.team && target.team && from.workspace === target.workspace);
+  if (!family && !peers) throw new Error(`run ${target.id} is not your parent, your child or a Team peer; go through your lead`);
+  if (!live(target) || !target.handle) throw new Error(`run ${target.id} is ${target.state}`);
+  const r = await ctx.runtime.send(target.handle, `[0xagent] From ${from.role} ${from.id}: ${text}\n(Reply with \`${command(ctx)} message ${from.id} "<text>"\`.)`, "queue");
+  if (!r.delivered) throw new Error(`not delivered: ${r.error ?? "unknown"}`);
+  emit(main, { type: "run.message", runId: from.id, taskRef: from.taskRef, data: { to: target.id, peers } });
+  return target;
+}
+
 // ---- spawn ----
 
 export interface SpawnOpts {
@@ -113,6 +136,8 @@ export interface SpawnOpts {
   workspace?: string;
   claims?: string[];
   modelClass?: ModelClass;
+  budget?: number; // required for a lead under a lead (a sub-lead)
+  team?: boolean; // may message the task's other Team members directly
   startedBy: Starter;
 }
 
@@ -129,6 +154,17 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   }
   const depth = parent ? parent.depth + 1 : 1;
   if (depth > cfg.project.maxDepth) throw new Error(`depth ${depth} is over maxDepth ${cfg.project.maxDepth}`);
+  // A sub-lead owns one area of the task with a fixed number of Workers (§3.2 spawn rules).
+  if (t.can.includes("spawn") && t.role === "lead" && depth > 1 && !(o.budget && o.budget > 0)) throw new Error("a lead under a lead is a sub-lead: give it --budget <number of Workers it may start>");
+  if (parent?.budget !== undefined) {
+    const used = listRuns(main).filter((r) => r.parentId === parent.id).length;
+    if (used >= parent.budget) {
+      emit(main, { type: "budget.exhausted", runId: parent.id, taskRef: parent.taskRef, data: { budget: parent.budget } });
+      const top = listRuns(main).find((r) => r.id === parent.parentId);
+      if (top?.handle && live(top)) await ctx.runtime.send(top.handle, `[0xagent] Sub-lead ${parent.id} used its budget of ${parent.budget} Workers and asked for another.`, "queue").catch(() => {});
+      throw new Error(`your budget of ${parent.budget} Workers is used up; finish with what you have, or tell your lead what more you need`);
+    }
+  }
   const taskRef = o.taskRef ?? parent?.taskRef;
   const wsKey = o.workspace ?? parent?.workspace;
   const ws = wsKey ? getWorkspace(main, wsKey) : null;
@@ -153,6 +189,7 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
     ? [`0xagent itself moves this task on the branch: the "active" commit, the task file's Status and Result, and the regenerated ${tasks.dir}/ index. They are intended, so leave them alone and do not count them against the change.`]
     : [];
   notes.push(awareness(main, ws.key, depth));
+  if (o.team) notes.push(`You are in a Team: talk to a peer directly with \`${command(ctx)} message <run-id> "<text>"\`, or to whoever claims a path with \`--to-claim <path>\`. Agree on shared interfaces before you build on them.`);
   const layers = assemble(main, t, { runId: id, taskRef, parentRunId: parent?.id, depth, repo: main, worktree: ws.worktree, command: command(ctx), notes }, o.handoff);
   mkdirSync(runDir(main, id), { recursive: true });
   writeFileSync(join(runDir(main, id), "prompt.md"), render(layers));
@@ -160,6 +197,7 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
     id, template: t.name, role: t.role, modelClass: o.modelClass ?? t.model, taskRef, parentId: parent?.id, depth,
     state: "queued", stamp: stamp(layers, { runtime, provider: m.provider, model: m.model, source: m.source }, o.startedBy),
     claims, workspace: ws.key, created: now(), updated: now(),
+    ...(o.budget ? { budget: o.budget } : {}), ...(o.team ? { team: true } : {}),
   };
   saveRun(main, run);
   emit(main, { type: "run.spawned", runId: id, taskRef, data: { template: t.name, parentId: parent?.id, depth, claims, model: `${m.provider}/${m.model}` } });
@@ -353,9 +391,10 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
     if (r.state === "queued") break; // still no memory; keep the order
   }
   await sweep(ctx);
+  const swarmWaiting = await swarmTick(ctx).catch((e) => { emit(main, { type: "swarm.error", data: { error: (e as Error).message } }); return 0; });
   const openPrs = ctx.forge && Date.now() - (w.prsChecked ?? 0) > 45000 ? ((w.prsChecked = Date.now()), (w.openPrs = await checkPrs(ctx, ctx.forge))) : w.openPrs ?? 0;
   const all = listRuns(main);
-  return { live: all.filter((r) => live(r) && r.state !== "queued").length + openPrs, queued: all.filter((r) => r.state === "queued").length };
+  return { live: all.filter((r) => live(r) && r.state !== "queued").length + openPrs, queued: all.filter((r) => r.state === "queued").length + swarmWaiting };
 }
 
 // ---- the background watcher ----
@@ -412,6 +451,6 @@ export function pathVerdict(main: string, run: Run, worktree: string, file: stri
   if (!canWrite) return { ok: false, why: `a ${run.role} does not edit files; write notes to ${own}/ or start a builder with \`spawn\`` };
   const rel = relative(worktree, abs);
   if (rel.startsWith("..") || isAbsolute(rel)) return { ok: false, why: `${abs} is outside this task's worktree ${worktree}` };
-  if (!claimed(run.claims, rel)) return { ok: false, why: `${rel} is outside your claimed paths (${run.claims.join(", ") || "none"}); report it to your parent instead of editing it` };
+  if (!claimed(run.claims, rel)) return { ok: false, why: `${rel} is outside your claimed paths (${run.claims.join(", ") || "none"}); ${run.team ? `ask its holder with \`message --to-claim ${rel} "<what you need>"\`` : "report it to your parent"} instead of editing it` };
   return { ok: true, why: "claimed" };
 }

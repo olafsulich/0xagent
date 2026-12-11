@@ -11,13 +11,15 @@ import type { Ask, Starter } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
 import { defaultBranch, LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
 import { execFileSync } from "node:child_process";
-import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
+import { currentRunId, ensureWatcher, finish, message, spawn, stop, sweep, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
 import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
+import { startTask } from "./start.ts";
+import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
 import { shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
@@ -80,9 +82,14 @@ const USAGE = `0xagent ${toolVersion()}
                                      open the task's worktree and start its lead
   task new <ref | "free text"> [--title t] [--origin ...]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
+      [--budget n: a sub-lead's Worker count] [--team: may message its Team peers]
   finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
   pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
                                      push and open (or update) the task's PR
+  swarm [refs...] [--ready] [--max n] [--origin ...] | swarm status | swarm stop
+                                     queue independent tasks; the watcher starts them a few at a time
+  message <run-id> <text> | message --to-claim <path> <text>
+                                     talk to your parent, a child, or a Team peer (the holder of that path)
   stop <run-id> [--reason text]      stop a run and its Workers
   status [--task ref] [--all]        runs and their state
   sweep                              free what ended runs left running
@@ -192,33 +199,8 @@ export async function main(argv: string[]): Promise<number> {
         const title = flag(a, "title") ?? text.split(/[.\n]/)[0].slice(0, 80);
         ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
       }
-      const task = src.get(ref);
-      if (callDoor) noteDoor(repo, callDoor, task.ref);
-      const live = listRuns(repo).find((r) => r.taskRef === task.ref && r.depth === 1 && !TERMINAL.includes(r.state));
-      if (live) throw new Error(`task ${task.ref} already has a lead: run ${live.id} (${live.state})`);
-      const c = ctx();
-      const reach = await c.runtime.reachable();
-      if (!reach.ok) throw new Error(reach.why);
-      // Branch from the freshest base: origin's default branch when there is a remote.
-      const base = (() => {
-        try {
-          const b = defaultBranch(repo);
-          execFileSync("git", ["fetch", "--quiet", "origin", b], { cwd: repo, stdio: "ignore", timeout: 60000 });
-          return `origin/${b}`;
-        } catch { return "HEAD"; }
-      })();
-      const ws = await openWorkspace(repo, task.ref, task.title, c.runtime, base);
-      const note = flag(a, "note");
-      const handoff = [
-        `Task ${task.ref}: ${task.title}.`,
-        `Read the whole task first: ${task.file ?? task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
-        note ? `From Olaf: ${note}` : "",
-        origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
-      ].filter(Boolean).join("\n");
-      const kind = flag(a, "kind") ?? "build";
-      if (!["build", "plan"].includes(kind)) throw new Error(`--kind ${kind}: use build or plan`);
-      const run = await spawn(c, { template: kind === "plan" ? "planner" : "lead", handoff: kind === "plan" ? `${handoff}\nThis is a plan task: turn it into an agreement and ready tasks, never build it.` : handoff, taskRef: task.ref, workspace: ws.key, startedBy: origin ?? { kind: "cli", name: flag(a, "door") ?? "cli" } });
-      if (run.state !== "failed") src.start(task.ref, run.id);
+      if (callDoor) noteDoor(repo, callDoor, src.get(ref).ref);
+      const run = await startTask(ctx(), ref, { note: flag(a, "note"), origin, door: flag(a, "door"), kind: flag(a, "kind") });
       watch();
       out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
       return run.state === "failed" ? 1 : 0;
@@ -233,6 +215,8 @@ export async function main(argv: string[]): Promise<number> {
     const run = await spawn(ctx(), {
       template: sub ?? "", handoff, parentId, taskRef: flag(a, "task"), claims: a.flags.claim ?? [],
       modelClass: flag(a, "class") as ModelClass | undefined,
+      budget: flag(a, "budget") ? Number(flag(a, "budget")) : undefined,
+      team: bool(a, "team"),
       startedBy: parentId ? { kind: "run", name: parentId } : { kind: "cli", name: "cli" },
     });
     watch();
@@ -389,6 +373,30 @@ export async function main(argv: string[]): Promise<number> {
     else if (!items.length) console.log("nothing waiting");
     else for (const i of items) console.log(`${i.ts.slice(0, 16)} ${i.kind}${i.taskRef ? ` ${i.taskRef}` : ""}: ${i.text}${i.delivered ? ` [delivered ${i.delivered.door}]` : ""}\n`);
     if (bool(a, "ack")) markDelivered(repo, items.map((i) => i.id), flag(a, "door") ?? "cli");
+    return 0;
+  }
+
+  if (cmd === "message") {
+    const from = currentRunId(repo, flag(a, "run"));
+    if (!from) throw new Error("message is for Workers: run it from a 0xagent session (or pass --run)");
+    const toPath = flag(a, "to-claim");
+    const text = (toPath ? [sub, ...rest] : rest).filter(Boolean).join(" ");
+    if (!text.trim()) throw new Error("message needs the text");
+    const target = await message(ctx(), from, toPath ? { path: toPath } : { runId: sub }, text);
+    out(json ? { to: target.id } : `sent to ${target.role} ${target.id}`, json);
+    return 0;
+  }
+
+  if (cmd === "swarm") {
+    // `swarm [refs...] [--ready] [--max n]` queues tasks; `swarm status`; `swarm stop` clears the queue.
+    if (sub === "status") { out(getSwarm(repo) ?? "no swarm in this repo", true); return 0; }
+    if (sub === "stop") { const s = swarmStop(repo); out(s ? `queue cleared; ${Object.keys(s.started).length} started tasks keep running` : "no swarm", json); return 0; }
+    const refs = [sub, ...rest].filter(Boolean) as string[];
+    if (bool(a, "ready")) refs.push(...taskSource(repo, cfg.project).list({ status: "ready" }).map((t) => t.ref));
+    if (!refs.length) throw new Error("swarm needs task refs or --ready");
+    const s = swarmAdd(repo, refs, { max: flag(a, "max") ? Number(flag(a, "max")) : undefined, origin: parseOrigin(flag(a, "origin")) });
+    watch();
+    out(json ? s : `${s.queue.length} queued, at most ${s.max} at a time: ${s.queue.join(", ")}`, json);
     return 0;
   }
 

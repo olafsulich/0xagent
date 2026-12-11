@@ -109,7 +109,7 @@ function sessionBlock(t: Template, s: SessionInfo, names: string[]): string {
     ...(s.notes ?? []),
     `You can: ${t.can.join(", ")}.${t.cannot.length ? ` You cannot: ${t.cannot.join("; ")}.` : ""}`,
     t.can.includes("spawn")
-      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`
+      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs; \`${cmd} capabilities\` shows the models, free memory and the project's verification tools.`
       : "Never use your harness's built-in subagents or task tools.",
     `Your run dir, always writable, for notes, drafts and pages: ${s.repo}/.0xagent/runs/${s.runId}/.`,
     t.can.includes("pr") ? `To open or update the task's PR: \`${cmd} pr --title "..." --body-file <file> --tier composes|extends|oneWayDoor --why "..." [--result-file <file>]\` (it tells you when the project needs the result rows). Write the PR body in your run dir.` : "",

@@ -4,7 +4,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:
 import { join } from "node:path";
 import { routeEvent, routeQuestion } from "./attention.ts";
 import { loadConfig, MODEL_CLASSES, repoRoot, resolveModel, stateDir } from "./config.ts";
-import type { ModelClass, Runtime } from "./config.ts";
+import type { Config, ModelClass, Runtime } from "./config.ts";
 import { appendJsonl } from "./fsx.ts";
 import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
 import type { Ask, Starter } from "./store.ts";
@@ -21,6 +21,8 @@ import { forgeFor } from "./forge.ts";
 import { startTask } from "./start.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
 import { shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
+import { jevSettings, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
+import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
 import { openPr, TIERS } from "./pipeline.ts";
@@ -37,6 +39,8 @@ export function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    // `--` ends the flags: free text after it may start with dashes (the MCP server always sends it).
+    if (a === "--") { out._.push(...argv.slice(i + 1)); break; }
     if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split(/=(.*)/s, 2);
       const val = v !== undefined ? v : argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
@@ -77,6 +81,8 @@ const USAGE = `0xagent ${toolVersion()}
   jev                                Jev's shadow calls: what it would have routed, against the rules and Olaf's answers
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
+  capabilities                       what this project can do now: runtime, models, memory, tools, merge rules
+  mcp                                the same calls as an MCP server on stdio (for T3 or Claude Code)
 
   task start <ref> [--note text] [--origin schedule:<name>|event:<name>] [--kind build|plan]
                                      open the task's worktree and start its lead
@@ -90,6 +96,7 @@ const USAGE = `0xagent ${toolVersion()}
                                      queue independent tasks; the watcher starts them a few at a time
   message <run-id> <text> | message --to-claim <path> <text>
                                      talk to your parent, a child, or a Team peer (the holder of that path)
+  steer <run-id> <text> [--queue]    send Olaf's words into a live run's session (--queue: after its turn)
   stop <run-id> [--reason text]      stop a run and its Workers
   status [--task ref] [--all]        runs and their state
   sweep                              free what ended runs left running
@@ -109,6 +116,12 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "guide") {
     const guide = readFileSync(join(import.meta.dirname, "..", "docs", "front-door.md"), "utf8");
     console.log(guide);
+    return 0;
+  }
+  if (cmd === "mcp") {
+    // Before config and door handling: the server only relays, each tool call runs this CLI afresh.
+    const { serve } = await import("./mcp.ts");
+    await serve(mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd())));
     return 0;
   }
 
@@ -163,6 +176,25 @@ export async function main(argv: string[]): Promise<number> {
     const runtime = cfg.project.runtime as Runtime;
     const models = listTemplates(repo).map((t) => ({ template: t.name, class: t.model, ...resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model }) }));
     out({ projectFile: cfg.projectFile, userFile: cfg.userFile, project: cfg.project, classes: MODEL_CLASSES, models }, true);
+    return 0;
+  }
+
+  if (cmd === "capabilities") {
+    const caps = await capabilities(repo, cfg, () => ctx().runtime);
+    if (json) { out(caps, true); return 0; }
+    const t = caps.tasks;
+    console.log([
+      `0xagent ${caps.version} in ${caps.repo}`,
+      `runtime   ${caps.runtime.name}: ${caps.runtime.reachable ? "reachable" : `not reachable (${caps.runtime.why})`}`,
+      `models    ${caps.models.map((m) => `${m.template} ${m.model}`).join(", ")}`,
+      `memory    ${caps.memory.freeMb} MB free, a run starts above ${caps.memory.minFreeMb} MB; ${caps.runs.live} live, ${caps.runs.queued} queued`,
+      `depth     Workers nest up to ${caps.maxDepth} levels`,
+      `tools     ${caps.tools.length ? caps.tools.join(", ") : "none configured"}`,
+      `tasks     ${t.source === "command" ? `command: ${t.command}` : `files in ${t.dir}/${t.writes ? ` (writes: ${t.writes})` : ""}`}`,
+      `forge     ${caps.forge}`,
+      `merge     ${Object.entries(caps.merge).map(([k, v]) => `${k}: ${v}`).join(", ")}`,
+      `jev       ${caps.jev.keyConfigured ? `key configured, ${caps.jev.mode} mode` : "no key"}`,
+    ].join("\n"));
     return 0;
   }
 
@@ -252,6 +284,21 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "stop") {
     const stopped = await stop(ctx(), sub ?? "", flag(a, "reason") ?? "stopped from the CLI");
     out(json ? stopped : stopped.map((r) => `${r.id} stopped`).join("\n") || "nothing to stop", json);
+    return 0;
+  }
+
+  if (cmd === "steer") {
+    const text = rest.join(" ");
+    if (!sub || !text.trim()) throw new Error("steer needs a run id and the text: steer <run-id> <text> [--queue]");
+    const run = getRun(repo, sub);
+    if (TERMINAL.includes(run.state)) throw new Error(`run ${run.id} has ended (${run.state}); there is no session to steer. Start the task again or comment on its PR.`);
+    if (!run.handle) throw new Error(`run ${run.id} is ${run.state} and has no session yet; steer it once it starts`);
+    // steer lands in the current turn; --queue waits until the turn ends.
+    const delivery = bool(a, "queue") ? "queue" : "steer";
+    const r = await ctx().runtime.send(run.handle, `[0xagent] From Olaf: ${text}`, delivery);
+    if (!r.delivered) throw new Error(`could not reach run ${run.id}: ${r.error ?? "not delivered"}`);
+    emit(repo, { type: "run.steered", runId: run.id, taskRef: run.taskRef, data: { delivery, text } });
+    out(json ? { runId: run.id, delivery } : `${delivery === "steer" ? "steered" : "queued for"} ${run.id}`, json);
     return 0;
   }
 
@@ -408,6 +455,35 @@ export async function main(argv: string[]): Promise<number> {
   return 2;
 }
 
+// Static awareness (docs/design/factory.md §3.5): what is possible right now, fetched on demand.
+// Never includes the Jev key itself, only whether there is one.
+export async function capabilities(repo: string, cfg: Config, runtime: () => RuntimeImpl) {
+  const p = cfg.project;
+  const reach = await (async () => { try { return await runtime().reachable(); } catch (e) { return { ok: false, why: (e as Error).message }; } })();
+  const models = listTemplates(repo).map((t) => {
+    try {
+      const m = resolveModel(p, { runtime: p.runtime, role: t.role, templateClass: t.model });
+      return { template: t.name, class: t.model, model: `${m.provider}/${m.model}`, source: m.source };
+    } catch (e) { return { template: t.name, class: t.model, model: "none", source: (e as Error).message }; }
+  });
+  const runs = listRuns(repo);
+  const freeMb = availableMb();
+  const j = jevSettings(cfg);
+  return {
+    version: toolVersion(),
+    repo,
+    runtime: { name: p.runtime, reachable: reach.ok, why: reach.why },
+    models,
+    memory: { freeMb, minFreeMb: p.minFreeMb, canStart: freeMb >= p.minFreeMb },
+    runs: { live: runs.filter((r) => !TERMINAL.includes(r.state) && r.state !== "queued").length, queued: runs.filter((r) => r.state === "queued").length },
+    maxDepth: p.maxDepth,
+    tools: p.tools,
+    tasks: p.tasks,
+    forge: p.forge,
+    merge: p.merge,
+    jev: { keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
+  };
+}
 
 const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
 if (entry && import.meta.url === `file://${entry}`) {

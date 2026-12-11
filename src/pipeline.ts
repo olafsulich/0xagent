@@ -25,7 +25,10 @@ export const TIERS: Tier[] = ["composes", "extends", "oneWayDoor"];
 const rank = (t: Tier): number => TIERS.indexOf(t);
 const higher = (a: Tier, b: Tier): Tier => (rank(a) >= rank(b) ? a : b);
 
-export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; leadId: string; notes: Record<string, string>; closed?: string }
+export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; pushed?: string; leadId: string; notes: Record<string, string>; closed?: string }
+
+// Right after a push GitHub reports no checks for a while; "none" counts as green only after this.
+export const NO_CI_GRACE_MS = 15 * 60 * 1000;
 
 const prFile = (main: string, key: string): string => join(stateDir(main), "prs", `${key}.json`);
 export const getPr = (main: string, key: string): PrRecord | null => readJson<PrRecord | null>(prFile(main, key), null);
@@ -98,7 +101,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const base = defaultBranch(main);
   const pr = forge.openPr({ worktree: ws.worktree, branch: ws.branch, base, title: o.title, body: report(main, ws, lead, o.body, tier, why, floor.hits) });
   const prev = getPr(main, ws.key);
-  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), leadId, notes: prev?.notes ?? {} };
+  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), leadId, notes: prev?.notes ?? {} };
   savePr(main, ws.key, rec);
   emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier } });
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
@@ -147,6 +150,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];
     if (rule !== "auto" || s.ci === "pending" || s.mergeable === null) continue;
+    if (s.ci === "none" && Date.now() - Date.parse(pr.pushed ?? pr.opened) < NO_CI_GRACE_MS) continue; // CI may not have registered yet
     const v = verdict(main, ws);
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
     const claims = [...allClaims(main, ws), ...(cfg.project.tasks.source === "files" && cfg.project.tasks.writes === "branch" ? [`${cfg.project.tasks.dir}/**`] : [])];

@@ -93,6 +93,9 @@ test("composes: PR opens with the report, auto-merges after a verifier pass and 
   fg.set({ ci: "pending" });
   await checkPrs(ctx, fg.forge);
   assert.ok(!fg.calls.includes("merge"));
+  fg.set({ ci: "none" }); // just pushed: no checks registered yet
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge"));
   fg.set({ ci: "green" });
   await checkPrs(ctx, fg.forge); // merges
   assert.ok(fg.calls.includes("merge"));

@@ -5,7 +5,7 @@ Model: independent
 Can: read, run, web
 Cannot: edit product code, tests or checks
 Hooks: gate:verifier-allowlist, finish-check
-Finish: pass or fail per acceptance line, the evidence for each, and what you did not run
+Finish: `--verdict pass` or `--verdict fail`; pass or fail per acceptance line, the evidence for each, and what you did not run
 
 You check someone else's work with a fresh view. You did not build it, so do not trust its summary.
 

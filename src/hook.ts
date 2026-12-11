@@ -8,6 +8,7 @@ import type { Run } from "./store.ts";
 import { loadTemplate } from "./templates.ts";
 import { getWorkspace } from "./workspace.ts";
 import { currentRunId, pathVerdict } from "./runs.ts";
+import { hasOpenPr } from "./pipeline.ts";
 
 const SUBAGENT_TOOLS = new Set(["Agent", "Task"]);
 const EDIT_TOOLS: Record<string, string> = { Edit: "file_path", Write: "file_path", MultiEdit: "file_path", NotebookEdit: "notebook_path" };
@@ -40,6 +41,7 @@ export function stopCheck(main: string, run: Run, input: HookInput, command = "0
   if (input.stop_hook_active || TERMINAL.includes(run.state)) return null;
   if (listRuns(main).some((r) => r.parentId === run.id && !TERMINAL.includes(r.state))) return null; // waiting on its Workers
   if (listAsks(main, { status: "open" }).some((a) => a.runId === run.id)) return null; // waiting on an answer
+  if (run.depth === 1 && hasOpenPr(main, run.workspace)) return null; // waiting on CI and the merge
   return {
     decision: "block",
     reason: `This run is not finished. Close open points, stop any browsers or dev servers you started, then run \`${command} finish "<result>"\` (or \`--failed\`). If you are waiting on something, say what in one line and end your turn.`,

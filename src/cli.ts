@@ -15,10 +15,15 @@ import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
 import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
+import { forgeFor } from "./forge.ts";
+import type { Forge } from "./forge.ts";
+import { openPr, TIERS } from "./pipeline.ts";
+import type { Tier } from "./config.ts";
 
 // Tests swap the runtime; the CLI uses the project's.
 let runtimeOverride: RuntimeImpl | null = null;
-export const useRuntime = (r: RuntimeImpl | null): void => { runtimeOverride = r; };
+let forgeOverride: Forge | null | undefined;
+export const useRuntime = (r: RuntimeImpl | null, f?: Forge | null): void => { runtimeOverride = r; forgeOverride = f; };
 
 interface Args { _: string[]; flags: Record<string, string[]> }
 
@@ -54,8 +59,10 @@ const USAGE = `0xagent ${toolVersion()}
   events [--last n]
 
   task start <ref> [--note text]     open the task's worktree and start its lead
+  task new <ref | "free text"> [--title t]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
-  finish <result> [--failed] [--file f]   end the calling run with its result
+  finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
+  pr --title t --body-file f --tier composes|extends|oneWayDoor --why w   push and open (or update) the task's PR
   stop <run-id> [--reason text]      stop a run and its Workers
   status [--task ref] [--all]        runs and their state
   sweep                              free what ended runs left running
@@ -76,7 +83,7 @@ export async function main(argv: string[]): Promise<number> {
   // State and config always come from the primary worktree, also when a Worker calls from a task worktree.
   const repo = mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd()));
   const cfg = loadConfig(repo);
-  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime) });
+  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime), forge: forgeOverride !== undefined ? forgeOverride : forgeFor(cfg.project.forge) });
   const me = (): string => {
     const id = currentRunId(repo, flag(a, "run"));
     if (!id) throw new Error("not inside a 0xagent run: pass --run <id>");
@@ -130,8 +137,15 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     }
     if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
-    if (sub === "start") {
-      const ref = rest[0] ?? "";
+    if (sub === "start" || sub === "new") {
+      // `task new "<free text>"` files a draft first; `task new tasks/0062` is the same as start.
+      let ref = rest[0] ?? "";
+      const text = rest.join(" ");
+      if (sub === "new" && !/^(tasks\/)?\d{3,}\b/.test(ref) && !/^[a-z]+:/.test(ref)) {
+        if (!text.trim()) throw new Error('task new needs a ref or the text of the task');
+        const title = flag(a, "title") ?? text.split(/[.\n]/)[0].slice(0, 80);
+        ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
+      }
       const task = src.get(ref);
       const live = listRuns(repo).find((r) => r.taskRef === task.ref && r.depth === 1 && !TERMINAL.includes(r.state));
       if (live) throw new Error(`task ${task.ref} already has a lead: run ${live.id} (${live.state})`);
@@ -172,8 +186,23 @@ export async function main(argv: string[]): Promise<number> {
     const file = flag(a, "file");
     const summary = file ? readFileSync(file, "utf8") : [sub, ...rest].filter(Boolean).join(" ");
     if (!summary.trim()) throw new Error("finish needs the result: finish \"<result>\" or --file f");
-    const run = await finish(ctx(), me(), bool(a, "failed") ? "failed" : "done", summary);
+    const v = flag(a, "verdict");
+    if (v && v !== "pass" && v !== "fail") throw new Error("--verdict is pass or fail");
+    const run = await finish(ctx(), me(), bool(a, "failed") ? "failed" : "done", summary, v as "pass" | "fail" | undefined);
     out(json ? run : `${run.id} ${run.state}`, json);
+    return 0;
+  }
+
+  if (cmd === "pr") {
+    const c = ctx();
+    if (!c.forge) throw new Error(`forge is "${cfg.project.forge}" in ${cfg.projectFile}; there is no forge to open a PR on`);
+    const title = flag(a, "title");
+    const body = flag(a, "body-file") ? readFileSync(flag(a, "body-file")!, "utf8") : flag(a, "body") ?? "";
+    const tier = flag(a, "tier") as Tier;
+    if (!title || !body.trim() || !tier || !flag(a, "why")) throw new Error(`pr needs --title, --body or --body-file, --tier (${TIERS.join("|")}) and --why`);
+    const pr = await openPr(c, c.forge, me(), { title, body, tier, why: flag(a, "why")! });
+    watch();
+    out(json ? pr : `${pr.url} tier ${pr.tier}${pr.tier !== tier ? ` (raised by the path floor from ${tier})` : ""}, merge: ${cfg.project.merge[pr.tier]}`, json);
     return 0;
   }
 

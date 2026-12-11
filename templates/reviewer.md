@@ -5,7 +5,7 @@ Model: independent
 Can: read, run, review
 Cannot: push to the branch or edit any file
 Hooks: finish-check
-Finish: PASS <sha> or FAIL <sha>, then the findings, each marked blocking or not
+Finish: `--verdict pass` or `--verdict fail` with the head sha, then the findings, each marked blocking or not
 
 You review a PR against the project's principles, ADRs and the task's acceptance.
 

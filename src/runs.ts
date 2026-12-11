@@ -15,6 +15,8 @@ import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunS
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace } from "./workspace.ts";
+import type { Forge } from "./forge.ts";
+import { checkPrs, hasOpenPr } from "./pipeline.ts";
 
 export interface Ctx {
   main: string; // the primary worktree; all state lives under its .0xagent/
@@ -22,6 +24,7 @@ export interface Ctx {
   runtime: Runtime;
   memMb?: () => number;
   procs?: () => Proc[];
+  forge?: Forge | null;
 }
 
 const live = (r: Run): boolean => !TERMINAL.includes(r.state);
@@ -153,13 +156,14 @@ export async function tryStart(ctx: Ctx, run: Run): Promise<Run> {
 
 const BRIEF = 600;
 
-export async function finish(ctx: Ctx, runId: string, status: "done" | "failed", summary: string): Promise<Run> {
+export async function finish(ctx: Ctx, runId: string, status: "done" | "failed", summary: string, verdict?: "pass" | "fail"): Promise<Run> {
   const { main } = ctx;
   const before = getRun(main, runId);
   if (!live(before)) throw new Error(`run ${runId} is already ${before.state}`);
   const file = join(runDir(main, runId), "result.md");
   writeFileSync(file, `${summary.trim()}\n`);
-  const run = setRunState(main, runId, status, { result: file });
+  if ((before.role === "verifier" || before.role === "reviewer") && status === "done" && !verdict) throw new Error(`a ${before.role} finishes with --verdict pass or --verdict fail`);
+  const run = setRunState(main, runId, status, { result: file, ...(verdict ? { verdict } : {}) });
   emit(main, { type: "worker.finished", runId, taskRef: run.taskRef, data: { status, role: run.role } });
   await report(ctx, run, summary);
   return run;
@@ -225,7 +229,7 @@ export async function sweep(ctx: Ctx): Promise<{ runs: number; killed: number }>
 export const NUDGE = (cmd: string): string =>
   `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn.`;
 
-export interface WatchState { cursor: unknown; reconciled: boolean }
+export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?: number; openPrs?: number }
 
 async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
   const { main } = ctx;
@@ -238,6 +242,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   // A run waiting on its own children or on an open ask is allowed to rest.
   if (listRuns(main).some((c) => c.parentId === run.id && live(c))) return;
   if (listAsks(main, { status: "open" }).some((q) => q.runId === run.id)) return;
+  if (run.depth === 1 && hasOpenPr(main, run.workspace)) return; // a lead waits for CI and the merge
   if (!run.nudged) {
     saveRun(main, { ...run, nudged: true });
     await ctx.runtime.send(run.handle, NUDGE(command(ctx)), "queue");
@@ -280,8 +285,9 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
     if (r.state === "queued") break; // still no memory; keep the order
   }
   await sweep(ctx);
+  const openPrs = ctx.forge && Date.now() - (w.prsChecked ?? 0) > 45000 ? ((w.prsChecked = Date.now()), (w.openPrs = await checkPrs(ctx, ctx.forge))) : w.openPrs ?? 0;
   const all = listRuns(main);
-  return { live: all.filter((r) => live(r) && r.state !== "queued").length, queued: all.filter((r) => r.state === "queued").length };
+  return { live: all.filter((r) => live(r) && r.state !== "queued").length + openPrs, queued: all.filter((r) => r.state === "queued").length };
 }
 
 // ---- the background watcher ----

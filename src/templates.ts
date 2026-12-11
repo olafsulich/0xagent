@@ -101,15 +101,16 @@ function layer(name: string, source: string, text: string, cap: number | null): 
 }
 
 // The generated block: who this Worker is and how it reaches the rest of the system. Kept short.
-function sessionBlock(t: Template, s: SessionInfo): string {
+function sessionBlock(t: Template, s: SessionInfo, names: string[]): string {
   const cmd = s.command ?? "0xagent";
   const lines = [
     `You are a ${t.role} Worker in 0xagent, run ${s.runId}${s.taskRef ? `, task ${s.taskRef}` : ""}${s.parentRunId ? `, started by run ${s.parentRunId}` : ""}.`,
     s.worktree ? `Work in ${s.worktree}; it is this task's git worktree and branch.` : "",
     `You can: ${t.can.join(", ")}.${t.cannot.length ? ` You cannot: ${t.cannot.join("; ")}.` : ""}`,
     t.can.includes("spawn")
-      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\`; it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`
+      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`
       : "Never use your harness's built-in subagents or task tools.",
+    t.can.includes("pr") ? `To open or update the task's PR: \`${cmd} pr --title "..." --body-file <file> --tier composes|extends|oneWayDoor --why "..."\`. Write notes and the PR body under your run dir (\`.0xagent/runs/${s.runId}/\` in ${s.repo}).` : "",
     `You never talk to Olaf directly: \`${cmd} ask "<question>" --option a=... --option b=... --recommend a --reason "..."\` for a decision, \`${cmd} tell "<outcome>"\` for news.`,
     `When you are done, run \`${cmd} finish "<result>"\` (or \`--failed\`) with: ${t.finish}. Ending without it counts as failed.`,
   ];
@@ -123,7 +124,7 @@ export function assemble(repo: string | null, t: Template, session: SessionInfo,
     layer("principles", pFile, stripTitle(readFileSync(pFile, "utf8")), CAPS.principles),
     layer(`template:${t.name}`, t.file, t.body, CAPS.template),
     layer("project", "AGENTS.md (pointer)", agents, null),
-    layer("session", "generated", sessionBlock(t, session), null),
+    layer("session", "generated", sessionBlock(t, session, listTemplates(repo, source).map((x) => x.name)), null),
     layer("handoff", "parent", handoff, CAPS.handoff),
   ];
 }

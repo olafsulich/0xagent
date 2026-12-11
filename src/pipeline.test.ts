@@ -158,8 +158,12 @@ test("branch-mode tasks: start and the done state are commits on the task branch
   const onBranch = readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8");
   assert.match(onBranch, /Status: done/);
   assert.match(onBranch, /## Result\n\nAC-T1 · pass/);
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "AC-T1 · pass · quiz.test.ts (rerun)" });
+  const again = readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8");
+  assert.equal(again.match(/AC-T1 · pass/g)?.length, 1);
+  assert.match(again, /\(rerun\)/);
   assert.match(git(ws.worktree, "log", "--format=%s", "-3"), /0001: done\n0001: active|0001: done/);
-  assert.match(git(ws.worktree, "show", "--stat", "HEAD~1"), /INDEX\.md/);
+  assert.match(git(ws.worktree, "log", "--stat", "--format=%s", "-4"), /INDEX\.md/);
   assert.equal(git(ws.worktree, "status", "--porcelain"), "");
   // the task folder never blocks auto-merge
   fg.set({ files: ["src/quiz/a.ts", "tasks/0001-quiz.md", "tasks/INDEX.md"] });

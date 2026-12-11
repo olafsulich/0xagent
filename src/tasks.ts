@@ -74,6 +74,18 @@ export function appendToSection(text: string, section: string, add: string): str
   return `${lines.join("\n")}\n`;
 }
 
+// Replace a section's body (or add the section): a second `pr` rewrites the Result rows, never doubles them.
+export function replaceSection(text: string, section: string, body: string): string {
+  const heading = `## ${section}`;
+  const lines = text.replace(/\s*$/, "").split("\n");
+  const start = lines.findIndex((l) => l.trim() === heading);
+  if (start < 0) return appendToSection(text, section, body);
+  let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  lines.splice(start + 1, end - start - 1, "", body.trim(), ...(end < lines.length ? [""] : []));
+  return `${lines.join("\n")}\n`;
+}
+
 // ---- local files ----
 
 type Op = { ref: string; kind: "start"; runId: string } | { ref: string; kind: "comment"; text: string } | { ref: string; kind: "finish"; outcome: Outcome };
@@ -145,7 +157,7 @@ export class LocalTasks implements TaskSource {
     const file = join(wt, relative(this.main, src));
     if (!existsSync(file)) { mkdirSync(join(wt, this.dir), { recursive: true }); copyFileSync(src, file); }
     let text = readFileSync(file, "utf8");
-    if (op.kind === "finish") text = appendToSection(setHeader(setHeader(text, "Status", "done"), "Updated", today()), "Result", op.outcome.summary);
+    if (op.kind === "finish") text = replaceSection(setHeader(setHeader(text, "Status", "done"), "Updated", today()), "Result", op.outcome.summary);
     else text = this.edit(text, op);
     writeFileSync(file, text);
     if (this.index) execFileSync("sh", ["-c", this.index], { cwd: wt, stdio: ["ignore", "pipe", "pipe"] });

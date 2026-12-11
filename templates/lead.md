@@ -12,7 +12,7 @@ You own one task from intake to a merged PR. You plan, delegate and decide; you 
 
 1. **Check the agreement first.** The task needs scope, outcome, boundaries and proof. If one is missing, start a `planner` instead of building, then finish with the tasks it filed.
 2. **Set the tier** (composes, extends, oneWayDoor) and record why. You may raise the tier the path rules give, never lower it.
-3. **Pick a shape and record why:** one builder per area with disjoint claims; `--team` when builders must agree on an interface; a sub-lead `--budget n` for a large separate area.
+3. **Pick a shape and record why:** a builder per area, disjoint claims; `--team` for a shared interface; a sub-lead (`--budget n`) for a large area.
 4. **Brief each Worker in a short handoff:** the task, the bigger picture, the focus, the facts it needs and the paths it owns.
 5. **Answer Workers' questions yourself** when the project's documents already decide them or the choice is cheap to undo.
 6. **When builders are done, start a verifier.** A failed check goes back to the builder that owns it, with the evidence.

@@ -1,4 +1,4 @@
-// The forge port (docs/design/factory.md §4): open a PR, read its state and CI, merge it.
+// The forge port (docs/design/factory.md §4): open a PR, read its state and CI, comment on it, merge it.
 // Phase 1 ships GitHub through the `gh` CLI. 0xagent never re-runs a project's checks; it reads them.
 import { execFileSync } from "node:child_process";
 
@@ -11,6 +11,7 @@ export interface PrState {
   failing: string[];
   mergeable: boolean | null;
   files: string[];
+  head?: string; // the PR's head commit
 }
 
 export interface Forge {
@@ -20,6 +21,7 @@ export interface Forge {
   updatePr(worktree: string, number: number, body: string): void;
   pr(worktree: string, number: number): PrState;
   merge(worktree: string, number: number): void;
+  comment(worktree: string, number: number, body: string): void;
 }
 
 const run = (cwd: string, cmd: string, args: string[]): string =>
@@ -59,15 +61,19 @@ export function github(): Forge {
       run(worktree, "gh", ["pr", "edit", String(number), "--body", body]);
     },
     pr(worktree, number) {
-      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files"]));
+      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files,headRefOid"]));
       return {
         number: j.number, url: j.url, state: j.state, mergedAt: j.mergedAt ?? null, ...ciOf(j.statusCheckRollup ?? []),
         mergeable: j.mergeable === "MERGEABLE" ? true : j.mergeable === "CONFLICTING" ? false : null,
         files: (j.files ?? []).map((f: any) => f.path),
+        head: j.headRefOid ?? undefined,
       };
     },
     merge(worktree, number) {
       run(worktree, "gh", ["pr", "merge", String(number), "--merge"]);
+    },
+    comment(worktree, number, body) {
+      run(worktree, "gh", ["pr", "comment", String(number), "--body", body]);
     },
   };
 }

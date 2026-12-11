@@ -466,7 +466,7 @@ Each phase ends with real ai-course tasks merged through it.
    - Attention: rules only.
    - Exit: three ai-course tasks from `Ready` merged, with at most one front-door message per task plus real asks.
 2. **Phase 2: review + Grok Bot.**
-   - The reviewer on `pr.opened`, 0xagent PRs only.
+   - The reviewer on `pr.opened`, 0xagent PRs only. **Built 2026-12-11:** `pr` starts it as the lead's child on extends and one-way-door PRs (and any tier set to `auto-after-review`). A review counts for one head commit; a push stops a stale one and starts the next. Its result is posted on the PR. At most two reviews: a FAIL goes to the lead, a second FAIL to Olaf. Auto-merge waits for a PASS at the PR's head; a `human` tier tells Olaf once the review passed.
    - The Grok Bot front door, keeping the same asks and outcomes, plus `--origin` for its schedules.
    - The decision page.
    - Jev classifier in shadow mode.

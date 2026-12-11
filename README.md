@@ -109,7 +109,7 @@ The previous job runner (formerly orka) was deleted on 2026-12-11; it is in the 
 ## Roadmap
 
 1. **Core + T3 + local tasks:** templates and prompt layers, separate sessions only, the lead → builders → verifier → PR flow, merge by tier, rules-only attention, resource cleanup per run.
-2. **Review + Grok Bot:** a reviewer on every 0xagent PR, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode.
+2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Done: the reviewer and the Grok Bot webhook door.
 3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources.
 4. **Self-improvement:** a weekly audit of where time and rounds went, and repeated review findings proposed as house rules.
 

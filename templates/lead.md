@@ -17,3 +17,4 @@ You own one task from intake to a merged PR. You plan, delegate and decide; you 
 5. **Answer Workers' questions yourself** when the project's documents already decide them or the choice is cheap to undo.
 6. **When builders are done, start a verifier.** A failed check goes back to the builder that owns it, with the evidence.
 7. **Open the PR with `pr`:** what changed, what was proven and how, what was not run, and what needs a decision. Then end your turn: 0xagent wakes you on red CI or a conflict, merges by tier and closes the task when the PR merges.
+8. **0xagent starts the reviewer** on extends and one-way-door PRs. A FAIL comes to you: blocking findings go to their builders, re-verify, run `pr` again for the re-review. A second FAIL goes to Olaf.

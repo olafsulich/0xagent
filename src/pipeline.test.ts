@@ -10,7 +10,7 @@ import { checkPrs, getPr, openPr, pathFloor } from "./pipeline.ts";
 import { finish, spawn } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import type { Runtime } from "./runtime.ts";
-import { getRun, readEvents } from "./store.ts";
+import { getRun, listRuns, readEvents } from "./store.ts";
 import { getWorkspace, openWorkspace } from "./workspace.ts";
 
 function fakeForge() {
@@ -23,6 +23,7 @@ function fakeForge() {
     updatePr() { calls.push("update"); },
     pr() { return state; },
     merge() { calls.push("merge"); state = { ...state, state: "MERGED", mergedAt: "now" }; },
+    comment(_w, _n, body) { calls.push(`comment ${body}`); },
   };
   return { forge, calls, set: (s: Partial<PrState>) => { state = { ...state, ...s }; } };
 }
@@ -109,15 +110,81 @@ test("composes: PR opens with the report, auto-merges after a verifier pass and 
   assert.ok(f.archived.includes("t1"));
 });
 
-test("a one-way-door path raises the tier; it never auto-merges and Olaf is told", async () => {
-  const { repo, fg, ctx, ws, lead } = await setup({ risk: { oneWayDoor: ["src/quiz/**"] } });
+const inboxText = (repo: string): string => { try { return readFileSync(join(repo, ".0xagent/inbox.jsonl"), "utf8"); } catch { return ""; } };
+const reviewers = (repo: string) => listRuns(repo).filter((r) => r.role === "reviewer");
+
+test("a one-way-door path raises the tier; it is reviewed, never auto-merges, and Olaf is told once the review passed", async () => {
+  const { repo, fg, ctx, lead } = await setup({ risk: { oneWayDoor: ["src/quiz/**"] } });
   const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "small" });
   assert.equal(pr.tier, "oneWayDoor");
   assert.match(pr.why, /raised/);
+  assert.doesNotMatch(inboxText(repo), /ready for your merge/); // not before the review
+  const [rv] = reviewers(repo);
+  assert.equal(rv.parentId, lead.id);
+  await finish(ctx, rv.id, "done", "PASS abc", "pass");
+  fg.set({ head: pr.head });
+  await checkPrs(ctx, fg.forge);
   await checkPrs(ctx, fg.forge);
   assert.ok(!fg.calls.includes("merge"));
-  assert.match(readFileSync(join(repo, ".0xagent/inbox.jsonl"), "utf8"), /ready for your merge/);
-  void ws;
+  assert.equal(inboxText(repo).match(/passed review and is ready for your merge/g)?.length, 1);
+  assert.equal(fg.calls.filter((c) => c.startsWith("comment") && /PASS/.test(c)).length, 1);
+});
+
+test("composes gets no reviewer", async () => {
+  const { repo, fg, ctx, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "small" });
+  assert.equal(reviewers(repo).length, 0);
+});
+
+test("auto-after-review: merges only after a review passed at the PR's head; a push makes it stale", async () => {
+  const { repo, ws, fg, ctx, lead, by } = await setup({ merge: { composes: "auto", extends: "auto-after-review", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "changes behaviour" });
+  fg.set({ head: pr.head });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge")); // the reviewer has not finished
+  const [r1] = reviewers(repo);
+  // a repair push before the review ends stops the stale reviewer and starts one on the new head
+  writeFileSync(join(ws.worktree, "src/quiz/a.ts"), "c\n");
+  git(ws.worktree, "commit", "-qam", "repair");
+  const pr2 = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "changes behaviour" });
+  assert.equal(getRun(repo, r1.id).state, "stopped");
+  const r2 = reviewers(repo).find((r) => r.id !== r1.id)!;
+  await finish(ctx, r2.id, "done", "PASS", "pass");
+  fg.set({ head: pr.head }); // GitHub still shows the old head: the pass is for another commit
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge"));
+  fg.set({ head: pr2.head });
+  await checkPrs(ctx, fg.forge);
+  assert.ok(fg.calls.includes("merge"));
+  assert.match(getPr(repo, ws.key)!.notes.auto, /review passed/);
+});
+
+test("a FAIL goes to the lead; a second FAIL goes to Olaf; no third reviewer", async () => {
+  const { repo, ws, f, fg, ctx, lead } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
+  const [r1] = reviewers(repo);
+  await finish(ctx, r1.id, "done", "FAIL: AC-T1 not met (blocking)", "fail");
+  assert.ok(f.sent.some((s) => s.threadId === "t1" && /reviewer\) done/.test(s.text) && /AC-T1 not met/.test(s.text)));
+  fg.set({ head: pr.head });
+  await checkPrs(ctx, fg.forge);
+  assert.doesNotMatch(inboxText(repo), /failed review/); // one FAIL is the lead's to repair
+  writeFileSync(join(ws.worktree, "src/quiz/a.ts"), "d\n");
+  git(ws.worktree, "commit", "-qam", "repair");
+  const pr2 = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
+  const r2 = reviewers(repo).find((r) => r.id !== r1.id)!;
+  assert.match(readFileSync(join(repo, ".0xagent/runs", r2.id, "prompt.md"), "utf8"), /Round 2 of 2/);
+  await finish(ctx, r2.id, "done", "FAIL again", "fail");
+  fg.set({ head: pr2.head });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(inboxText(repo).match(/failed review 2 times/g)?.length, 1);
+  writeFileSync(join(ws.worktree, "src/quiz/a.ts"), "e\n");
+  git(ws.worktree, "commit", "-qam", "third try");
+  await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
+  assert.equal(reviewers(repo).length, 2);
+  assert.match(inboxText(repo), /changed after its 2 reviews/);
 });
 
 test("red CI is sent to the lead once; files outside claims block auto-merge; closed PR fails the task", async () => {

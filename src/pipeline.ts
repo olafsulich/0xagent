@@ -1,14 +1,14 @@
 // The PR end of a task (docs/design/factory.md §5 steps 5-8, §5a): open the PR with the aggregated
-// report, set the tier (the lead's call, never below the path floor), merge by policy, and close the
-// task when the PR is merged. A task is done when its PR is merged, and not before.
+// report, set the tier (the lead's call, never below the path floor), review it (extends and up),
+// merge by policy, and close the task when the PR is merged. A task is done when its PR is merged.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stateDir } from "./config.ts";
-import type { Tier } from "./config.ts";
+import type { MergeRule, Tier } from "./config.ts";
 import type { Forge } from "./forge.ts";
 import { appendJsonl, readJson, writeJson } from "./fsx.ts";
-import { claimed, stop } from "./runs.ts";
+import { claimed, spawn, stop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { emit, getRun, listRuns, now, setRunState, TERMINAL } from "./store.ts";
 import type { Run } from "./store.ts";
@@ -25,7 +25,16 @@ export const TIERS: Tier[] = ["composes", "extends", "oneWayDoor"];
 const rank = (t: Tier): number => TIERS.indexOf(t);
 const higher = (a: Tier, b: Tier): Tier => (rank(a) >= rank(b) ? a : b);
 
-export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; pushed?: string; leadId: string; notes: Record<string, string>; closed?: string }
+export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; pushed?: string; head?: string; leadId: string; notes: Record<string, string>; reviews?: Review[]; closed?: string }
+
+// One reviewer run per head commit. A push makes earlier reviews stale.
+export interface Review { runId: string; sha: string; posted?: boolean }
+
+// One repair and one re-review settle a PR; past that, Olaf decides (§5 step 6).
+export const MAX_REVIEWS = 2;
+
+// A separate reviewer runs on extends and one-way-door PRs, and on any tier whose merge rule asks for it.
+export const needsReview = (tier: Tier, rule: MergeRule): boolean => tier !== "composes" || rule === "auto-after-review";
 
 // Right after a push GitHub reports no checks for a while; "none" counts as green only after this.
 export const NO_CI_GRACE_MS = 15 * 60 * 1000;
@@ -105,12 +114,97 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const base = defaultBranch(main);
   const pr = forge.openPr({ worktree: ws.worktree, branch: ws.branch, base, title: o.title, body: report(main, ws, lead, o.body, tier, why, floor.hits) });
   const prev = getPr(main, ws.key);
-  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), leadId, notes: prev?.notes ?? {} };
+  const head = git(ws.worktree, ["rev-parse", "HEAD"]);
+  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), head, leadId, notes: prev?.notes ?? {}, reviews: prev?.reviews ?? [] };
   savePr(main, ws.key, rec);
-  emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier } });
+  emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier, head } });
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
-  if (cfg.project.merge[tier] === "human") await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
+  const rule = cfg.project.merge[tier];
+  if (needsReview(tier, rule)) await startReview(ctx, ws, rec);
+  else if (rule === "human") await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
   return rec;
+}
+
+// ---- review on the PR (§5 step 6) ----
+
+const live = (r: Run): boolean => !TERMINAL.includes(r.state);
+const short = (sha?: string): string => (sha ?? "?").slice(0, 7);
+
+// Tell Olaf something once per key (a head commit, a verdict), never twice.
+async function tellOnce(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text: string): Promise<void> {
+  if (pr.notes[key]) return;
+  pr.notes[key] = now();
+  savePr(ctx.main, ws.key, pr);
+  await deliver(ctx.main, ctx.runtime, "tell", ws.taskRef, text);
+}
+
+// Starts a fresh reviewer on the PR's head, as a child of the lead so the lead hears its verdict.
+// Reviews of an older head are stopped; after MAX_REVIEWS verdicts the PR goes to Olaf instead.
+export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promise<Run | null> {
+  const { main } = ctx;
+  const reviews = pr.reviews ?? (pr.reviews = []);
+  const runOf = (r: Review): Run => getRun(main, r.runId);
+  if (reviews.some((r) => r.sha === pr.head && (live(runOf(r)) || runOf(r).verdict))) return null; // this head is reviewed or under review
+  for (const r of reviews.filter((r) => live(runOf(r)))) await stop(ctx, r.runId, `stale: PR #${pr.number} moved to ${short(pr.head)}`);
+  const verdicts = reviews.filter((r) => runOf(r).verdict);
+  if (verdicts.length >= MAX_REVIEWS) {
+    await tellOnce(ctx, ws, pr, `review-limit:${pr.head}`, `PR for ${ws.taskRef} changed after its ${MAX_REVIEWS} reviews, so it needs your review and merge (tier ${pr.tier}): ${pr.url}`);
+    return null;
+  }
+  let lead = getRun(main, pr.leadId);
+  if (!live(lead)) lead = setRunState(main, lead.id, "working", { nudged: false }); // the PR still needs an owner
+  const last = verdicts.at(-1);
+  const round = verdicts.length + 1;
+  const handoff = [
+    `Review PR #${pr.number} (${pr.url}) for task ${ws.taskRef}, tier ${pr.tier}, at head ${pr.head}. Round ${round} of ${MAX_REVIEWS}.`,
+    `The change is \`git diff ${ws.base}...${pr.head}\` in your worktree. Read the task file, AGENTS.md, the ADRs and principles it points to, and the PR body (\`gh pr view ${pr.number}\`).`,
+    last ? `Round ${round - 1} said ${runOf(last).verdict} at ${short(last.sha)}: ${runOf(last).result ?? "no result file"}. Check that its blocking findings are fixed; raise new ones only for proven breaks.` : "",
+    `Finish with \`--verdict pass\` or \`--verdict fail\`. Start the result with \`PASS ${short(pr.head)}\` or \`FAIL ${short(pr.head)}\`, then the findings, each marked blocking or not. 0xagent posts your result on the PR; do not comment yourself.`,
+  ].filter(Boolean).join("\n\n");
+  try {
+    const run = await spawn(ctx, { template: "reviewer", handoff, parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+    reviews.push({ runId: run.id, sha: pr.head ?? "" });
+    savePr(main, ws.key, pr);
+    emit(main, { type: "review.started", runId: run.id, taskRef: ws.taskRef, data: { pr: pr.url, sha: pr.head, round } });
+    return run;
+  } catch (e) {
+    emit(main, { type: "review.error", taskRef: ws.taskRef, data: { error: (e as Error).message } });
+    await tellOnce(ctx, ws, pr, `review-error:${pr.head}`, `The reviewer for ${ws.taskRef} could not start (${(e as Error).message.split("\n")[0]}), so the PR needs your review: ${pr.url}`);
+    return null;
+  }
+}
+
+// The verdict of the review at this head: pass, fail, or none yet.
+export function reviewAt(main: string, pr: PrRecord, head?: string): "pass" | "fail" | null {
+  const r = (pr.reviews ?? []).filter((r) => r.sha === head).map((r) => getRun(main, r.runId)).find((run) => run.verdict);
+  return r?.verdict ?? null;
+}
+
+// Posts finished reviews on the PR and tells Olaf what is his: a reviewed PR he merges, or a second FAIL.
+async function settleReviews(ctx: Ctx, forge: Forge, ws: Workspace, pr: PrRecord, head: string | undefined): Promise<void> {
+  const { main } = ctx;
+  const reviews = pr.reviews ?? [];
+  for (const [i, r] of reviews.entries()) {
+    const run = getRun(main, r.runId);
+    if (r.posted || live(run)) continue;
+    r.posted = true;
+    savePr(main, ws.key, pr);
+    if (!run.verdict) continue; // stopped as stale, or failed without a verdict: the lead was told
+    let body = "";
+    try { body = readFileSync(run.result ?? "", "utf8").trim(); } catch { body = "(no result file)"; }
+    try { forge.comment(ws.worktree, pr.number, `**0xagent review** · round ${i + 1} · ${run.verdict.toUpperCase()} at \`${short(r.sha)}\` · ${run.stamp.model}\n\n${body}`); }
+    catch (e) { emit(main, { type: "forge.error", taskRef: ws.taskRef, data: { error: `comment: ${(e as Error).message}` } }); }
+    emit(main, { type: "review.done", runId: run.id, taskRef: ws.taskRef, data: { verdict: run.verdict, sha: r.sha } });
+  }
+  const fails = reviews.filter((r) => getRun(main, r.runId).verdict === "fail").length;
+  const now_ = reviewAt(main, pr, head);
+  if (now_ === "fail" && fails >= MAX_REVIEWS) {
+    emit(main, { type: "review.failed.twice", taskRef: ws.taskRef, data: { pr: pr.url } });
+    await tellOnce(ctx, ws, pr, `review-failed:${head}`, `PR for ${ws.taskRef} failed review ${fails} times; you decide (merge, steer the lead, or close it). The findings are on the PR: ${pr.url}`);
+  }
+  if (now_ === "pass" && ctx.cfg.project.merge[pr.tier] === "human") {
+    await tellOnce(ctx, ws, pr, `ready:${head}`, `PR for ${ws.taskRef} passed review and is ready for your merge (tier ${pr.tier}): ${pr.url}`);
+  }
 }
 
 
@@ -154,6 +248,8 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (s.state === "MERGED") { await closeTask(ctx, ws, pr, "done", `PR #${pr.number} merged`, pr.notes.auto ? "digest" : "log"); continue; }
     if (s.state === "CLOSED") { await closeTask(ctx, ws, pr, "failed", `PR #${pr.number} closed without merging`, "tell"); continue; }
     open++;
+    const head = s.head ?? pr.head;
+    await settleReviews(ctx, forge, ws, pr, head);
     // A note is sent once per occurrence: clear it once its condition is gone, so a second red CI or
     // a second conflict is reported again.
     const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };
@@ -162,7 +258,8 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. Send the failure to the builder that owns it, then re-verify and run \`pr\` again.`); continue; }
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];
-    if (rule !== "auto" || s.ci === "pending" || s.mergeable === null) continue;
+    if (rule === "human" || s.ci === "pending" || s.mergeable === null) continue;
+    if (needsReview(pr.tier, rule) && reviewAt(main, pr, head) !== "pass") continue; // the reviewer's verdict reaches the lead itself
     if (s.ci === "none" && Date.now() - Date.parse(pr.pushed ?? pr.opened) < NO_CI_GRACE_MS) continue; // CI may not have registered yet
     const v = verdict(main, ws);
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
@@ -171,7 +268,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
     try {
       forge.merge(ws.worktree, pr.number);
-      pr.notes.auto = `merged ${now()}: ${v.why}, CI ${s.ci}`;
+      pr.notes.auto = `merged ${now()}: ${v.why}${needsReview(pr.tier, rule) ? `, review passed at ${short(head)}` : ""}, CI ${s.ci}`;
       savePr(main, ws.key, pr);
       emit(main, { type: "merge.auto", taskRef: ws.taskRef, data: { pr: pr.url, why: pr.notes.auto } });
     } catch (e) {

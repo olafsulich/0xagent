@@ -12,6 +12,8 @@ import { stateDir } from "./config.ts";
 import type { ProjectConfig } from "./config.ts";
 import { parseHeaderDoc, readJson, withLock, writeJson } from "./fsx.ts";
 import { newId, now } from "./store.ts";
+import { GitHubIssues, LinearIssues } from "./tasksources.ts";
+import type { Runner } from "./tasksources.ts";
 import { getWorkspace, workspaceKey } from "./workspace.ts";
 
 export interface Task { ref: string; title: string; body: string; url: string; status: string; file?: string }
@@ -330,9 +332,34 @@ export class CommandTasks implements TaskSource {
   create(draft: Draft): string { return this.call<{ ref: string }>("create", draft).ref; }
 }
 
-export function taskSource(repo: string, cfg: ProjectConfig): TaskSource {
+// Routes each call by the ref's prefix (§4a: one project can mix sources): `gh:` to GitHub issues,
+// `lin:` to Linear, anything else to the project's own source. `list` and `create` go to the project's
+// own source. The branch-mode extras (needsResult, close, checkBranch, syncBranch) belong to one
+// source, so callers `pick(ref)` first; `local` is the file source, for its outbox.
+export class TaskRouter implements TaskSource {
+  readonly home: TaskSource;
+  private readonly remotes: Record<string, TaskSource>;
+  constructor(home: TaskSource, remotes: Record<string, TaskSource>) { this.home = home; this.remotes = remotes; }
+  pick(ref: string): TaskSource { return this.remotes[ref.match(/^([a-z]+):/)?.[1] ?? ""] ?? this.home; }
+  get local(): LocalTasks | null { return this.home instanceof LocalTasks ? this.home : null; }
+  get(ref: string): Task { return this.pick(ref).get(ref); }
+  start(ref: string, runId: string): void { this.pick(ref).start(ref, runId); }
+  comment(ref: string, text: string): void { this.pick(ref).comment(ref, text); }
+  finish(ref: string, outcome: Outcome): void { this.pick(ref).finish(ref, outcome); }
+  list(filter: { status?: string } = {}): Task[] { return this.home.list(filter); }
+  create(draft: Draft): string { return this.home.create(draft); }
+}
+
+export function taskSource(repo: string, cfg: ProjectConfig, opts: { run?: Runner } = {}): TaskRouter {
   const t = cfg.tasks;
-  if (t.source === "command") return new CommandTasks(repo, t.command);
+  const gh = new GitHubIssues(t.source === "github" ? t.repo : undefined, opts.run);
+  const lin = new LinearIssues(t.source === "linear" ? t.team : undefined, { run: opts.run });
+  const home = t.source === "github" ? gh : t.source === "linear" ? lin : t.source === "command" ? new CommandTasks(repo, t.command) : localTasks(repo, cfg);
+  return new TaskRouter(home, { gh, lin });
+}
+
+function localTasks(repo: string, cfg: ProjectConfig): LocalTasks {
+  const t = cfg.tasks as Extract<ProjectConfig["tasks"], { source: "files" }>;
   return new LocalTasks(repo, t.dir, {
     push: cfg.push,
     writes: t.writes,

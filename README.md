@@ -63,10 +63,10 @@ Agents reach you only through `0xagent ask` (a decision) and `0xagent tell` (an 
 |---|---|
 | Front door | T3 Code session, Grok Bot (webhook + CLI), CLI |
 | Runtime and harness | T3 (any provider it supports: Claude, Codex, ...), Herdr (Pi, or Claude Code directly), headless |
-| Task source | local `tasks/` files (default), your own script, GitHub issues, Linear |
+| Task source | local `tasks/` files (default), your own script, GitHub issues (`gh` CLI), Linear (GraphQL API) |
 | Forge | GitHub (PRs, CI status, review events) |
 
-**Tasks are not 0xagent state.** 0xagent holds a reference such as `tasks/0062` or `gh:owner/repo#91` and makes six calls on it: get, start, comment, finish, list and create. Local task files are updated straight on `main`, and remote ones through their API, at the moment something happens.
+**Tasks are not 0xagent state.** 0xagent holds a reference such as `tasks/0062` or `gh:owner/repo#91` and makes six calls on it: get, start, comment, finish, list and create. Local task files are updated straight on `main`, and remote ones through their API, at the moment something happens. The ref's prefix picks the adapter (`gh:` GitHub, `lin:` Linear, anything else the project's own source), so one project can mix sources. Pick the project's own source in `0xagent.json`: `"tasks": {"source": "github", "repo": "owner/repo"}` or `{"source": "linear", "team": "ENG"}`; the Linear key is read from `~/.config/0xagent/linear.key`.
 
 ## Per project
 

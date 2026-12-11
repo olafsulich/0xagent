@@ -33,7 +33,7 @@ export async function startTask(c: Ctx, ref: string, o: StartOpts = {}): Promise
   const origin = o.origin ?? null;
   const handoff = [
     `Task ${task.ref}: ${task.title}.`,
-    `Read the whole task first: ${task.file ?? task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
+    `Read the whole task first: ${task.file ?? `${task.url} (\`${cmdName} task get ${task.ref}\`)`}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
     o.note ? `From Olaf: ${o.note}` : "",
     origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
     kind === "plan" ? "This is a plan task: turn it into an agreement and ready tasks, never build it." : "",

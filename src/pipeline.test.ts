@@ -142,3 +142,27 @@ test("pr refuses a dirty worktree and a template without pr", async () => {
   const r = await spawn(ctx, { template: "researcher", handoff: "x", parentId: lead.id, startedBy: by });
   await assert.rejects(openPr(ctx, fg.forge, r.id, { title: "t", body: "b", tier: "composes", why: "w" }), /cannot open PRs/);
 });
+
+test("branch-mode tasks: start and the done state are commits on the task branch, with the index regenerated", async () => {
+  const project = { tasks: { source: "files", dir: "tasks", writes: "branch", index: "ls tasks > tasks/INDEX.md" } };
+  const { repo, fg, ctx, ws, lead } = await setup(project);
+  const { taskSource } = await import("./tasks.ts");
+  taskSource(repo, ctx.cfg.project).start("tasks/0001", lead.id);
+  assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: ready/); // main untouched
+  assert.match(readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8"), /Status: active/);
+  await assert.rejects(openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" }), /--result-file/);
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "AC-T1 · pass · quiz.test.ts" });
+  const onBranch = readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8");
+  assert.match(onBranch, /Status: done/);
+  assert.match(onBranch, /## Result\n\nAC-T1 · pass/);
+  assert.match(git(ws.worktree, "log", "--format=%s", "-3"), /0001: done\n0001: active|0001: done/);
+  assert.match(git(ws.worktree, "show", "--stat", "HEAD~1"), /INDEX\.md/);
+  assert.equal(git(ws.worktree, "status", "--porcelain"), "");
+  // the task folder never blocks auto-merge
+  fg.set({ files: ["src/quiz/a.ts", "tasks/0001-quiz.md", "tasks/INDEX.md"] });
+  const { finish: fin, spawn: sp } = await import("./runs.ts");
+  const v = await sp(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+  await fin(ctx, v.id, "done", "ok", "pass");
+  await checkPrs(ctx, fg.forge);
+  assert.ok(fg.calls.includes("merge"));
+});

@@ -37,7 +37,7 @@ export interface RuntimeModels { strong?: string; fast?: string; independent?: s
 export interface ProjectConfig {
   runtime: Runtime;
   models: Partial<Record<Runtime, RuntimeModels>>;
-  tasks: { source: "files"; dir: string } | { source: "command"; command: string };
+  tasks: { source: "files"; dir: string; writes?: "main" | "branch"; index?: string } | { source: "command"; command: string };
   forge: "github" | "none";
   tools: string[];
   risk: { oneWayDoor: string[] };

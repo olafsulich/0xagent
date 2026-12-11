@@ -62,7 +62,8 @@ const USAGE = `0xagent ${toolVersion()}
   task new <ref | "free text"> [--title t]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
   finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
-  pr --title t --body-file f --tier composes|extends|oneWayDoor --why w   push and open (or update) the task's PR
+  pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
+                                     push and open (or update) the task's PR
   stop <run-id> [--reason text]      stop a run and its Workers
   status [--task ref] [--all]        runs and their state
   sweep                              free what ended runs left running
@@ -200,7 +201,8 @@ export async function main(argv: string[]): Promise<number> {
     const body = flag(a, "body-file") ? readFileSync(flag(a, "body-file")!, "utf8") : flag(a, "body") ?? "";
     const tier = flag(a, "tier") as Tier;
     if (!title || !body.trim() || !tier || !flag(a, "why")) throw new Error(`pr needs --title, --body or --body-file, --tier (${TIERS.join("|")}) and --why`);
-    const pr = await openPr(c, c.forge, me(), { title, body, tier, why: flag(a, "why")! });
+    const result = flag(a, "result-file") ? readFileSync(flag(a, "result-file")!, "utf8") : flag(a, "result");
+    const pr = await openPr(c, c.forge, me(), { title, body, tier, why: flag(a, "why")!, result });
     watch();
     out(json ? pr : `${pr.url} tier ${pr.tier}${pr.tier !== tier ? ` (raised by the path floor from ${tier})` : ""}, merge: ${cfg.project.merge[pr.tier]}`, json);
     return 0;

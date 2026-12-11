@@ -71,13 +71,18 @@ function report(main: string, ws: Workspace, lead: Run, body: string, tier: Tier
   ].join("\n");
 }
 
-export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title: string; body: string; tier: Tier; why: string }): Promise<PrRecord> {
+export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title: string; body: string; tier: Tier; why: string; result?: string }): Promise<PrRecord> {
   const { main, cfg } = ctx;
   const lead = getRun(main, leadId);
   if (!loadTemplate(main, lead.template).can.includes("pr")) throw new Error(`a ${lead.role} cannot open PRs`);
   const ws = getWorkspace(main, lead.workspace ?? "");
   if (!ws) throw new Error(`run ${leadId} has no workspace`);
   if (!TIERS.includes(o.tier)) throw new Error(`--tier must be one of ${TIERS.join(", ")}`);
+  const src = taskSource(main, cfg.project);
+  if (src.needsResult) {
+    if (!o.result?.trim()) throw new Error("this project's PR carries the task's done state: pass --result-file with one row per acceptance id (e.g. `AC-T1 · pass · <test or evidence>`) and a `Not run:` line");
+    src.close?.(ws.taskRef, o.result);
+  }
   const dirty = git(ws.worktree, ["status", "--porcelain"]);
   if (dirty) throw new Error(`the worktree has uncommitted changes; a builder should commit them first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
   const files = changedFiles(ws);
@@ -92,7 +97,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), leadId, notes: prev?.notes ?? {} };
   savePr(main, ws.key, rec);
   emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier } });
-  taskSource(main, cfg.project).comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`);
+  if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
   if (cfg.project.merge[tier] === "human") deliver(main, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
   return rec;
 }
@@ -143,7 +148,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (rule !== "auto" || s.ci === "pending" || s.mergeable === null) continue;
     const v = verdict(main, ws);
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
-    const claims = allClaims(main, ws);
+    const claims = [...allClaims(main, ws), ...(cfg.project.tasks.source === "files" && cfg.project.tasks.writes === "branch" ? [`${cfg.project.tasks.dir}/**`] : [])];
     const outside = s.files.filter((f) => !claimed(claims, f));
     if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); deliver(main, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
     try {

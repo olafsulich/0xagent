@@ -2,19 +2,26 @@
 // makes six calls. Local task files are updated straight on main, at the moment something happens;
 // when that is not safe (main not checked out, the file has uncommitted edits) the update waits in
 // .0xagent/outbox/ and is retried, never forced.
+// A project whose main only moves through PRs (ai-course) sets tasks.writes = "branch": the task's own
+// branch moves the task forward (active, then done with its Result at PR time) and regenerates the
+// index with tasks.index, so the merge itself makes the task done on main.
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 import { stateDir } from "./config.ts";
 import type { ProjectConfig } from "./config.ts";
 import { parseHeaderDoc, readJson, withLock, writeJson } from "./fsx.ts";
 import { newId, now } from "./store.ts";
+import { getWorkspace, workspaceKey } from "./workspace.ts";
 
 export interface Task { ref: string; title: string; body: string; url: string; status: string }
 export interface Outcome { status: "done" | "failed"; summary: string; pr?: string }
 export interface Draft { title: string; body: string }
 
 export interface TaskSource {
+  // Set when the PR must carry the task's done state: `pr` then needs the result rows.
+  readonly needsResult?: boolean;
+  close?(ref: string, result: string): void;
   get(ref: string): Task;
   start(ref: string, runId: string): void;
   comment(ref: string, text: string): void;
@@ -76,13 +83,21 @@ export class LocalTasks implements TaskSource {
   readonly dir: string;
   readonly push: boolean;
   readonly branch: string;
+  readonly writes: "main" | "branch";
+  readonly index?: string;
+  readonly worktreeOf: (ref: string) => string | null;
 
-  constructor(repo: string, dir: string, opts: { push?: boolean } = {}) {
+  constructor(repo: string, dir: string, opts: { push?: boolean; writes?: "main" | "branch"; index?: string; worktreeOf?: (ref: string) => string | null } = {}) {
     this.main = mainWorktree(repo);
     this.dir = dir;
     this.push = opts.push ?? false;
     this.branch = defaultBranch(this.main);
+    this.writes = opts.writes ?? "main";
+    this.index = opts.index;
+    this.worktreeOf = opts.worktreeOf ?? (() => null);
   }
+
+  get needsResult(): boolean { return this.writes === "branch"; }
 
   private abs(): string { return join(this.main, this.dir); }
 
@@ -113,9 +128,40 @@ export class LocalTasks implements TaskSource {
       .filter((t) => !filter.status || t.status === filter.status);
   }
 
-  start(ref: string, runId: string): void { this.apply({ ref, kind: "start", runId }); }
-  comment(ref: string, text: string): void { this.apply({ ref, kind: "comment", text }); }
-  finish(ref: string, outcome: Outcome): void { this.apply({ ref, kind: "finish", outcome }); }
+  start(ref: string, runId: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "start", runId }, "active") : this.apply({ ref, kind: "start", runId }); }
+  comment(ref: string, text: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "comment", text }, "notes") : this.apply({ ref, kind: "comment", text }); }
+  // On a branch-mode project the merged PR already carried the done state; a closed PR leaves main as it was.
+  finish(ref: string, outcome: Outcome): void { if (this.writes === "main") this.apply({ ref, kind: "finish", outcome }); }
+  close(ref: string, result: string): void {
+    if (this.writes !== "branch") return;
+    this.onBranch(ref, { ref, kind: "finish", outcome: { status: "done", summary: result } }, "done");
+  }
+
+  // Edit the task on its own branch, regenerate the index there, and commit only the tasks folder.
+  private onBranch(ref: string, op: Op, label: string): void {
+    const wt = this.worktreeOf(ref);
+    if (!wt) return; // no branch yet: nothing to move
+    const src = this.fileOf(ref);
+    const file = join(wt, relative(this.main, src));
+    if (!existsSync(file)) { mkdirSync(join(wt, this.dir), { recursive: true }); copyFileSync(src, file); }
+    let text = readFileSync(file, "utf8");
+    if (op.kind === "finish") text = appendToSection(setHeader(setHeader(text, "Status", "done"), "Updated", today()), "Result", op.outcome.summary);
+    else text = this.edit(text, op);
+    writeFileSync(file, text);
+    if (this.index) execFileSync("sh", ["-c", this.index], { cwd: wt, stdio: ["ignore", "pipe", "pipe"] });
+    const id = basename(file, ".md").slice(0, 4);
+    for (let i = 0; ; i++) {
+      try {
+        git(wt, ["add", "--", this.dir]);
+        if (!git(wt, ["status", "--porcelain", "--", this.dir])) return;
+        git(wt, ["commit", "--quiet", "--no-verify", "-m", `${id}: ${label}`, "--", this.dir]);
+        return;
+      } catch (e) {
+        if (i >= 5 || !/index\.lock/.test(String((e as any).stderr ?? (e as Error).message))) throw e;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000); // a Worker is committing; wait
+      }
+    }
+  }
 
   create(draft: Draft): string {
     return withLock(join(stateDir(this.main), "locks", "main"), () => {
@@ -218,5 +264,13 @@ export class CommandTasks implements TaskSource {
 export function taskSource(repo: string, cfg: ProjectConfig): TaskSource {
   const t = cfg.tasks;
   if (t.source === "command") return new CommandTasks(repo, t.command);
-  return new LocalTasks(repo, t.dir, { push: cfg.push });
+  return new LocalTasks(repo, t.dir, {
+    push: cfg.push,
+    writes: t.writes,
+    index: t.index,
+    worktreeOf: (ref) => {
+      const ws = getWorkspace(mainWorktree(repo), workspaceKey(ref.match(/^\d/) ? `${t.dir}/${ref.match(/^\d+/)![0]}` : ref));
+      return ws && !(ws as any).removed && existsSync(ws.worktree) ? ws.worktree : null;
+    },
+  });
 }

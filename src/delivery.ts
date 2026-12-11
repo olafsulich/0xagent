@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { stateDir } from "./config.ts";
 import type { Config } from "./config.ts";
 import { appendJsonl, readJson, readJsonl, writeJson } from "./fsx.ts";
+import { createT3Runtime } from "./runtime.ts";
 import type { Runtime } from "./runtime.ts";
 import { emit, newId, now } from "./store.ts";
 
@@ -83,7 +84,9 @@ async function push(main: string, runtime: Runtime | null, door: Door, item: Inb
   const text = `[0xagent] ${item.text}`;
   if (door.kind === "t3") {
     if (!runtime) return { ok: false, why: "no runtime", name: "t3" };
-    const r = await runtime.send({ runtime: "t3", threadId: door.threadId }, text, "queue");
+    // The front door is independent of the Workers' runtime (§4): a T3 door is reached through T3.
+    const t3 = runtime.name === "t3" ? runtime : createT3Runtime();
+    const r = await t3.send({ runtime: "t3", threadId: door.threadId }, text, "queue");
     return { ok: r.delivered, why: r.error, name: `t3:${door.threadId}` };
   }
   if (door.kind === "webhook") {

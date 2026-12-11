@@ -26,7 +26,7 @@ import { jevSettings, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
-import { openPr, TIERS } from "./pipeline.ts";
+import { holdLeadSummary, openPr, TIERS } from "./pipeline.ts";
 import type { Tier } from "./config.ts";
 
 // Tests swap the runtime; the CLI uses the project's.
@@ -408,6 +408,13 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "tell") {
     const text = [sub, ...rest].filter(Boolean).join(" ");
     const taskRef = flag(a, "task") ?? callerTask();
+    // A lead whose PR is open reports through the pipeline's page about that PR, not separately.
+    const caller = (() => { const id = currentRunId(repo, flag(a, "run")); try { return id ? getRun(repo, id) : null; } catch { return null; } })();
+    if (caller?.depth === 1 && !bool(a, "quiet")) {
+      const held = holdLeadSummary(repo, caller.workspace, text);
+      if (held === "held") { emit(repo, { type: "task.outcome", taskRef, data: { text, route: "held for the PR page" } }); out(json ? { route: "held" } : "held: it opens the page about your PR", json); return 0; }
+      if (held === "late") { await deliver(repo, ctx().runtime, { kind: "digest", taskRef, runId: caller.id, text }); out(json ? { route: "digest" } : "digest: the page about your PR already went out", json); return 0; }
+    }
     // Only a task a schedule or an event started may end quietly; a task Olaf started always reports.
     const started = taskRef ? listRuns(repo).filter((r) => r.taskRef === taskRef && r.depth === 1).at(-1)?.stamp.startedBy : undefined;
     const quiet = bool(a, "quiet") && (started?.kind === "schedule" || started?.kind === "event");

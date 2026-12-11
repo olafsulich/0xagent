@@ -293,3 +293,34 @@ test("a merged task archives its T3 project too, keeping the threads", async () 
   await checkPrs(ctx, fg.forge);
   assert.ok(f.archived.includes("project:p1"));
 });
+
+test("one message per task: a lead's outcome while its PR is open opens the pipeline's page, or rides on the auto-merge", async () => {
+  const { holdLeadSummary } = await import("./pipeline.ts");
+  // human merge after review: the summary opens the "ready for your merge" page
+  {
+    const { repo, fg, ctx, lead, ws } = await setup({ risk: { oneWayDoor: ["src/quiz/**"] } });
+    const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
+    assert.equal(holdLeadSummary(repo, ws.key, "Quiz renders; 2 follow-ups listed in the PR."), "held");
+    const [rv] = reviewers(repo);
+    await finish(ctx, rv.id, "done", "PASS", "pass");
+    fg.set({ head: pr.head });
+    await checkPrs(ctx, fg.forge);
+    const lines = inboxText(repo).trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(lines.filter((l) => l.kind === "tell").length, 1);
+    assert.match(lines[0].text, /^tasks\/0001: Quiz renders; 2 follow-ups listed in the PR\.\nPR for tasks\/0001 passed review/);
+    assert.equal(holdLeadSummary(repo, ws.key, "late note"), "late");
+  }
+  // auto-merge: no page; the summary is the one outcome message when the PR merges
+  {
+    const { repo, fg, ctx, lead, ws, by } = await setup();
+    await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "w" });
+    holdLeadSummary(repo, ws.key, "Quiz renders.");
+    const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+    await finish(ctx, v.id, "done", "ok", "pass");
+    await checkPrs(ctx, fg.forge);
+    await checkPrs(ctx, fg.forge);
+    const tells = inboxText(repo).trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "tell");
+    assert.equal(tells.length, 1);
+    assert.match(tells[0].text, /tasks\/0001 done: PR #7 merged https:\/\/gh\/pr\/7\nQuiz renders\./);
+  }
+});

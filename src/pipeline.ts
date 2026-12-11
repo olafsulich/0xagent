@@ -132,6 +132,17 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
 const live = (r: Run): boolean => !TERMINAL.includes(r.state);
 const short = (sha?: string): string => (sha ?? "?").slice(0, 7);
 
+// A lead's outcome while its PR is open waits for the pipeline's page about that PR, so Olaf gets one
+// message per task: "held" (it opens the page), "late" (the page went out: a digest line), or null.
+export function holdLeadSummary(main: string, workspace: string | undefined, text: string): "held" | "late" | null {
+  const pr = workspace ? getPr(main, workspace) : null;
+  if (!pr || pr.closed) return null;
+  if (Object.keys(pr.notes).some((k) => k.startsWith("ready:") || k.startsWith("review-failed:"))) return "late";
+  pr.notes.leadSummary = text;
+  savePr(main, workspace!, pr);
+  return "held";
+}
+
 // What was proven on this PR: the last verifier's and the head review's verdicts.
 function proofOf(main: string, ws: Workspace, pr: PrRecord): string {
   const v = verdict(main, ws);
@@ -145,7 +156,7 @@ async function tellOnce(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text
   if (pr.notes[key]) return;
   pr.notes[key] = now();
   savePr(ctx.main, ws.key, pr);
-  const page = makePage(ctx.main, { taskRef: ws.taskRef, answer: text, decisions: openAsksFor(ctx.main, ws.taskRef), beforeAfter: [], proof: proofOf(ctx.main, ws, pr), links: [pr.url] });
+  const page = makePage(ctx.main, { taskRef: ws.taskRef, answer: pr.notes.leadSummary ? `${pr.notes.leadSummary}\n${text}` : text, decisions: openAsksFor(ctx.main, ws.taskRef), beforeAfter: [], proof: proofOf(ctx.main, ws, pr), links: [pr.url] });
   await push(ctx.main, ctx.runtime, { kind: "tell", taskRef: ws.taskRef, pageId: page.id, text: renderPage(ctx.main, page, ctx.cfg.user.command ?? "0xagent") });
 }
 
@@ -241,7 +252,10 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   taskSource(main, cfg.project).finish(ws.taskRef, { status, summary, pr: pr.url });
   savePr(main, ws.key, { ...pr, closed: now() });
   emit(main, { type: status === "done" ? "task.done" : "task.failed", taskRef: ws.taskRef, data: { pr: pr.url, summary } });
-  if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
+  // A lead summary still held (no page went out, e.g. an auto-merge) is the task's one outcome message.
+  const held = pr.notes.leadSummary && !Object.keys(pr.notes).some((k) => k.startsWith("ready:") || k.startsWith("review-failed:"));
+  if (held) await deliver(main, ctx.runtime, "tell", ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}\n${pr.notes.leadSummary}`);
+  else if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
   try { removeWorkspace(main, ws); } catch (e) { emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: (e as Error).message } }); }
   if (ws.projectId && ctx.runtime.closeWorkspace) await ctx.runtime.closeWorkspace(ws.projectId).catch((e) => emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: `project: ${(e as Error).message}` } }));
 }

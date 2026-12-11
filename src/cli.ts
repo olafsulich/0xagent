@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
+import { harnessFor } from "./runtimes.ts";
 import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
@@ -107,7 +108,7 @@ export async function main(argv: string[]): Promise<number> {
   // State and config always come from the primary worktree, also when a Worker calls from a task worktree.
   const repo = mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd()));
   const cfg = loadConfig(repo);
-  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime), forge: forgeOverride !== undefined ? forgeOverride : forgeFor(cfg.project.forge) });
+  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime, { main: repo }), forge: forgeOverride !== undefined ? forgeOverride : forgeFor(cfg.project.forge) });
   const me = (): string => {
     const id = currentRunId(repo, flag(a, "run"));
     if (!id) throw new Error("not inside a 0xagent run: pass --run <id>");
@@ -151,8 +152,11 @@ export async function main(argv: string[]): Promise<number> {
 
   if (cmd === "config") {
     const runtime = cfg.project.runtime as Runtime;
-    const models = listTemplates(repo).map((t) => ({ template: t.name, class: t.model, ...resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model }) }));
-    out({ projectFile: cfg.projectFile, userFile: cfg.userFile, project: cfg.project, classes: MODEL_CLASSES, models }, true);
+    const models = listTemplates(repo).map((t) => {
+      const m = resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model });
+      return { template: t.name, class: t.model, ...m, ...(runtime === "t3" ? {} : { harness: harnessFor(m.provider) }) };
+    });
+    out({ projectFile: cfg.projectFile, userFile: cfg.userFile, runtime, project: cfg.project, classes: MODEL_CLASSES, models }, true);
     return 0;
   }
 

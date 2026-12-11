@@ -62,7 +62,7 @@ Agents reach you only through `0xagent ask` (a decision) and `0xagent tell` (an 
 | Port | Adapters |
 |---|---|
 | Front door | T3 Code session, Grok Bot (webhook + CLI), CLI |
-| Runtime and harness | T3 (any provider it supports: Claude, Codex, ...), Herdr (Pi, or Claude Code directly), headless |
+| Runtime and harness | T3 (any provider it supports: Claude, Codex, ...), hc, the Herdr core (Pi, or Claude Code directly), headless (`claude -p` or `pi -p`, one process per turn). Set `"runtime"` in `0xagent.json`; `0xagent config` shows the model and harness per role. |
 | Task source | local `tasks/` files (default), your own script, GitHub issues, Linear |
 | Forge | GitHub (PRs, CI status, review events) |
 
@@ -100,7 +100,7 @@ cd ~/projects/my-app
 0xagent inbox                      # what is waiting for you
 ```
 
-Needs Node 24 (it runs the TypeScript directly), git, `gh`, and a running T3 server.
+Needs Node 24 (it runs the TypeScript directly), git, `gh`, and the runtime: a running T3 server, a running `hc` with `claude` and `pi`, or `claude` and `pi` for headless.
 
 **Grok Bot** drives it over SSH like any front door: `0xagent task new "..." --door <bot>` sends that task's asks and outcomes to the bot's webhook, read from `~/.config/<bot>-finish-wake.env` (`WEBHOOK_URL`, `WEBHOOK_KEY`).
 
@@ -110,7 +110,7 @@ The previous job runner (formerly orka) was deleted on 2026-12-11; it is in the 
 
 1. **Core + T3 + local tasks:** templates and prompt layers, separate sessions only, the lead → builders → verifier → PR flow, merge by tier, rules-only attention, resource cleanup per run.
 2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Built: all four; Jev only records what it would do until its wake set proves to be a subset of what you wanted (`0xagent jev`).
-3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources.
+3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources. Built: the hc and headless runtimes.
 4. **Self-improvement:** a weekly audit of where time and rounds went, and repeated review findings proposed as house rules.
 
 ---

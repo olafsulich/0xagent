@@ -1,4 +1,5 @@
-// Runtimes: where Worker sessions run (docs/design/factory.md §4). Phase 1 ships T3.
+// Runtimes: where Worker sessions run (docs/design/factory.md §4): T3 here, hc and headless in
+// runtimes.ts.
 // A runtime knows nothing about templates or tasks: it opens a workspace, starts a session with a
 // prompt and a model, sends it text, reports its state and stops it.
 import { createHash } from "node:crypto";
@@ -6,6 +7,7 @@ import { createHash } from "node:crypto";
 import * as t3cli from "./t3/cli.mjs";
 // @ts-ignore
 import { createClient, T3McpError } from "./t3/mcp.mjs";
+import { createHcRuntime, createHeadlessRuntime, transition } from "./runtimes.ts";
 
 export type SessionState = "working" | "needs-input" | "settled" | "error" | "stopped";
 export interface Handle { runtime: string; threadId: string; projectId?: string; link?: string | null }
@@ -106,7 +108,7 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
     // each thread's status when the server's event poll is not available.
     async events(threadIds, cursor, timeoutMs) {
       const ids = new Set(threadIds);
-      const cur: { poll: Record<string, unknown>; seen: Record<string, string> } = (cursor as any) ?? { poll: {}, seen: {} };
+      const cur: { poll: Record<string, unknown>; seen: Record<string, SessionState> } = (cursor as any) ?? { poll: {}, seen: {} };
       const deadline = Date.now() + timeoutMs;
       const names: [string, SessionEvent["name"]][] = [["thread.run_settled", "settled"], ["thread.needs_input", "needs-input"], ["thread.input_resolved", "input-resolved"]];
       try {
@@ -127,16 +129,7 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
         if (!(e instanceof T3McpError)) throw e;
       }
       const out: SessionEvent[] = [];
-      for (const threadId of threadIds) {
-        const s = (await this.status({ runtime: "t3", threadId })).state;
-        if (cur.seen[threadId] === s) continue;
-        const prev = cur.seen[threadId];
-        cur.seen[threadId] = s;
-        const at = new Date().toISOString();
-        if (s === "needs-input") out.push({ name: "needs-input", threadId, at });
-        else if (s === "working") { if (prev === "needs-input") out.push({ name: "input-resolved", threadId, at }); }
-        else out.push({ name: "settled", threadId, outcome: s === "settled" ? "completed" : s === "error" ? "failed" : "interrupted", at });
-      }
+      for (const threadId of threadIds) out.push(...transition(cur.seen, threadId, (await this.status({ runtime: "t3", threadId })).state));
       return { events: out, cursor: cur };
     },
 
@@ -156,7 +149,10 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
   };
 }
 
-export function runtimeFor(name: string, opts: Parameters<typeof createT3Runtime>[0] = {}): Runtime {
-  if (name === "t3") return createT3Runtime(opts);
-  throw new Error(`runtime ${name} is not built yet (phase 1 has t3; hc and headless come in phase 3)`);
+// main: the repo whose .0xagent/ keeps the hc and headless session files.
+export function runtimeFor(name: string, opts: { main: string; env?: NodeJS.ProcessEnv }): Runtime {
+  if (name === "t3") return createT3Runtime({ env: opts.env });
+  if (name === "hc") return createHcRuntime(opts);
+  if (name === "headless") return createHeadlessRuntime(opts);
+  throw new Error(`unknown runtime ${name}: t3, hc or headless`);
 }

@@ -9,7 +9,8 @@ import { appendJsonl } from "./fsx.ts";
 import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
 import type { Ask } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
-import { LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
+import { defaultBranch, LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
+import { execFileSync } from "node:child_process";
 import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
@@ -167,7 +168,15 @@ export async function main(argv: string[]): Promise<number> {
       const c = ctx();
       const reach = await c.runtime.reachable();
       if (!reach.ok) throw new Error(reach.why);
-      const ws = await openWorkspace(repo, task.ref, task.title, c.runtime);
+      // Branch from the freshest base: origin's default branch when there is a remote.
+      const base = (() => {
+        try {
+          const b = defaultBranch(repo);
+          execFileSync("git", ["fetch", "--quiet", "origin", b], { cwd: repo, stdio: "ignore", timeout: 60000 });
+          return `origin/${b}`;
+        } catch { return "HEAD"; }
+      })();
+      const ws = await openWorkspace(repo, task.ref, task.title, c.runtime, base);
       const note = flag(a, "note");
       const handoff = [
         `Task ${task.ref}: ${task.title}.`,

@@ -50,7 +50,10 @@ export function globToRegExp(glob: string): RegExp {
   let re = "";
   for (let i = 0; i < g.length; i++) {
     const c = g[i];
-    if (c === "*" && g[i + 1] === "*") { re += ".*"; i++; if (g[i + 1] === "/") i++; }
+    if (c === "*" && g[i + 1] === "*") {
+      // `**/` is zero or more whole directories; a trailing or inner `**` is anything.
+      if (g[i + 2] === "/") { re += "(?:.*/)?"; i += 2; } else { re += ".*"; i++; }
+    }
     else if (c === "*") re += "[^/]*";
     else if (c === "?") re += "[^/]";
     else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");

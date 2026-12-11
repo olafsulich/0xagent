@@ -46,6 +46,10 @@ async function setup(memMb = 8000) {
 test("globs and claim overlap", () => {
   assert.ok(globToRegExp("src/quiz/**").test("src/quiz/a/b.ts"));
   assert.ok(!globToRegExp("src/*.ts").test("src/a/b.ts"));
+  assert.ok(globToRegExp("**/auth/**").test("apps/api/src/auth/x.ts"));
+  assert.ok(globToRegExp("**/auth/**").test("auth/x.ts"));
+  assert.ok(!globToRegExp("**/auth/**").test("apps/oauth/x.ts"));
+  assert.ok(globToRegExp("src/**/*.test.ts").test("src/a.test.ts"));
   assert.ok(claimed(["src/quiz/"], "src/quiz/x.ts"));
   assert.ok(claimsOverlap("src/**", "src/quiz/**"));
   assert.ok(!claimsOverlap("src/quiz/**", "src/other/**"));

@@ -163,7 +163,10 @@ const BRIEF = 600;
 export async function finish(ctx: Ctx, runId: string, status: "done" | "failed", summary: string, verdict?: "pass" | "fail"): Promise<Run> {
   const { main } = ctx;
   const before = getRun(main, runId);
-  if (!live(before)) throw new Error(`run ${runId} is already ${before.state}`);
+  // A run 0xagent marked failed from its session's state (not from its own finish) may still finish:
+  // the session may have been restarted and carried on.
+  const revived = before.state === "failed" && !String(before.result ?? "").endsWith("result.md");
+  if (!live(before) && !revived) throw new Error(`run ${runId} is already ${before.state}`);
   const file = join(runDir(main, runId), "result.md");
   writeFileSync(file, `${summary.trim()}\n`);
   if ((before.role === "verifier" || before.role === "reviewer") && status === "done" && !verdict) throw new Error(`a ${before.role} finishes with --verdict pass or --verdict fail`);
@@ -239,6 +242,10 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   const { main } = ctx;
   if (!live(run) || !run.handle) return;
   if (outcome === "failed" || outcome === "interrupted") {
+    // An interrupted turn is often restarted at once (a steer, a restart): only a session that stays
+    // down has ended.
+    const now = await ctx.runtime.status(run.handle).catch(() => null);
+    if (now && (now.state === "working" || now.state === "needs-input")) return;
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
     await report(ctx, r, `The session ${outcome} before the run finished.`);
     return;

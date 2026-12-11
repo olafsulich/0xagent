@@ -193,3 +193,18 @@ test("delivery: asks go to the last door Olaf used; his answer reaches the askin
     useRuntime(null);
   }
 });
+
+test("an interrupted turn that restarts is not a failure; a run failed by the watcher can still finish", async () => {
+  const { ctx, f, lead } = await setup();
+  const r = await spawn(ctx, { template: "researcher", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+  f.settle("t2", "interrupted");
+  f.states.t2 = "working"; // restarted right away
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.equal(getRun(ctx.main, r.id).state, "working");
+  f.settle("t2", "interrupted"); // stays down this time
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.equal(getRun(ctx.main, r.id).state, "failed");
+  await finish(ctx, r.id, "done", "carried on after all");
+  assert.equal(getRun(ctx.main, r.id).state, "done");
+  await assert.rejects(finish(ctx, r.id, "done", "twice"), /already done/);
+});

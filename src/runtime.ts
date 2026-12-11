@@ -21,6 +21,7 @@ export interface Runtime {
   events(threadIds: string[], cursor: unknown, timeoutMs: number): Promise<{ events: SessionEvent[]; cursor: unknown }>;
   stop(h: Handle): Promise<void>;
   archive(h: Handle): Promise<void>;
+  closeWorkspace?(projectId: string): Promise<void>; // the task closed: hide its project, keep its threads
 }
 
 // Provider names in 0xagent config → T3 provider instance ids.
@@ -147,6 +148,10 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
     async archive(h) {
       await this.stop(h);
       await call("t3_thread_organize", { threadId: h.threadId, action: "archive" });
+    },
+
+    async closeWorkspace(projectId) {
+      await call("t3_project_update", { projectId, archived: true });
     },
   };
 }

@@ -138,6 +138,7 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   emit(main, { type: status === "done" ? "task.done" : "task.failed", taskRef: ws.taskRef, data: { pr: pr.url, summary } });
   if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
   try { removeWorkspace(main, ws); } catch (e) { emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: (e as Error).message } }); }
+  if (ws.projectId && ctx.runtime.closeWorkspace) await ctx.runtime.closeWorkspace(ws.projectId).catch((e) => emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: `project: ${(e as Error).message}` } }));
 }
 
 // One pass over every open PR: close merged or closed ones, merge what policy allows, tell the lead

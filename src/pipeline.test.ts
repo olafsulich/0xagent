@@ -41,6 +41,7 @@ function fakeRuntime() {
     async events(_ids, cursor) { return { events: [], cursor }; },
     async stop() {},
     async archive(h) { archived.push(h.threadId); },
+    async closeWorkspace(id) { archived.push(`project:${id}`); },
   };
   return { rt, sent, archived };
 }
@@ -214,4 +215,12 @@ test("a second conflict after one was resolved is reported again", async () => {
   fg.set({ mergeable: false });
   await checkPrs(ctx, fg.forge);
   assert.equal(f.sent.filter((s) => /conflicts with its base/.test(s.text)).length, 2);
+});
+
+test("a merged task archives its T3 project too, keeping the threads", async () => {
+  const { f, fg, ctx, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  fg.set({ state: "MERGED", mergedAt: "now" });
+  await checkPrs(ctx, fg.forge);
+  assert.ok(f.archived.includes("project:p1"));
 });

@@ -120,8 +120,11 @@ async function noteLead(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text
   pr.notes[key] = text;
   savePr(ctx.main, ws.key, pr);
   emit(ctx.main, { type: `pr.${key}`, taskRef: ws.taskRef, data: { text } });
-  const lead = getRun(ctx.main, pr.leadId);
-  if (lead.handle && !TERMINAL.includes(lead.state)) await ctx.runtime.send(lead.handle, `[0xagent] ${text}`, "queue");
+  let lead = getRun(ctx.main, pr.leadId);
+  if (!lead.handle) return;
+  // A lead that finished after opening its PR is woken again: the PR still needs an owner.
+  if (TERMINAL.includes(lead.state)) lead = setRunState(ctx.main, lead.id, "working", { nudged: false });
+  await ctx.runtime.send(lead.handle!, `[0xagent] ${text}`, "queue");
 }
 
 async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" | "failed", summary: string, route: "digest" | "log" | "tell"): Promise<void> {

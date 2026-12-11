@@ -191,3 +191,15 @@ test("branch mode: pr merges the base in and regenerates a conflicting index ins
   assert.equal(git(ws.worktree, "status", "--porcelain"), "");
   assert.match(git(ws.worktree, "log", "--format=%s", "-5"), /Merge/);
 });
+
+test("a lead cannot finish done while its PR is open; a PR note wakes a lead that finished anyway", async () => {
+  const { repo, f, fg, ctx, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  await assert.rejects(finish(ctx, lead.id, "done", "PR opened"), /PR is open/);
+  const { setRunState } = await import("./store.ts");
+  setRunState(repo, lead.id, "done", { result: "PR opened" }); // as before the guard
+  fg.set({ ci: "red", failing: ["verify"] });
+  await checkPrs(ctx, fg.forge);
+  assert.equal(getRun(repo, lead.id).state, "working");
+  assert.ok(f.sent.some((s) => s.threadId === "t1" && /CI failed/.test(s.text)));
+});

@@ -171,6 +171,9 @@ export async function finish(ctx: Ctx, runId: string, status: "done" | "failed",
   // the session may have been restarted and carried on.
   const revived = before.state === "failed" && !String(before.result ?? "").endsWith("result.md");
   if (!live(before) && !revived) throw new Error(`run ${runId} is already ${before.state}`);
+  if (status === "done" && before.depth === 1 && hasOpenPr(main, before.workspace)) {
+    throw new Error("your PR is open, so the task is not done yet: end your turn instead. 0xagent wakes you on red CI or a conflict and closes the task when the PR merges. Use `finish --failed` only to give the task up.");
+  }
   const file = join(runDir(main, runId), "result.md");
   writeFileSync(file, `${summary.trim()}\n`);
   if ((before.role === "verifier" || before.role === "reviewer") && status === "done" && !verdict) throw new Error(`a ${before.role} finishes with --verdict pass or --verdict fail`);

@@ -116,7 +116,11 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   const runtime = cfg.project.runtime as RuntimeName;
   const m = resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model, parentClass: o.modelClass });
   const id = newId("r");
-  const layers = assemble(main, t, { runId: id, taskRef, parentRunId: parent?.id, depth, repo: main, worktree: ws.worktree, command: command(ctx) }, o.handoff);
+  const tasks = cfg.project.tasks;
+  const notes = tasks.source === "files" && tasks.writes === "branch"
+    ? [`0xagent itself moves this task on the branch: the "active" commit, the task file's Status and Result, and the regenerated ${tasks.dir}/ index. They are intended, so leave them alone and do not count them against the change.`]
+    : [];
+  const layers = assemble(main, t, { runId: id, taskRef, parentRunId: parent?.id, depth, repo: main, worktree: ws.worktree, command: command(ctx), notes }, o.handoff);
   mkdirSync(runDir(main, id), { recursive: true });
   writeFileSync(join(runDir(main, id), "prompt.md"), render(layers));
   const run: Run = {

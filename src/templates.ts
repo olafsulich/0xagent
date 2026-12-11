@@ -94,7 +94,7 @@ export function narrow(parent: Pick<Template, "grants">, child: Pick<Template, "
   return widened.length ? { ok: false, widened } : { ok: true };
 }
 
-export interface SessionInfo { runId: string; taskRef?: string; parentRunId?: string; depth: number; repo: string; worktree?: string; command?: string }
+export interface SessionInfo { runId: string; taskRef?: string; parentRunId?: string; depth: number; repo: string; worktree?: string; command?: string; notes?: string[] }
 
 function layer(name: string, source: string, text: string, cap: number | null): Layer {
   return { name, source, text: text.trim(), words: words(text), cap, sha: sha(text.trim()) };
@@ -106,6 +106,7 @@ function sessionBlock(t: Template, s: SessionInfo, names: string[]): string {
   const lines = [
     `You are a ${t.role} Worker in 0xagent, run ${s.runId}${s.taskRef ? `, task ${s.taskRef}` : ""}${s.parentRunId ? `, started by run ${s.parentRunId}` : ""}.`,
     s.worktree ? `Work in ${s.worktree}; it is this task's git worktree and branch.` : "",
+    ...(s.notes ?? []),
     `You can: ${t.can.join(", ")}.${t.cannot.length ? ` You cannot: ${t.cannot.join("; ")}.` : ""}`,
     t.can.includes("spawn")
       ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`

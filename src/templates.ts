@@ -109,7 +109,7 @@ function sessionBlock(t: Template, s: SessionInfo, names: string[]): string {
     ...(s.notes ?? []),
     `You can: ${t.can.join(", ")}.${t.cannot.length ? ` You cannot: ${t.cannot.join("; ")}.` : ""}`,
     t.can.includes("spawn")
-      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs.`
+      ? `Never use your harness's built-in subagents or task tools. To start a Worker: \`${cmd} spawn <template> --handoff "<brief>" [--claim <path-glob>]...\` (templates: ${names.filter((n) => n !== t.name || n === "lead").join(", ")}; a builder needs claims); it reports back to you in this session when it finishes, so end your turn while you wait. \`${cmd} status\` lists runs; \`${cmd} capabilities\` shows the models, free memory and the project's verification tools.`
       : "Never use your harness's built-in subagents or task tools.",
     t.can.includes("pr") ? `To open or update the task's PR: \`${cmd} pr --title "..." --body-file <file> --tier composes|extends|oneWayDoor --why "..." [--result-file <file>]\` (it tells you when the project needs the result rows). Write notes and the PR body under your run dir (\`.0xagent/runs/${s.runId}/\` in ${s.repo}).` : "",
     `You never talk to Olaf directly: \`${cmd} ask "<question>" --option a=... --option b=... --recommend a --reason "..."\` for a decision, \`${cmd} tell "<outcome>"\` for news.`,

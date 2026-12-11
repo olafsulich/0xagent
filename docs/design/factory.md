@@ -171,6 +171,8 @@ There are four kinds (S04E03 figure 10):
 
 Only Dynamic is pushed. The rest is fetched when needed, so a context does not fill up with facts nobody used.
 
+**Built 2026-12-12:** `0xagent capabilities [--json]` gives the Static kind: the runtime and whether it is reachable, the model each template resolves to, free memory against `minFreeMb` with live and queued runs, `maxDepth`, the verification `tools`, the task source, the forge, the merge rule per tier and whether a Jev key is set (never the key). A lead's session block points to it. Ports and the lab template are not in it yet; Dynamic push is not built.
+
 ### 3.6 Version stamp
 
 Every run records (S04E02: "the configuration version and its content hash, the model and tools it used, and who started it"):
@@ -200,6 +202,8 @@ This lets you tell whether a worse run came from a prompt change or a model chan
 | **Harness** | builds the session config for a template on a runtime: model, hooks, denied tools | depends on the runtime, see below |
 | **TaskSource** | see §4a: `get`, `start`, `comment`, `finish`, optional `list`, `create` | 1. local files · 2. command (the project's own script) · 3. GitHub issues · 4. Linear |
 | **Forge** | `openPR`, `prEvents` (opened, review, CI done, merged), `comment` | GitHub (via `gh`) |
+
+**Built 2026-12-12:** `0xagent mcp [--cwd repo]` is a stdio MCP server (newline-delimited JSON-RPC, zero deps) with the tools `task_new`, `task_start`, `status`, `steer`, `stop`, `asks`, `answer`, `inbox` (the digest is `inbox --digest`), `guide`, `capabilities` and `events`. Each tool runs the CLI as a subprocess, so the server keeps no state and cannot drift from the CLI. `steer <run-id> <text> [--queue]` is the runtime's `send` with steer or queue, refused for ended runs, recorded as `run.steered`.
 
 **Harness is bound to the runtime, not a free axis:**
 - **T3:** T3 is the harness. It picks the provider per thread: Claude, Codex or any other it supports. 0xagent passes provider + model; there is no Pi and no Herdr.
@@ -462,7 +466,7 @@ Each phase ends with real ai-course tasks merged through it.
    - Pipeline: lead → builders → verifier → PR → merge policy.
    - Templates and the prompt layers, with `template show/lint`; harness subagents denied.
    - Hooks: Gate, Steering, Finish check. Resource ownership by run, `0xagent sweep`, a start queue gated on memory.
-   - Awareness: Dynamic pushed, `0xagent capabilities`; the version stamp on every run.
+   - Awareness: Dynamic pushed, `0xagent capabilities`; the version stamp on every run. **Built 2026-12-12:** `capabilities` and the `0xagent mcp` server; Dynamic push is not built.
    - Attention: rules only.
    - Exit: three ai-course tasks from `Ready` merged, with at most one front-door message per task plus real asks.
 2. **Phase 2: review + Grok Bot.**

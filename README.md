@@ -89,7 +89,9 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
   - composes auto-merges after a verifier pass and green CI.
 - **Your door:** asks and outcomes go to the door you used last (a T3 session or a webhook), and an answer goes back to the run that asked.
 
-A front-door agent starts with `0xagent guide`.
+A front-door agent starts with `0xagent guide`. `0xagent steer <run-id> "<text>"` changes a live run's course, and `0xagent capabilities` shows what the project can do right now (runtime, models, memory, tools, merge rules).
+
+**From T3 or Claude Code** the same calls are an MCP server on stdio: register the command `0xagent mcp --cwd ~/projects/my-app` (for Claude Code: `claude mcp add 0xagent -- 0xagent mcp --cwd ~/projects/my-app`). Each tool runs the CLI, so the two never disagree.
 
 ```bash
 scripts/install.sh                 # links ~/bin/0xagent -> src/cli.ts

@@ -1,14 +1,14 @@
 import { strict as assert } from "node:assert";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
-import { loadConfig } from "./config.ts";
+import { loadConfig, userConfigDir } from "./config.ts";
 import { handle } from "./hook.ts";
 import { claimed, claimsOverlap, finish, globToRegExp, spawn, stop, sweep, watchOnce } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
-import { getRun, listRuns, saveAsk } from "./store.ts";
+import { getRun, listRuns, readEvents, saveAsk } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
 import { main as cli, useRuntime } from "./cli.ts";
 
@@ -221,4 +221,64 @@ test("an interrupted turn that restarts is not a failure; a run failed by the wa
   await finish(ctx, r.id, "done", "carried on after all");
   assert.equal(getRun(ctx.main, r.id).state, "done");
   await assert.rejects(finish(ctx, r.id, "done", "twice"), /already done/);
+});
+
+// Captures what a CLI call prints, for commands whose output is the contract.
+async function captured(argv: string[]): Promise<{ code: number; out: string }> {
+  const log = console.log;
+  let out = "";
+  console.log = (...xs: unknown[]) => { out += `${xs.join(" ")}\n`; };
+  try { return { code: await cli(argv), out }; } finally { console.log = log; }
+}
+
+test("cli: steer sends Olaf's words to a live run now or queued, records it, and refuses an ended run", async () => {
+  const { repo, f, ctx, lead } = await setup();
+  useRuntime(f.rt);
+  try {
+    assert.equal(await cli(["steer", lead.id, "use", "the", "short", "copy", "--cwd", repo]), 0);
+    assert.deepEqual(f.sent.at(-1), { threadId: "t1", text: "[0xagent] From Olaf: use the short copy", delivery: "steer" });
+    assert.equal(await cli(["steer", lead.id, "--queue", "--cwd", repo, "--", "--also: check mobile"]), 0);
+    assert.deepEqual(f.sent.at(-1), { threadId: "t1", text: "[0xagent] From Olaf: --also: check mobile", delivery: "queue" });
+    const steered = readEvents(repo).filter((e) => e.type === "run.steered");
+    assert.equal(steered.length, 2);
+    assert.equal(steered[0].runId, lead.id);
+    assert.equal(steered[0].taskRef, "tasks/0001");
+    await assert.rejects(cli(["steer", lead.id, "--cwd", repo]), /steer needs a run id and the text/);
+    await stop(ctx, lead.id, "test");
+    await assert.rejects(cli(["steer", lead.id, "anything", "--cwd", repo]), /has ended \(stopped\)/);
+  } finally {
+    useRuntime(null);
+  }
+});
+
+test("cli: capabilities --json reports runtime, models, memory, runs and policy without the Jev key", async () => {
+  const { repo, f } = await setup();
+  const keyFile = join(userConfigDir(), "jev.key");
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(keyFile, "sk-secret-123\n");
+  useRuntime(f.rt);
+  try {
+    const r = await captured(["capabilities", "--json", "--cwd", repo]);
+    assert.equal(r.code, 0);
+    assert.doesNotMatch(r.out, /sk-secret-123/);
+    const caps = JSON.parse(r.out);
+    assert.deepEqual(caps.runtime, { name: "t3", reachable: true, why: "" });
+    assert.equal(caps.models.find((m: any) => m.template === "lead").model, "claude/claude-opus-5-5");
+    assert.equal(caps.models.find((m: any) => m.template === "builder").model, "claude/claude-sonnet-5-5");
+    assert.equal(typeof caps.memory.freeMb, "number");
+    assert.equal(caps.memory.minFreeMb, 1500);
+    assert.deepEqual(caps.runs, { live: 1, queued: 0 });
+    assert.equal(caps.maxDepth, 3);
+    assert.deepEqual(caps.tools, []);
+    assert.equal(caps.tasks.source, "files");
+    assert.equal(caps.forge, "github");
+    assert.deepEqual(caps.merge, { composes: "auto", extends: "human", oneWayDoor: "human" });
+    assert.equal(caps.jev.keyConfigured, true);
+    const human = await captured(["capabilities", "--cwd", repo]);
+    assert.match(human.out, /runtime {3}t3: reachable/);
+    assert.match(human.out, /jev {7}key configured, shadow mode/);
+  } finally {
+    useRuntime(null);
+    rmSync(keyFile);
+  }
 });

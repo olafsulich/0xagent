@@ -218,7 +218,7 @@ A task may live in `tasks/` in this repo, in another repo, in GitHub issues or i
 | Call | Meaning | local files | GitHub | Linear |
 |---|---|---|---|---|
 | `get(ref)` | title, body as plain text, URL | read the file | issue | issue |
-| `start(ref, run)` | mark it taken by this run | `Status: active`, `Owner: 0xagent:<run>` | assignee + label | state "In Progress" |
+| `start(ref, run)` | mark it taken by this run | `Status: active`, `Owner: 0xagent:<run>` | label `0xagent:active` + comment | state "In Progress" + comment |
 | `comment(ref, text)` | questions, answers, progress | append to `## Notes` | issue comment | comment |
 | `finish(ref, outcome)` | done / failed + PR link | `Status: done` + `## Result` | close or label + comment | state + comment |
 | `list(filter)` | optional: ready tasks, for Swarm | `Status: ready` | label `ready` | state "Todo" |
@@ -473,7 +473,7 @@ Each phase ends with real ai-course tasks merged through it.
 3. **Phase 3: lab + shapes.**
    - The plan kind and the lab (from `16-labs.md`).
    - Sub-leads (depth 3), Team (ask the claim holder) and Swarm (a queue over the task source).
-   - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources.
+   - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources. **Built 2026-12-12** (`src/tasksources.ts`): GitHub through the `gh` CLI (`start` labels `0xagent:active` and drops `ready`; `finish` done comments and closes, failed labels `blocked`), Linear through its GraphQL API with the key from `~/.config/0xagent/linear.key`. `taskSource` routes each ref by its prefix; `list` and `create` go to the project's own source. GitHub reads checked live; Linear not yet (no key).
 4. **Phase 4: self-improvement.**
    - A weekly run audit: where did the time and rounds go (S04E03 figure 12).
    - Promote repeated review findings to house rules and checks, behind your approval (S04E05 "two keys").

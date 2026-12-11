@@ -9,7 +9,7 @@ import { appendJsonl } from "./fsx.ts";
 import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
 import type { Ask, Starter } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
-import { defaultBranch, LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
+import { defaultBranch, mainWorktree, taskSource } from "./tasks.ts";
 import { execFileSync } from "node:child_process";
 import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
@@ -170,10 +170,11 @@ export async function main(argv: string[]): Promise<number> {
       const doorName = flag(a, "door");
       const origin = parseOrigin(flag(a, "origin"));
       if (doorName && !callDoor && doorName !== "cli") throw new Error(`--door ${doorName}: no such door: add it to "doors" in the user config, or create ~/.config/${doorName}-finish-wake.env (WEBHOOK_URL, WEBHOOK_KEY)`);
-      // `task new "<free text>"` files a draft first; `task new tasks/0062` is the same as start.
+      // `task new "<free text>"` files a draft first; `task new tasks/0062` (or gh:o/r#12, lin:ENG-12) is the same
+      // as start. A ref has no spaces, so free text such as "fix: the quiz" is still free text.
       let ref = rest[0] ?? "";
       const text = rest.join(" ");
-      if (sub === "new" && !/^(tasks\/)?\d{3,}\b/.test(ref) && !/^[a-z]+:/.test(ref)) {
+      if (sub === "new" && !/^(tasks\/)?\d{3,}\b/.test(ref) && !/^[a-z]+:\S+$/.test(ref)) {
         if (!text.trim()) throw new Error('task new needs a ref or the text of the task');
         const title = flag(a, "title") ?? text.split(/[.\n]/)[0].slice(0, 80);
         ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
@@ -197,7 +198,7 @@ export async function main(argv: string[]): Promise<number> {
       const note = flag(a, "note");
       const handoff = [
         `Task ${task.ref}: ${task.title}.`,
-        `Read the whole task first: ${task.file ?? task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
+        `Read the whole task first: ${task.file ?? `${task.url} (\`${cmdName} task get ${task.ref}\`)`}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
         note ? `From Olaf: ${note}` : "",
         origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
       ].filter(Boolean).join("\n");
@@ -267,8 +268,8 @@ export async function main(argv: string[]): Promise<number> {
 
   if (cmd === "watch") {
     const c = ctx();
-    const src = taskSource(repo, cfg.project);
-    const flushOutbox = (): void => { if (src instanceof LocalTasks && src.pending().length) src.flush(); };
+    const src = taskSource(repo, cfg.project).local;
+    const flushOutbox = (): void => { if (src?.pending().length) src.flush(); };
     await watchLoop(c, { idleTicks: bool(a, "once") ? 1 : 3, timeoutMs: bool(a, "once") ? 1000 : 20000, extra: flushOutbox });
     return 0;
   }
@@ -276,8 +277,8 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "show-run") { out(getRun(repo, sub ?? ""), true); return 0; }
 
   if (cmd === "outbox") {
-    const src = taskSource(repo, cfg.project);
-    if (!(src instanceof LocalTasks)) { console.log("this task source has no outbox"); return 0; }
+    const src = taskSource(repo, cfg.project).local;
+    if (!src) { console.log("this task source has no outbox"); return 0; }
     const r = src.flush();
     console.log(`applied ${r.applied}, waiting ${r.waiting}${r.why ? `: ${r.why}` : ""}`);
     return 0;

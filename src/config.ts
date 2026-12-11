@@ -37,7 +37,11 @@ export interface RuntimeModels { strong?: string; fast?: string; independent?: s
 export interface ProjectConfig {
   runtime: Runtime;
   models: Partial<Record<Runtime, RuntimeModels>>;
-  tasks: { source: "files"; dir: string; writes?: "main" | "branch"; index?: string; check?: string } | { source: "command"; command: string };
+  tasks:
+    | { source: "files"; dir: string; writes?: "main" | "branch"; index?: string; check?: string }
+    | { source: "command"; command: string }
+    | { source: "github"; repo: string } // owner/repo: where `list` and `create` go
+    | { source: "linear"; team: string }; // a team key such as ENG
   forge: "github" | "none";
   tools: string[];
   risk: { oneWayDoor: string[] };
@@ -53,6 +57,7 @@ export interface UserConfig {
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
   jev?: { keyFile?: string; model?: string; mode?: "off" | "shadow"; threshold?: number }; // shadow mode only (§7)
+  linear?: { keyFile?: string }; // a personal API key; linear.key in this dir unless set
 }
 
 export const DEFAULTS: ProjectConfig = {
@@ -91,6 +96,18 @@ export function validate(p: ProjectConfig, file: string): void {
   if (!["t3", "hc", "headless"].includes(p.runtime)) fail(`runtime must be t3, hc or headless, not ${JSON.stringify(p.runtime)}`);
   if (p.merge.oneWayDoor !== "human") fail("merge.oneWayDoor is always \"human\"; it cannot be automatic");
   for (const [tier, rule] of Object.entries(p.merge)) if (!["auto", "auto-after-review", "human"].includes(rule)) fail(`merge.${tier}: unknown rule ${JSON.stringify(rule)}`);
+  const t = p.tasks as { source?: string; dir?: unknown; writes?: unknown; command?: unknown; repo?: unknown; team?: unknown };
+  const named = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
+  if (t.source === "files") {
+    if (!named(t.dir)) fail("tasks.dir must name the tasks folder");
+    if (t.writes !== undefined && t.writes !== "main" && t.writes !== "branch") fail("tasks.writes must be main or branch");
+  } else if (t.source === "command") {
+    if (!named(t.command)) fail("tasks.command must name the script that answers the task calls");
+  } else if (t.source === "github") {
+    if (typeof t.repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(t.repo)) fail(`tasks.repo must be owner/repo, not ${JSON.stringify(t.repo)}`);
+  } else if (t.source === "linear") {
+    if (typeof t.team !== "string" || !/^[A-Za-z0-9]+$/.test(t.team)) fail(`tasks.team must be a Linear team key such as ENG, not ${JSON.stringify(t.team)}`);
+  } else fail(`tasks.source must be files, command, github or linear, not ${JSON.stringify(t.source)}`);
   if (!Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 3) fail("maxDepth must be 1, 2 or 3");
 }
 

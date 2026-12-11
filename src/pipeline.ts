@@ -95,7 +95,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const ws = getWorkspace(main, lead.workspace ?? "");
   if (!ws) throw new Error(`run ${leadId} has no workspace`);
   if (!TIERS.includes(o.tier)) throw new Error(`--tier must be one of ${TIERS.join(", ")}`);
-  const src = taskSource(main, cfg.project);
+  const src = taskSource(main, cfg.project).pick(ws.taskRef); // the branch-mode extras are this task's source's
   if (src.needsResult) {
     if (!o.result?.trim()) throw new Error("this project's PR carries the task's done state: pass --result-file with one row per acceptance id (e.g. `AC-T1 · pass · <test or evidence>`) and a `Not run:` line");
     const behind = src.syncBranch?.(ws.taskRef, `origin/${defaultBranch(main)}`) ?? null;

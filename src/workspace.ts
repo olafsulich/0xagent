@@ -29,6 +29,8 @@ export function listWorkspaces(main: string): Workspace[] {
   return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => readJson<Workspace>(join(dir, f), null as unknown as Workspace));
 }
 
+const ALLOW = ["Bash", "Read", "Glob", "Grep", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "TodoWrite", "BashOutput", "KillShell", "Skill"];
+
 const q = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 
 // The hooks every session in this worktree runs: one gate before each tool call, one check when a
@@ -39,12 +41,16 @@ export function hookSettings(main: string, existing: any = {}): any {
   const ours = (e: any): boolean => (e?.hooks ?? []).some((h: any) => String(h?.command ?? "").includes(HOOK));
   const hooks = { ...(existing.hooks ?? {}) };
   const put = (event: string, entry: unknown): void => { hooks[event] = [...(hooks[event] ?? []).filter((e: unknown) => !ours(e)), entry]; };
-  put("PreToolUse", { matcher: "*", hooks: [{ type: "command", command: cmd("pre"), timeout: 10 }] });
-  put("Stop", { hooks: [{ type: "command", command: cmd("stop"), timeout: 10 }] });
-  return { ...existing, hooks };
+  // A loaded machine (parallel verify runs) once made the hook miss a 10 s timeout.
+  put("PreToolUse", { matcher: "*", hooks: [{ type: "command", command: cmd("pre"), timeout: 120 }] });
+  put("Stop", { hooks: [{ type: "command", command: cmd("stop"), timeout: 120 }] });
+  // Sessions launch approval-required. These rules let a session go on if the hook ever misses; the
+  // hook's deny still wins over them. Agent and Task are left out: they should never run.
+  const allow = [...new Set([...(existing.permissions?.allow ?? []), ...ALLOW])];
+  return { ...existing, hooks, permissions: { ...(existing.permissions ?? {}), allow } };
 }
 
-function writeHooks(main: string, worktree: string): void {
+export function writeHooks(main: string, worktree: string): void {
   const file = join(worktree, ".claude", "settings.local.json");
   let existing = {};
   try { existing = JSON.parse(readFileSync(file, "utf8")); } catch {}

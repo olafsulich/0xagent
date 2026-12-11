@@ -153,6 +153,11 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (s.state === "MERGED") { await closeTask(ctx, ws, pr, "done", `PR #${pr.number} merged`, pr.notes.auto ? "digest" : "log"); continue; }
     if (s.state === "CLOSED") { await closeTask(ctx, ws, pr, "failed", `PR #${pr.number} closed without merging`, "tell"); continue; }
     open++;
+    // A note is sent once per occurrence: clear it once its condition is gone, so a second red CI or
+    // a second conflict is reported again.
+    const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };
+    if (s.ci !== "red") clear("ci");
+    if (s.mergeable !== false) clear("conflict");
     if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. Send the failure to the builder that owns it, then re-verify and run \`pr\` again.`); continue; }
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];

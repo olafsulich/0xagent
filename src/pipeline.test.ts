@@ -203,3 +203,15 @@ test("a lead cannot finish done while its PR is open; a PR note wakes a lead tha
   assert.equal(getRun(repo, lead.id).state, "working");
   assert.ok(f.sent.some((s) => s.threadId === "t1" && /CI failed/.test(s.text)));
 });
+
+test("a second conflict after one was resolved is reported again", async () => {
+  const { f, fg, ctx, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  fg.set({ mergeable: false });
+  await checkPrs(ctx, fg.forge);
+  fg.set({ mergeable: true });
+  await checkPrs(ctx, fg.forge);
+  fg.set({ mergeable: false });
+  await checkPrs(ctx, fg.forge);
+  assert.equal(f.sent.filter((s) => /conflicts with its base/.test(s.text)).length, 2);
+});

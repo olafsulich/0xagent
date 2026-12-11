@@ -1,0 +1,345 @@
+#!/usr/bin/env node
+// 0xagent CLI (phase 1). See docs/design/phase-1.md.
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { routeEvent, routeQuestion } from "./attention.ts";
+import { loadConfig, MODEL_CLASSES, repoRoot, resolveModel, stateDir } from "./config.ts";
+import type { ModelClass, Runtime } from "./config.ts";
+import { appendJsonl } from "./fsx.ts";
+import { answerAsk, emit, getAsk, getRun, listAsks, listRuns, newId, now, readEvents, saveAsk, TERMINAL, toolVersion } from "./store.ts";
+import type { Ask } from "./store.ts";
+import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
+import { LocalTasks, mainWorktree, taskSource } from "./tasks.ts";
+import { currentRunId, ensureWatcher, finish, spawn, stop, sweep, watchLoop } from "./runs.ts";
+import type { Ctx } from "./runs.ts";
+import { runtimeFor } from "./runtime.ts";
+import type { Runtime as RuntimeImpl } from "./runtime.ts";
+import { openWorkspace } from "./workspace.ts";
+import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
+import { forgeFor } from "./forge.ts";
+import type { Forge } from "./forge.ts";
+import { openPr, TIERS } from "./pipeline.ts";
+import type { Tier } from "./config.ts";
+
+// Tests swap the runtime; the CLI uses the project's.
+let runtimeOverride: RuntimeImpl | null = null;
+let forgeOverride: Forge | null | undefined;
+export const useRuntime = (r: RuntimeImpl | null, f?: Forge | null): void => { runtimeOverride = r; forgeOverride = f; };
+
+interface Args { _: string[]; flags: Record<string, string[]> }
+
+export function parseArgs(argv: string[]): Args {
+  const out: Args = { _: [], flags: {} };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const [k, v] = a.slice(2).split(/=(.*)/s, 2);
+      const val = v !== undefined ? v : argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
+      (out.flags[k] ??= []).push(val);
+    } else out._.push(a);
+  }
+  return out;
+}
+
+const flag = (a: Args, k: string): string | undefined => a.flags[k]?.at(-1);
+const bool = (a: Args, k: string): boolean => flag(a, k) === "true";
+
+const USAGE = `0xagent ${toolVersion()}
+
+  template list                      templates and where each one comes from
+  template show <name> [--handoff t] the assembled prompt, layer by layer, with word counts and hashes
+  template lint                      layers over their word cap
+  template edit <name>               copy a template into this repo's ${PROJECT_DIR}/templates/ to change it
+  config                             the resolved project config and the model for each role
+  task get <ref> | task list [--status s] | task comment <ref> <text> | outbox
+  ask <question> --option a=... --option b=... [--recommend a] [--reason r] [--task ref] [--run id]
+      [--irreversible] [--one-way-door] [--changes-decided] [--needs-authority]
+  answer <ask-id> <answer> [--door name]
+  asks [--all]
+  tell <text> [--task ref] [--quiet]
+  events [--last n]
+  guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
+  inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
+
+  task start <ref> [--note text]     open the task's worktree and start its lead
+  task new <ref | "free text"> [--title t]   file a draft when given text, then start it
+  spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
+  finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
+  pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
+                                     push and open (or update) the task's PR
+  stop <run-id> [--reason text]      stop a run and its Workers
+  status [--task ref] [--all]        runs and their state
+  sweep                              free what ended runs left running
+  watch [--once]                     follow live runs (started for you by task start and spawn)`;
+
+function out(v: unknown, json: boolean): void {
+  if (json || typeof v !== "string") console.log(typeof v === "string" ? JSON.stringify(v) : JSON.stringify(v, null, 2));
+  else console.log(v);
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const a = parseArgs(argv);
+  const json = bool(a, "json");
+  const [cmd, sub, ...rest] = a._;
+  if (!cmd || cmd === "help" || bool(a, "help")) { console.log(USAGE); return 0; }
+  if (cmd === "version") { console.log(toolVersion()); return 0; }
+  if (cmd === "guide") {
+    const guide = readFileSync(join(import.meta.dirname, "..", "docs", "front-door.md"), "utf8");
+    console.log(guide);
+    return 0;
+  }
+
+  // State and config always come from the primary worktree, also when a Worker calls from a task worktree.
+  const repo = mainWorktree(repoRoot(flag(a, "cwd") ?? process.cwd()));
+  const cfg = loadConfig(repo);
+  const ctx = (): Ctx => ({ main: repo, cfg, runtime: runtimeOverride ?? runtimeFor(cfg.project.runtime), forge: forgeOverride !== undefined ? forgeOverride : forgeFor(cfg.project.forge) });
+  const me = (): string => {
+    const id = currentRunId(repo, flag(a, "run"));
+    if (!id) throw new Error("not inside a 0xagent run: pass --run <id>");
+    return id;
+  };
+  // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
+  if (cmd !== "watch" && cmd !== "sweep") {
+    const door = doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) });
+    if (door) noteDoor(repo, door);
+  }
+  const cmdName = cfg.user.command ?? "0xagent";
+  const watch = (): void => { if (!runtimeOverride && !bool(a, "no-watch")) ensureWatcher(repo); };
+
+  if (cmd === "template") {
+    if (sub === "list") {
+      const rows = listTemplates(repo).map((t) => ({ name: t.name, role: t.role, model: t.model, can: t.can.join(","), origin: t.origin, file: t.file }));
+      if (json) out(rows, true);
+      else for (const r of rows) console.log(`${r.name.padEnd(11)} ${r.model.padEnd(11)} ${r.origin.padEnd(8)} ${r.can}`);
+      return 0;
+    }
+    if (sub === "show") {
+      const t = loadTemplate(repo, rest[0] ?? "");
+      const layers = assemble(repo, t, { runId: "r-preview", depth: 1, repo, taskRef: flag(a, "task") }, flag(a, "handoff") ?? "");
+      out(json ? layers : renderMarked(layers), json);
+      return 0;
+    }
+    if (sub === "lint") {
+      const issues = lint(repo);
+      if (json) out(issues, true);
+      else for (const i of issues) console.log(`${i.file}: ${i.layer} has ${i.words} words, cap ${i.cap}. Biggest paragraph: "${i.biggestParagraph}…"`);
+      if (!issues.length && !json) console.log("all layers within their caps");
+      return issues.length ? 1 : 0;
+    }
+    if (sub === "edit") {
+      const t = loadTemplate(repo, rest[0] ?? "");
+      const dest = join(repo, PROJECT_DIR, "templates", `${t.name}.md`);
+      if (!existsSync(dest)) { mkdirSync(join(repo, PROJECT_DIR, "templates"), { recursive: true }); cpSync(t.file, dest); }
+      console.log(dest);
+      return 0;
+    }
+  }
+
+  if (cmd === "config") {
+    const runtime = cfg.project.runtime as Runtime;
+    const models = listTemplates(repo).map((t) => ({ template: t.name, class: t.model, ...resolveModel(cfg.project, { runtime, role: t.role, templateClass: t.model }) }));
+    out({ projectFile: cfg.projectFile, userFile: cfg.userFile, project: cfg.project, classes: MODEL_CLASSES, models }, true);
+    return 0;
+  }
+
+  if (cmd === "task") {
+    const src = taskSource(repo, cfg.project);
+    if (sub === "get") { out(src.get(rest[0] ?? ""), true); return 0; }
+    if (sub === "list") {
+      const tasks = src.list({ status: flag(a, "status") });
+      if (json) out(tasks, true);
+      else for (const t of tasks) console.log(`${t.ref.padEnd(12)} ${t.status.padEnd(8)} ${t.title}`);
+      return 0;
+    }
+    if (sub === "comment") { src.comment(rest[0] ?? "", rest.slice(1).join(" ")); return 0; }
+    if (sub === "start" || sub === "new") {
+      // `task new "<free text>"` files a draft first; `task new tasks/0062` is the same as start.
+      let ref = rest[0] ?? "";
+      const text = rest.join(" ");
+      if (sub === "new" && !/^(tasks\/)?\d{3,}\b/.test(ref) && !/^[a-z]+:/.test(ref)) {
+        if (!text.trim()) throw new Error('task new needs a ref or the text of the task');
+        const title = flag(a, "title") ?? text.split(/[.\n]/)[0].slice(0, 80);
+        ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
+      }
+      const task = src.get(ref);
+      const live = listRuns(repo).find((r) => r.taskRef === task.ref && r.depth === 1 && !TERMINAL.includes(r.state));
+      if (live) throw new Error(`task ${task.ref} already has a lead: run ${live.id} (${live.state})`);
+      const c = ctx();
+      const reach = await c.runtime.reachable();
+      if (!reach.ok) throw new Error(reach.why);
+      const ws = await openWorkspace(repo, task.ref, task.title, c.runtime);
+      const note = flag(a, "note");
+      const handoff = [
+        `Task ${task.ref}: ${task.title}.`,
+        `Read the whole task first: ${task.url}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
+        note ? `From Olaf: ${note}` : "",
+      ].filter(Boolean).join("\n");
+      const run = await spawn(c, { template: "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: { kind: "cli", name: flag(a, "door") ?? "cli" } });
+      if (run.state !== "failed") src.start(task.ref, run.id);
+      watch();
+      out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
+      return run.state === "failed" ? 1 : 0;
+    }
+  }
+
+  if (cmd === "spawn") {
+    const handoffFile = flag(a, "handoff-file");
+    const handoff = handoffFile ? readFileSync(handoffFile, "utf8") : flag(a, "handoff") ?? "";
+    if (!handoff.trim()) throw new Error("spawn needs --handoff or --handoff-file");
+    const parentId = flag(a, "parent") ?? currentRunId(repo, undefined) ?? undefined;
+    const run = await spawn(ctx(), {
+      template: sub ?? "", handoff, parentId, taskRef: flag(a, "task"), claims: a.flags.claim ?? [],
+      modelClass: flag(a, "class") as ModelClass | undefined,
+      startedBy: parentId ? { kind: "run", name: parentId } : { kind: "cli", name: "cli" },
+    });
+    watch();
+    out(json ? run : `${run.id} ${run.state}${run.state === "queued" ? " (waiting for memory)" : ""}`, json);
+    return run.state === "failed" ? 1 : 0;
+  }
+
+  if (cmd === "finish") {
+    const file = flag(a, "file");
+    const summary = file ? readFileSync(file, "utf8") : [sub, ...rest].filter(Boolean).join(" ");
+    if (!summary.trim()) throw new Error("finish needs the result: finish \"<result>\" or --file f");
+    const v = flag(a, "verdict");
+    if (v && v !== "pass" && v !== "fail") throw new Error("--verdict is pass or fail");
+    const run = await finish(ctx(), me(), bool(a, "failed") ? "failed" : "done", summary, v as "pass" | "fail" | undefined);
+    out(json ? run : `${run.id} ${run.state}`, json);
+    return 0;
+  }
+
+  if (cmd === "pr") {
+    const c = ctx();
+    if (!c.forge) throw new Error(`forge is "${cfg.project.forge}" in ${cfg.projectFile}; there is no forge to open a PR on`);
+    const title = flag(a, "title");
+    const body = flag(a, "body-file") ? readFileSync(flag(a, "body-file")!, "utf8") : flag(a, "body") ?? "";
+    const tier = flag(a, "tier") as Tier;
+    if (!title || !body.trim() || !tier || !flag(a, "why")) throw new Error(`pr needs --title, --body or --body-file, --tier (${TIERS.join("|")}) and --why`);
+    const result = flag(a, "result-file") ? readFileSync(flag(a, "result-file")!, "utf8") : flag(a, "result");
+    const pr = await openPr(c, c.forge, me(), { title, body, tier, why: flag(a, "why")!, result });
+    watch();
+    out(json ? pr : `${pr.url} tier ${pr.tier}${pr.tier !== tier ? ` (raised by the path floor from ${tier})` : ""}, merge: ${cfg.project.merge[pr.tier]}`, json);
+    return 0;
+  }
+
+  if (cmd === "stop") {
+    const stopped = await stop(ctx(), sub ?? "", flag(a, "reason") ?? "stopped from the CLI");
+    out(json ? stopped : stopped.map((r) => `${r.id} stopped`).join("\n") || "nothing to stop", json);
+    return 0;
+  }
+
+  if (cmd === "status") {
+    const task = flag(a, "task");
+    const runs = listRuns(repo).filter((r) => (!task || r.taskRef === task) && (bool(a, "all") || !TERMINAL.includes(r.state) || Date.now() - Date.parse(r.updated) < 86400000));
+    if (json) out(runs, true);
+    else for (const r of runs) console.log(`${"  ".repeat(r.depth - 1)}${r.id} ${r.role.padEnd(10)} ${r.state.padEnd(11)} ${r.taskRef ?? ""} ${r.stamp.model}${r.handle?.link ? ` ${r.handle.link}` : ""}`);
+    return 0;
+  }
+
+  if (cmd === "sweep") { out(await sweep(ctx()), true); return 0; }
+
+  if (cmd === "watch") {
+    const c = ctx();
+    const src = taskSource(repo, cfg.project);
+    const flushOutbox = (): void => { if (src instanceof LocalTasks && src.pending().length) src.flush(); };
+    await watchLoop(c, { idleTicks: bool(a, "once") ? 1 : 3, timeoutMs: bool(a, "once") ? 1000 : 20000, extra: flushOutbox });
+    return 0;
+  }
+
+  if (cmd === "show-run") { out(getRun(repo, sub ?? ""), true); return 0; }
+
+  if (cmd === "outbox") {
+    const src = taskSource(repo, cfg.project);
+    if (!(src instanceof LocalTasks)) { console.log("this task source has no outbox"); return 0; }
+    const r = src.flush();
+    console.log(`applied ${r.applied}, waiting ${r.waiting}${r.why ? `: ${r.why}` : ""}`);
+    return 0;
+  }
+
+  if (cmd === "ask") {
+    const question = [sub, ...rest].filter(Boolean).join(" ");
+    if (!question) throw new Error("ask needs a question");
+    const options = (a.flags.option ?? []).map((o) => { const [key, label] = o.split(/=(.*)/s, 2); return { key, label: label ?? key }; });
+    if (options.length < 2) throw new Error("ask needs at least two --option key=label");
+    const routed = routeQuestion({
+      touchesOneWayDoorPaths: bool(a, "one-way-door"),
+      changesDecided: bool(a, "changes-decided"),
+      needsAuthority: bool(a, "needs-authority"),
+      reversible: !bool(a, "irreversible"),
+    });
+    const ask: Ask = {
+      id: newId("q"), taskRef: flag(a, "task"), runId: flag(a, "run") ?? process.env.OXAGENT_RUN, question, options,
+      recommended: flag(a, "recommend"), reason: flag(a, "reason") ?? "", reversible: !bool(a, "irreversible"),
+      route: routed.route, routeWhy: routed.why, status: "open", created: now(),
+    };
+    saveAsk(repo, ask);
+    emit(repo, { type: "ask.raised", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, route: ask.route } });
+    if (ask.taskRef) {
+      const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
+      taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
+    }
+    if (ask.route !== "log") await deliver(repo, ctx().runtime, { kind: ask.route === "now" ? "ask" : "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
+    out(json ? ask : `${ask.id} (${ask.route}: ${ask.routeWhy})`, json);
+    return 0;
+  }
+
+  if (cmd === "answer") {
+    const ask = answerAsk(repo, sub ?? "", rest.join(" "), flag(a, "door") ?? "cli");
+    if (ask.taskRef) taskSource(repo, cfg.project).comment(ask.taskRef, `A (${ask.id}, ${ask.answeredBy}): ${ask.answer}`);
+    // The run that asked hears the answer in its own session.
+    if (ask.runId) {
+      try {
+        const r = getRun(repo, ask.runId);
+        if (r.handle && !TERMINAL.includes(r.state)) await ctx().runtime.send(r.handle, `[0xagent] Olaf answered ${ask.id} ("${ask.question}"): ${ask.answer}`, "queue");
+      } catch { /* the run is gone; the answer is on the task */ }
+    }
+    out(json ? ask : `answered ${ask.id}`, json);
+    return 0;
+  }
+
+  if (cmd === "asks") {
+    const asks = listAsks(repo, bool(a, "all") ? {} : { status: "open" });
+    if (json) out(asks, true);
+    else for (const q of asks) console.log(`${q.id} [${q.route}] ${q.question}\n   ${q.options.map((o) => `${o.key}) ${o.label}${o.key === q.recommended ? " *" : ""}`).join("  ")}`);
+    return 0;
+  }
+
+  if (cmd === "tell") {
+    const text = [sub, ...rest].filter(Boolean).join(" ");
+    const taskRef = flag(a, "task");
+    const routed = routeEvent("task.outcome", { quiet: bool(a, "quiet") });
+    emit(repo, { type: "task.outcome", taskRef, data: { text, route: routed.route } });
+    if (routed.route !== "log") await deliver(repo, ctx().runtime, { kind: routed.route === "now" ? "tell" : "digest", taskRef, runId: currentRunId(repo, flag(a, "run")) ?? undefined, text });
+    out(json ? routed : `${routed.route}: ${routed.why}`, json);
+    return 0;
+  }
+
+  if (cmd === "events") {
+    const n = Number(flag(a, "last") ?? 20);
+    for (const e of readEvents(repo).slice(-n)) console.log(JSON.stringify(e));
+    return 0;
+  }
+
+  if (cmd === "inbox") {
+    const items = inbox(repo, bool(a, "all") ? {} : bool(a, "digest") ? { kind: "digest" } : { undelivered: true });
+    if (json) out(items, true);
+    else if (!items.length) console.log("nothing waiting");
+    else for (const i of items) console.log(`${i.ts.slice(0, 16)} ${i.kind}${i.taskRef ? ` ${i.taskRef}` : ""}: ${i.text}${i.delivered ? ` [delivered ${i.delivered.door}]` : ""}\n`);
+    if (bool(a, "ack")) markDelivered(repo, items.map((i) => i.id), flag(a, "door") ?? "cli");
+    return 0;
+  }
+
+  if (cmd === "show-ask") { out(getAsk(repo, sub ?? ""), true); return 0; }
+
+  console.error(`unknown command: ${a._.join(" ")}\n\n${USAGE}`);
+  return 2;
+}
+
+
+const entry = (() => { try { return realpathSync(process.argv[1] ?? ""); } catch { return ""; } })();
+if (entry && import.meta.url === `file://${entry}`) {
+  main(process.argv.slice(2)).then(
+    (code) => { process.exitCode = code; },
+    (e) => { console.error(`0xagent: ${(e as Error).message}`); process.exitCode = 1; },
+  );
+}

@@ -6,3 +6,6 @@ node_modules/
 # state dirs from before the rename (orca, then orka); 0xagent does not read them
 .orca/
 .orka/
+
+# 0xagent: local run state
+.0xagent/

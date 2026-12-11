@@ -1,0 +1,166 @@
+// Local runtime state under .0xagent/: runs, the event log and asks. Tasks are never stored here
+// (docs/design/factory.md §4a): deleting .0xagent/ loses run history, never a task or a decision.
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stateDir } from "./config.ts";
+import type { ModelClass, Runtime, Tier } from "./config.ts";
+import { appendJsonl, readJson, readJsonl, withLock, writeJson } from "./fsx.ts";
+import type { Layer } from "./templates.ts";
+
+export const now = (): string => new Date().toISOString();
+
+export function newId(prefix: string): string {
+  const d = new Date();
+  const stamp = d.toISOString().replace(/[-:TZ.]/g, "").slice(0, 17);
+  return `${prefix}${stamp}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+// ---- version stamp (§3.6) ----
+
+const TOOL_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+
+export function toolVersion(): string {
+  const pkg = readJson<{ version?: string }>(join(TOOL_ROOT, "package.json"), {});
+  let sha = "";
+  try { sha = execFileSync("git", ["rev-parse", "--short", "HEAD"], { cwd: TOOL_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch {}
+  return [pkg.version ?? "0", sha].filter(Boolean).join("+");
+}
+
+export interface Starter { kind: "door" | "run" | "schedule" | "event" | "cli"; name: string }
+
+export interface Stamp { layers: { name: string; sha: string }[]; runtime: Runtime; provider: string; model: string; modelSource: string; tool: string; startedBy: Starter }
+
+export function stamp(layers: Layer[], m: { runtime: Runtime; provider: string; model: string; source: string }, startedBy: Starter): Stamp {
+  return { layers: layers.map((l) => ({ name: l.name, sha: l.sha })), runtime: m.runtime, provider: m.provider, model: m.model, modelSource: m.source, tool: toolVersion(), startedBy };
+}
+
+// ---- events ----
+
+export interface Event { ts: string; type: string; runId?: string; taskRef?: string; data?: Record<string, unknown> }
+
+export const eventsFile = (repo: string): string => join(stateDir(repo), "events.jsonl");
+
+export function emit(repo: string, e: Omit<Event, "ts">): Event {
+  const ev = { ts: now(), ...e };
+  appendJsonl(eventsFile(repo), ev);
+  return ev;
+}
+
+export const readEvents = (repo: string): Event[] => readJsonl<Event>(eventsFile(repo));
+
+// ---- runs ----
+
+export type RunState = "queued" | "starting" | "working" | "needs-input" | "done" | "failed" | "stopped";
+export const TERMINAL: RunState[] = ["done", "failed", "stopped"];
+
+export interface Run {
+  id: string;
+  template: string;
+  role: string;
+  modelClass: ModelClass;
+  taskRef?: string;
+  parentId?: string;
+  depth: number;
+  state: RunState;
+  stamp: Stamp;
+  tier?: Tier;
+  claims: string[];
+  workspace?: string; // workspace key (one per task)
+  handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
+  result?: string;
+  verdict?: "pass" | "fail"; // a verifier's or reviewer's call
+  nudged?: boolean; // reminded once to run `finish` after ending a turn without it
+  swept?: string; // when its resources were freed and its session archived
+  created: string;
+  updated: string;
+}
+
+export const runsDir = (repo: string): string => join(stateDir(repo), "runs");
+export const runFile = (repo: string, id: string): string => join(runsDir(repo), id, "run.json");
+
+export function saveRun(repo: string, run: Run): Run {
+  run.updated = now();
+  writeJson(runFile(repo, run.id), run);
+  return run;
+}
+
+export function getRun(repo: string, id: string): Run {
+  const r = readJson<Run | null>(runFile(repo, id), null);
+  if (!r) throw new Error(`no run ${id}`);
+  return r;
+}
+
+export function listRuns(repo: string): Run[] {
+  const dir = runsDir(repo);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((id) => existsSync(runFile(repo, id))).map((id) => getRun(repo, id)).sort((a, b) => a.created.localeCompare(b.created));
+}
+
+export function setRunState(repo: string, id: string, state: RunState, extra: Partial<Run> = {}): Run {
+  return withLock(join(runsDir(repo), id, ".lock"), () => {
+    const run = { ...getRun(repo, id), ...extra, state };
+    saveRun(repo, run);
+    emit(repo, { type: `run.${state}`, runId: id, taskRef: run.taskRef });
+    return run;
+  });
+}
+
+// ---- asks ----
+
+export interface AskOption { key: string; label: string }
+
+export interface Ask {
+  id: string;
+  taskRef?: string;
+  runId?: string;
+  question: string;
+  options: AskOption[];
+  recommended?: string;
+  reason: string;
+  reversible: boolean;
+  route: "now" | "digest" | "log";
+  routeWhy: string;
+  status: "open" | "answered";
+  answer?: string;
+  answeredBy?: string;
+  answeredAt?: string;
+  created: string;
+}
+
+export const asksDir = (repo: string): string => join(stateDir(repo), "asks");
+const askFile = (repo: string, id: string): string => join(asksDir(repo), `${id}.json`);
+
+export function saveAsk(repo: string, ask: Ask): Ask {
+  writeJson(askFile(repo, ask.id), ask);
+  return ask;
+}
+
+export function getAsk(repo: string, id: string): Ask {
+  const a = readJson<Ask | null>(askFile(repo, id), null);
+  if (!a) throw new Error(`no ask ${id}`);
+  return a;
+}
+
+export function listAsks(repo: string, filter: { status?: Ask["status"]; taskRef?: string } = {}): Ask[] {
+  const dir = asksDir(repo);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")) as Ask)
+    .filter((a) => (!filter.status || a.status === filter.status) && (!filter.taskRef || a.taskRef === filter.taskRef))
+    .sort((a, b) => a.created.localeCompare(b.created));
+}
+
+// The first answer wins, from any door; a second one is refused with who answered and when.
+export function answerAsk(repo: string, id: string, answer: string, door: string): Ask {
+  return withLock(join(asksDir(repo), `.${id}.lock`), () => {
+    const a = getAsk(repo, id);
+    if (a.status === "answered") throw new Error(`ask ${id} was already answered by ${a.answeredBy} at ${a.answeredAt}: ${a.answer}`);
+    const done: Ask = { ...a, status: "answered", answer, answeredBy: door, answeredAt: now() };
+    saveAsk(repo, done);
+    emit(repo, { type: "ask.answered", runId: a.runId, taskRef: a.taskRef, data: { askId: id, door } });
+    return done;
+  });
+}

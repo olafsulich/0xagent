@@ -8,6 +8,8 @@ import { stateDir } from "./config.ts";
 import { readJson, writeJson } from "./fsx.ts";
 import type { Runtime } from "./runtime.ts";
 import { now } from "./store.ts";
+import { kill, processes } from "./resources.ts";
+import type { Proc } from "./resources.ts";
 
 export interface Workspace { key: string; taskRef: string; branch: string; worktree: string; base: string; runtime: string; projectId?: string; created: string }
 
@@ -85,7 +87,12 @@ export async function openWorkspace(main: string, taskRef: string, title: string
 }
 
 // Removed when the task closes (merged, dropped or failed). The branch is kept.
-export function removeWorkspace(main: string, ws: Workspace): void {
+export function removeWorkspace(main: string, ws: Workspace, procs: () => Proc[] = processes): number[] {
+  // Anything still running from inside the worktree (a per-worktree Postgres, a dev server) would be
+  // orphaned with its files gone: stop it first.
+  const inside = procs().filter((p) => p.pid !== process.pid && p.cmdline.includes(`${ws.worktree}/`));
+  const killed = kill(inside);
   if (existsSync(ws.worktree)) git(main, ["worktree", "remove", "--force", ws.worktree]);
   writeJson(wsFile(main, ws.key), { ...ws, removed: now() });
+  return killed;
 }

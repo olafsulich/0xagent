@@ -88,6 +88,8 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const src = taskSource(main, cfg.project);
   if (src.needsResult) {
     if (!o.result?.trim()) throw new Error("this project's PR carries the task's done state: pass --result-file with one row per acceptance id (e.g. `AC-T1 · pass · <test or evidence>`) and a `Not run:` line");
+    const behind = src.syncBranch?.(ws.taskRef, `origin/${defaultBranch(main)}`) ?? null;
+    if (behind) throw new Error(`${behind}. Have a builder merge the base branch in and resolve it, then run \`pr\` again.`);
     src.close?.(ws.taskRef, o.result);
     const failed = src.checkBranch?.(ws.taskRef);
     if (failed) throw new Error(`the project's task check fails on the branch, so the PR was not pushed. Fix the result rows (or what it names) and run \`pr\` again:\n${failed}`);

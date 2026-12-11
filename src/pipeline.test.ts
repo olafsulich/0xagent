@@ -175,3 +175,19 @@ test("branch-mode tasks: start and the done state are commits on the task branch
   await checkPrs(ctx, fg.forge);
   assert.ok(fg.calls.includes("merge"));
 });
+
+test("branch mode: pr merges the base in and regenerates a conflicting index instead of hand-merging it", async () => {
+  const project = { tasks: { source: "files", dir: "tasks", writes: "branch", index: "ls tasks | sort > tasks/INDEX.md" } };
+  const { repo, fg, ctx, ws, lead } = await setup(project);
+  const { taskSource } = await import("./tasks.ts");
+  taskSource(repo, ctx.cfg.project).start("tasks/0001", lead.id); // branch writes INDEX.md
+  // main moves on: another task lands and regenerates the index differently
+  writeFileSync(join(repo, "tasks/0002-other.md"), "# Other\n\nStatus: done\n");
+  writeFileSync(join(repo, "tasks/INDEX.md"), "something else\n");
+  git(repo, "add", "-A"); git(repo, "commit", "-qm", "other task");
+  git(ws.worktree, "remote", "add", "origin", repo);
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "AC-T1 · pass · x" });
+  assert.equal(readFileSync(join(ws.worktree, "tasks/INDEX.md"), "utf8"), "0001-quiz.md\n0002-other.md\nINDEX.md\n");
+  assert.equal(git(ws.worktree, "status", "--porcelain"), "");
+  assert.match(git(ws.worktree, "log", "--format=%s", "-5"), /Merge/);
+});

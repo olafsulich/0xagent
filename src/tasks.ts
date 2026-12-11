@@ -24,6 +24,8 @@ export interface TaskSource {
   close?(ref: string, result: string): void;
   // The project's own task check on the task branch, run before a PR is pushed; null when it passes.
   checkBranch?(ref: string): string | null;
+  // Bring the task branch up to date with the base; an index-only conflict is regenerated, never hand-merged.
+  syncBranch?(ref: string, base: string): string | null;
   get(ref: string): Task;
   start(ref: string, runId: string): void;
   comment(ref: string, text: string): void;
@@ -151,6 +153,28 @@ export class LocalTasks implements TaskSource {
   close(ref: string, result: string): void {
     if (this.writes !== "branch") return;
     this.onBranch(ref, { ref, kind: "finish", outcome: { status: "done", summary: result } }, "done");
+  }
+
+  syncBranch(ref: string, base: string): string | null {
+    const wt = this.worktreeOf(ref);
+    if (!wt) return null;
+    try { git(wt, ["fetch", "--quiet", "origin"]); } catch { /* no remote: merge the local ref */ }
+    try { git(wt, ["rev-parse", "--verify", "--quiet", base]); } catch { return null; } // no such base: nothing to sync
+    try {
+      git(wt, ["merge", "--quiet", "--no-edit", "--no-verify", base]);
+      return null;
+    } catch {
+      const conflicted = git(wt, ["diff", "--name-only", "--diff-filter=U"]).split("\n").filter(Boolean);
+      const index = this.index ? conflicted.filter((f) => f.startsWith(`${this.dir}/`) && !/\/\d+-[^/]+\.md$/.test(f)) : [];
+      if (conflicted.length && index.length === conflicted.length) {
+        execFileSync("sh", ["-c", this.index!], { cwd: wt, stdio: ["ignore", "pipe", "pipe"] });
+        git(wt, ["add", "--", ...index]);
+        git(wt, ["commit", "--quiet", "--no-edit", "--no-verify"]);
+        return null;
+      }
+      try { git(wt, ["merge", "--abort"]); } catch {}
+      return `merging ${base} into the task branch conflicts in: ${conflicted.join(", ") || "(unknown)"}`;
+    }
   }
 
   checkBranch(ref: string): string | null {

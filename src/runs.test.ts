@@ -293,6 +293,11 @@ test("plan: a planner holds its decisions for one page, files tasks, and its fin
     assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: done/);
     assert.equal(getRun(repo, p.id).state, "stopped");
     assert.ok(!existsSync(ws.worktree));
+  } finally {
+    useRuntime(null);
+  }
+});
+
 // Captures what a CLI call prints, for commands whose output is the contract.
 async function captured(argv: string[]): Promise<{ code: number; out: string }> {
   const log = console.log;
@@ -339,6 +344,8 @@ test("swarm: queued tasks start at most max at a time; the next starts when a le
   await finish(ctx, s.started["tasks/0002"], "failed", "gave up");
   assert.equal(await swarmTick(ctx), 0); // 0009 does not exist: recorded as failed, the queue goes on
   assert.match(getSwarm(repo)!.failed["tasks/0009"], /no task/);
+});
+
 test("cli: capabilities --json reports runtime, models, memory, runs and policy without the Jev key", async () => {
   const { repo, f } = await setup();
   const keyFile = join(userConfigDir(), "jev.key");

@@ -20,7 +20,6 @@ import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "
 import { forgeFor } from "./forge.ts";
 import { startTask } from "./start.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
-import { shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
 import { jevSettings, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
@@ -136,7 +135,9 @@ export async function main(argv: string[]): Promise<number> {
   };
   // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
   // The door that starts a task keeps that task's asks and outcomes.
-  const callDoor = cmd !== "watch" && cmd !== "sweep" ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
+  // Delivery follows the door Olaf used last; plumbing and read-only lookups do not move it.
+  const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "jev", "outbox"]);
+  const callDoor = !QUIET.has(cmd ?? "") ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
   if (callDoor) noteDoor(repo, callDoor);
   const cmdName = cfg.user.command ?? "0xagent";
   // The task of the run that is calling (by --run, OXAGENT_RUN or its T3 thread), when it did not name one.

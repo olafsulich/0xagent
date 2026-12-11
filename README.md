@@ -74,25 +74,35 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
 
 ## What runs today
 
-The current CLI is the job runner formerly called orka, renamed to 0xagent with no compatibility layer ([docs/rename.md](docs/rename.md)). It does the following today:
-- It runs one job per git worktree with a thin orchestrator that never edits product files, builders, and a fresh verifier per round.
-- It sends a direction gate and a sign-off to your front door.
-- It runs on hc (Herdr), T3 or herdr, with Claude Code or Pi.
-- It enforces write guards for the orchestrator and the verifier, a checks ratchet, and static gates compared with the base commit.
-- It cleans up worktrees, browsers and panes when a job ends.
+**Phase 1 of the factory** (`src/`, plan and status in [docs/design/phase-1.md](docs/design/phase-1.md)):
+- **Runs:**
+  - Templates, prompt layers and narrowing.
+  - Every Worker is a separate T3 session, with its model taken from its class.
+  - Claimed paths, memory-gated start, and a hook that blocks built-in subagents and edits outside a run's claims.
+- **Watching runs:** a watcher nudges a run that ends without `finish`, then fails it. It frees browsers and dev servers, and archives Worker sessions.
+- **Tasks:**
+  - Local `tasks/` files: updated on main, or on the task's own branch for repos whose main only moves through PRs.
+  - Done means the PR merged.
+- **PR:**
+  - The PR carries the aggregated report.
+  - The tier is raised by a path floor computed from the diff.
+  - composes auto-merges after a verifier pass and green CI.
+- **Your door:** asks and outcomes go to the door you used last (a T3 session or a webhook), and an answer goes back to the run that asked.
 
-Every command and flag: [docs/commands.md](docs/commands.md). All docs: [docs/](docs/README.md).
+Until the switch, the factory runs as `0xagent-next` (user config `"command": "0xagent-next"`). A front-door agent starts with `0xagent-next guide`.
 
 ```bash
-git clone https://github.com/olafsulich/0xagent.git && cd 0xagent
-npm run install-bin          # links 0xagent into ~/bin
-0xagent doctor               # lists anything missing, with the fix
-cd ~/projects/my-app && 0xagent init
-id=$(0xagent new --title "Fix footer year" --goal "The footer shows 2025; show the current year. Done when npm test passes.")
-0xagent run "$id"
+ln -s "$PWD/src/cli.ts" ~/bin/0xagent-next
+cd ~/projects/my-app
+0xagent-next task list --status ready
+0xagent-next task start tasks/0063      # opens the worktree, starts the lead on T3
+0xagent-next status                     # runs and their T3 links
+0xagent-next inbox                      # what is waiting for you
 ```
 
-Needs Node 22+, git, and Claude Code or Pi. On Herdr it also needs `hc`, and on T3 a running T3 server.
+Needs Node 24 (it runs the TypeScript directly), git, `gh`, and a running T3 server.
+
+**The previous job runner** (formerly orka) still runs as `0xagent` from `bin/` and `lib/` until the switch ([docs/rename.md](docs/rename.md), [docs/commands.md](docs/commands.md)). It runs one job per worktree with an orchestrator, builders and a verifier per round, on hc, T3 or herdr.
 
 ## Roadmap
 

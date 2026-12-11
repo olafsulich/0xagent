@@ -89,6 +89,8 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   if (src.needsResult) {
     if (!o.result?.trim()) throw new Error("this project's PR carries the task's done state: pass --result-file with one row per acceptance id (e.g. `AC-T1 · pass · <test or evidence>`) and a `Not run:` line");
     src.close?.(ws.taskRef, o.result);
+    const failed = src.checkBranch?.(ws.taskRef);
+    if (failed) throw new Error(`the project's task check fails on the branch, so the PR was not pushed. Fix the result rows (or what it names) and run \`pr\` again:\n${failed}`);
   }
   const dirty = git(ws.worktree, ["status", "--porcelain"]);
   if (dirty) throw new Error(`the worktree has uncommitted changes; a builder should commit them first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);

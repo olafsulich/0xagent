@@ -147,14 +147,16 @@ test("pr refuses a dirty worktree and a template without pr", async () => {
 });
 
 test("branch-mode tasks: start and the done state are commits on the task branch, with the index regenerated", async () => {
-  const project = { tasks: { source: "files", dir: "tasks", writes: "branch", index: "ls tasks > tasks/INDEX.md" } };
+  const project = { tasks: { source: "files", dir: "tasks", writes: "branch", index: "ls tasks > tasks/INDEX.md", check: "grep -q 'AC-T1 · pass' tasks/0001-quiz.md || { echo 'no Result row for AC-T1'; exit 1; }" } };
   const { repo, fg, ctx, ws, lead } = await setup(project);
   const { taskSource } = await import("./tasks.ts");
   taskSource(repo, ctx.cfg.project).start("tasks/0001", lead.id);
   assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: ready/); // main untouched
   assert.match(readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8"), /Status: active/);
   await assert.rejects(openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" }), /--result-file/);
-  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "AC-T1 · pass · quiz.test.ts" });
+  await assert.rejects(openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "| AC-T1 | table |" }), /no Result row for AC-T1/);
+  assert.ok(!fg.calls.some((c) => c.startsWith("push")));
+    await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w", result: "AC-T1 · pass · quiz.test.ts" });
   const onBranch = readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8");
   assert.match(onBranch, /Status: done/);
   assert.match(onBranch, /## Result\n\nAC-T1 · pass/);

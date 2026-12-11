@@ -22,6 +22,8 @@ export interface TaskSource {
   // Set when the PR must carry the task's done state: `pr` then needs the result rows.
   readonly needsResult?: boolean;
   close?(ref: string, result: string): void;
+  // The project's own task check on the task branch, run before a PR is pushed; null when it passes.
+  checkBranch?(ref: string): string | null;
   get(ref: string): Task;
   start(ref: string, runId: string): void;
   comment(ref: string, text: string): void;
@@ -97,15 +99,17 @@ export class LocalTasks implements TaskSource {
   readonly branch: string;
   readonly writes: "main" | "branch";
   readonly index?: string;
+  readonly check?: string;
   readonly worktreeOf: (ref: string) => string | null;
 
-  constructor(repo: string, dir: string, opts: { push?: boolean; writes?: "main" | "branch"; index?: string; worktreeOf?: (ref: string) => string | null } = {}) {
+  constructor(repo: string, dir: string, opts: { push?: boolean; writes?: "main" | "branch"; index?: string; check?: string; worktreeOf?: (ref: string) => string | null } = {}) {
     this.main = mainWorktree(repo);
     this.dir = dir;
     this.push = opts.push ?? false;
     this.branch = defaultBranch(this.main);
     this.writes = opts.writes ?? "main";
     this.index = opts.index;
+    this.check = opts.check;
     this.worktreeOf = opts.worktreeOf ?? (() => null);
   }
 
@@ -147,6 +151,18 @@ export class LocalTasks implements TaskSource {
   close(ref: string, result: string): void {
     if (this.writes !== "branch") return;
     this.onBranch(ref, { ref, kind: "finish", outcome: { status: "done", summary: result } }, "done");
+  }
+
+  checkBranch(ref: string): string | null {
+    const wt = this.worktreeOf(ref);
+    if (!this.check || !wt) return null;
+    try {
+      execFileSync("sh", ["-c", this.check], { cwd: wt, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+      return null;
+    } catch (e) {
+      const x = e as { stdout?: string; stderr?: string; message: string };
+      return `${x.stdout ?? ""}${x.stderr ?? ""}`.trim().split("\n").slice(-15).join("\n") || x.message;
+    }
   }
 
   // Edit the task on its own branch, regenerate the index there, and commit only the tasks folder.
@@ -280,6 +296,7 @@ export function taskSource(repo: string, cfg: ProjectConfig): TaskSource {
     push: cfg.push,
     writes: t.writes,
     index: t.index,
+    check: t.check,
     worktreeOf: (ref) => {
       const ws = getWorkspace(mainWorktree(repo), workspaceKey(ref.match(/^\d/) ? `${t.dir}/${ref.match(/^\d+/)![0]}` : ref));
       return ws && !(ws as any).removed && existsSync(ws.worktree) ? ws.worktree : null;

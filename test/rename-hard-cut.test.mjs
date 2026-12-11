@@ -48,7 +48,7 @@ function oldRepo(t, stateDir, name) {
 test("package.json and bin/: only 0xagent", () => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   assert.equal(pkg.name, "0xagent");
-  assert.deepEqual(pkg.bin, { "0xagent": "./bin/0xagent.mjs" });
+  assert.deepEqual(pkg.bin, { "0xagent": "./src/cli.ts", "0xagent-legacy": "./bin/0xagent.mjs" });
   for (const old of ["orka", "orka.mjs", "orca", "orca.mjs"]) assert.equal(existsSync(join(root, "bin", old)), false, old);
 });
 

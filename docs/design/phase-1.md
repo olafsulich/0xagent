@@ -2,7 +2,7 @@
 
 Started 2026-12-11. Design: [factory.md](factory.md). Phase 1 = core + T3 + local tasks. **Exit: three ai-course tasks merged through 0xagent, with at most one message to the front door per task plus real asks.**
 
-The new code lives in `src/` (TypeScript, run directly by Node 24's type stripping, zero runtime dependencies). The old CLI (`bin/`, `lib/`) keeps running until the exit test passes; then `bin/0xagent` switches to `src/cli.ts` and the old code is deleted.
+The new code lives in `src/` (TypeScript, run directly by Node 24's type stripping, zero runtime dependencies). The exit test passed on 2026-12-11 and `0xagent` now runs `src/cli.ts`. The old CLI (`bin/`, `lib/`) stays as `0xagent-legacy` until it is deleted.
 
 ## Milestones
 
@@ -10,7 +10,7 @@ The new code lives in `src/` (TypeScript, run directly by Node 24's type strippi
 |---|---|---|
 | M1 ✅ | **Foundation, no agents:** paths and atomic files, config + model resolution, templates + prompt layers (`template list/show/lint`), the store (runs, events, asks), the version stamp, local task source (six calls, commits to `main` with an outbox), rules-only attention router, CLI skeleton | unit tests pass; `0xagent template show lead` prints an assembled prompt; `ask`/`answer` round-trip on a scratch repo |
 | M2 ✅ | **T3 runtime:** a session per Worker with provider + model from config, built-in subagents denied, Gate / Steering / Finish-check hooks, run state from T3 events, resources tagged per run, `sweep`, memory-gated start | a scratch task spawns a lead and a builder on T3, both end, nothing is left running |
-| M3 🟡 code done, exit run pending | **Pipeline:** `task new` → lead; lead tools `spawn`, `claim`, `ask`, `tell`, `pr`; verifier with `independent` model; PR body = aggregated report; merge policy by tier; done on merge | a composes-tier ai-course task goes from `tasks/NNNN` to a merged PR without a message to Olaf |
+| M3 ✅ | **Pipeline:** `task new` → lead; lead tools `spawn`, `claim`, `ask`, `tell`, `pr`; verifier with `independent` model; PR body = aggregated report; merge policy by tier; done on merge | a composes-tier ai-course task goes from `tasks/NNNN` to a merged PR without a message to Olaf |
 | M4 🟡 CLI door done, MCP not built | **T3 front door:** `0xagent mcp` (task new/status/steer, asks, answer), delivery to the last-used door, pending asks injected at session start, `capabilities` + pushed awareness | Olaf runs a task from a T3 session and answers an ask there |
 
 ## Decisions taken while building
@@ -38,4 +38,12 @@ The new code lives in `src/` (TypeScript, run directly by Node 24's type strippi
   No checks within 15 minutes of a push counts as pending, not green.
 - **Projects whose main only moves through PRs** set `tasks.writes: "branch"` (ai-course). The task moves to active on its own branch at start and to done with its Result rows at `pr --result-file` time, and `tasks.index` regenerates the index there. The merge makes the task done on main.
 - **Delivery (M4):** every item lands in `.0xagent/inbox.jsonl`. Asks and outcomes are pushed to the door Olaf's agent called from most recently: a T3 thread that is not a run, or a webhook door from the user config (Grok Bot). An answer is sent to the asking run's session. `0xagent guide` holds the front-door instructions. **Not built:** the `0xagent mcp` server (the CLI covers the same calls from a T3 session) and pushed awareness.
-- **The command name agents see** comes from user config `command` (default `0xagent`), so a dev build can run as `0xagent-next` beside the renamed old CLI.
+- **The command name agents see** comes from user config `command` (default `0xagent`), so a dev build can run under another name beside the installed one.
+- **Exit test (2026-12-11):** three ai-course tasks went from `tasks/NNNN` to merged PRs through 0xagent, each closed by the watcher: 0063 (#97), 0064 (#100) and 0065 (#98). Each lead ran builders and an independent verifier, and the watcher auto-merged on the verifier's pass plus green CI. What the run taught, and what is now in the code:
+  - a hook call that misses its timeout becomes an approval request, so the timeout is 120 s;
+  - a restarted turn is not a failure, and a run the watcher failed can still finish;
+  - a lead cannot finish `done` while its PR is open, and PR notes wake a lead that ended anyway;
+  - in branch mode `pr` merges the base in first, and an index-only conflict is regenerated;
+  - the task file and index on the branch are 0xagent's, and every Worker is told so;
+  - a cleared CI or conflict note resets, so the next one is reported;
+  - with no CI checks within 15 minutes of a push, CI counts as pending.

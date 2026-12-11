@@ -89,20 +89,20 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
   - composes auto-merges after a verifier pass and green CI.
 - **Your door:** asks and outcomes go to the door you used last (a T3 session or a webhook), and an answer goes back to the run that asked.
 
-Until the switch, the factory runs as `0xagent-next` (user config `"command": "0xagent-next"`). A front-door agent starts with `0xagent-next guide`.
+A front-door agent starts with `0xagent guide`.
 
 ```bash
-ln -s "$PWD/src/cli.ts" ~/bin/0xagent-next
+ln -s "$PWD/src/cli.ts" ~/bin/0xagent
 cd ~/projects/my-app
-0xagent-next task list --status ready
-0xagent-next task start tasks/0063      # opens the worktree, starts the lead on T3
-0xagent-next status                     # runs and their T3 links
-0xagent-next inbox                      # what is waiting for you
+0xagent task list --status ready
+0xagent task start tasks/0063      # opens the worktree, starts the lead on T3
+0xagent status                     # runs and their T3 links
+0xagent inbox                      # what is waiting for you
 ```
 
 Needs Node 24 (it runs the TypeScript directly), git, `gh`, and a running T3 server.
 
-**The previous job runner** (formerly orka) still runs as `0xagent` from `bin/` and `lib/` until the switch ([docs/rename.md](docs/rename.md), [docs/commands.md](docs/commands.md)). It runs one job per worktree with an orchestrator, builders and a verifier per round, on hc, T3 or herdr.
+**The previous job runner** (formerly orka) lives on in `bin/` and `lib/` as `0xagent-legacy` until it is deleted ([docs/rename.md](docs/rename.md), [docs/commands.md](docs/commands.md)). It runs one job per worktree with an orchestrator, builders and a verifier per round, on hc, T3 or herdr.
 
 ## Roadmap
 

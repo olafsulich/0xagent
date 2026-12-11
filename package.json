@@ -5,7 +5,8 @@
   "type": "module",
   "description": "0xagent: a software factory CLI. Runs agent jobs in a git repo: one linked worktree, an orchestrator, workers on request, a fresh verifier.",
   "bin": {
-    "0xagent": "./bin/0xagent.mjs"
+    "0xagent": "./src/cli.ts",
+    "0xagent-legacy": "./bin/0xagent.mjs"
   },
   "scripts": {
     "test": "node --import ./scripts/hermetic-env.mjs --test --test-concurrency=3",

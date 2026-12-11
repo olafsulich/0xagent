@@ -19,6 +19,7 @@ import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
 import { shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
+import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
 import { openPr, TIERS } from "./pipeline.ts";
 import type { Tier } from "./config.ts";
@@ -64,9 +65,11 @@ const USAGE = `0xagent ${toolVersion()}
   task get <ref> | task list [--status s] | task comment <ref> <text> | outbox
   ask <question> --option a=... --option b=... [--recommend a] [--reason r] [--task ref] [--run id]
       [--irreversible] [--one-way-door] [--changes-decided] [--needs-authority]
-  answer <ask-id> <answer> [--door name]
+      [--before-after "row|before|after"]... [--proof text] [--link url]...
+  answer <ask-id> <answer> | answer <page-id> "1b, 2a" [--door name]
   asks [--all]
-  tell <text> [--task ref] [--quiet]
+  tell <text> [--task ref] [--quiet] [--before-after "row|before|after"]... [--proof text] [--link url]...
+                                     an outcome; with open asks or these flags it is a decision page
   events [--last n]
   jev                                Jev's shadow calls: what it would have routed, against the rules and Olaf's answers
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
@@ -302,23 +305,30 @@ export async function main(argv: string[]): Promise<number> {
       const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
-    if (ask.route !== "log") await deliver(repo, ctx().runtime, { kind: ask.route === "now" ? "ask" : "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
+    if (ask.route === "now") {
+      const page = makePage(repo, { taskRef: ask.taskRef, answer: `Decision needed (${ask.id}).`, decisions: [ask.id], beforeAfter: (a.flags["before-after"] ?? []).map(parseBeforeAfter), proof: flag(a, "proof"), links: a.flags.link ?? [] });
+      await deliver(repo, ctx().runtime, { kind: "ask", askId: ask.id, pageId: page.id, taskRef: ask.taskRef, runId: ask.runId, text: renderPage(repo, page, cmdName) });
+    } else if (ask.route === "digest") await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
     await shadowQuestion(repo, cfg, ask).catch(() => null);
     out(json ? ask : `${ask.id} (${ask.route}: ${ask.routeWhy})`, json);
     return 0;
   }
 
   if (cmd === "answer") {
-    const ask = answerAsk(repo, sub ?? "", rest.join(" "), flag(a, "door") ?? "cli");
-    if (ask.taskRef) taskSource(repo, cfg.project).comment(ask.taskRef, `A (${ask.id}, ${ask.answeredBy}): ${ask.answer}`);
-    // The run that asked hears the answer in its own session.
-    if (ask.runId) {
-      try {
-        const r = getRun(repo, ask.runId);
-        if (r.handle && !TERMINAL.includes(r.state)) await ctx().runtime.send(r.handle, `[0xagent] Olaf answered ${ask.id} ("${ask.question}"): ${ask.answer}`, "queue");
-      } catch { /* the run is gone; the answer is on the task */ }
+    // `answer <page-id> "1b, 2a"` settles several decisions of a page; `answer <ask-id> <text>` one ask.
+    const door = flag(a, "door") ?? "cli";
+    const settled = isPageId(sub ?? "") ? answerPage(repo, sub ?? "", rest.join(" "), door) : [answerAsk(repo, sub ?? "", rest.join(" "), door)];
+    for (const ask of settled) {
+      if (ask.taskRef) taskSource(repo, cfg.project).comment(ask.taskRef, `A (${ask.id}, ${ask.answeredBy}): ${ask.answer}`);
+      // The run that asked hears the answer in its own session.
+      if (ask.runId) {
+        try {
+          const r = getRun(repo, ask.runId);
+          if (r.handle && !TERMINAL.includes(r.state)) await ctx().runtime.send(r.handle, `[0xagent] Olaf answered ${ask.id} ("${ask.question}"): ${ask.answer}`, "queue");
+        } catch { /* the run is gone; the answer is on the task */ }
+      }
     }
-    out(json ? ask : `answered ${ask.id}`, json);
+    out(json ? settled : settled.map((q) => `answered ${q.id}: ${q.answer}`).join("\n"), json);
     return 0;
   }
 
@@ -337,7 +347,12 @@ export async function main(argv: string[]): Promise<number> {
     const quiet = bool(a, "quiet") && (started?.kind === "schedule" || started?.kind === "event");
     const routed = routeEvent("task.outcome", { quiet });
     emit(repo, { type: "task.outcome", taskRef, data: { text, route: routed.route } });
-    if (routed.route !== "log") await deliver(repo, ctx().runtime, { kind: routed.route === "now" ? "tell" : "digest", taskRef, runId: currentRunId(repo, flag(a, "run")) ?? undefined, text });
+    // A message that carries decisions, rows that changed or proof is a decision page.
+    const decisions = openAsksFor(repo, taskRef);
+    const beforeAfter = (a.flags["before-after"] ?? []).map(parseBeforeAfter);
+    const page = routed.route === "now" && (decisions.length || beforeAfter.length || flag(a, "proof") || a.flags.link?.length)
+      ? makePage(repo, { taskRef, answer: text, decisions, beforeAfter, proof: flag(a, "proof"), links: a.flags.link ?? [] }) : null;
+    if (routed.route !== "log") await deliver(repo, ctx().runtime, { kind: routed.route === "now" ? "tell" : "digest", taskRef, pageId: page?.id, runId: currentRunId(repo, flag(a, "run")) ?? undefined, text: page ? renderPage(repo, page, cmdName) : text });
     else await shadowEvent(repo, cfg, { type: "task.outcome", text, taskRef }, "log").catch(() => null);
     out(json ? routed : `${routed.route}: ${routed.why}`, json);
     return 0;

@@ -14,6 +14,7 @@ import { emit, getRun, listRuns, now, setRunState, TERMINAL } from "./store.ts";
 import type { Run } from "./store.ts";
 import { loadTemplate } from "./templates.ts";
 import { deliver as push } from "./delivery.ts";
+import { makePage, openAsksFor, renderPage } from "./pages.ts";
 import type { Runtime } from "./runtime.ts";
 
 const deliver = (main: string, runtime: Runtime, kind: "tell" | "digest", taskRef: string, text: string) => push(main, runtime, { kind, taskRef, text });
@@ -121,7 +122,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
   const rule = cfg.project.merge[tier];
   if (needsReview(tier, rule)) await startReview(ctx, ws, rec);
-  else if (rule === "human") await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
+  else if (rule === "human") await tellOnce(ctx, ws, rec, `ready:${head}`, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
   return rec;
 }
 
@@ -130,12 +131,21 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
 const live = (r: Run): boolean => !TERMINAL.includes(r.state);
 const short = (sha?: string): string => (sha ?? "?").slice(0, 7);
 
-// Tell Olaf something once per key (a head commit, a verdict), never twice.
+// What was proven on this PR: the last verifier's and the head review's verdicts.
+function proofOf(main: string, ws: Workspace, pr: PrRecord): string {
+  const v = verdict(main, ws);
+  const review = reviewAt(main, pr, pr.head);
+  return [`verifier: ${v.pass ? "pass" : v.why}`, needsReview(pr.tier, "human") || pr.reviews?.length ? `review at ${short(pr.head)}: ${review ?? "none yet"}` : ""].filter(Boolean).join("; ");
+}
+
+// Tell Olaf something once per key (a head commit, a verdict), never twice, as a decision page:
+// the PR to merge plus the task's open asks, the proof and the links.
 async function tellOnce(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text: string): Promise<void> {
   if (pr.notes[key]) return;
   pr.notes[key] = now();
   savePr(ctx.main, ws.key, pr);
-  await deliver(ctx.main, ctx.runtime, "tell", ws.taskRef, text);
+  const page = makePage(ctx.main, { taskRef: ws.taskRef, answer: text, decisions: openAsksFor(ctx.main, ws.taskRef), beforeAfter: [], proof: proofOf(ctx.main, ws, pr), links: [pr.url] });
+  await push(ctx.main, ctx.runtime, { kind: "tell", taskRef: ws.taskRef, pageId: page.id, text: renderPage(ctx.main, page, ctx.cfg.user.command ?? "0xagent") });
 }
 
 // Starts a fresh reviewer on the PR's head, as a child of the lead so the lead hears its verdict.

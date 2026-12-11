@@ -185,10 +185,24 @@ test("delivery: asks go to the last door Olaf used; his answer reaches the askin
     await cli(["ask", "Ship it?", "--option", "y=yes", "--option", "n=no", "--needs-authority", "--run", lead.id, "--cwd", repo]);
     const pushed = f.sent.find((s) => s.threadId === "olaf-thread");
     assert.ok(pushed);
-    assert.match(pushed.text, /Decision needed .*Ship it\?\n  y\) yes/);
+    assert.match(pushed.text, /Decision needed \(q[^)]+\)\.\n\nDecisions:\n1\. Ship it\?\n   1a\) yes\n   1b\) no/);
     const id = /\((q[^)]+)\)/.exec(pushed.text)![1];
     assert.equal(await cli(["answer", id, "y", "--cwd", repo]), 0);
     assert.ok(f.sent.some((s) => s.threadId === "t1" && /Olaf answered .*: y$/.test(s.text)));
+    // a page answers several decisions at once: "1b, 2a"
+    await cli(["ask", "Which name?", "--option", "a=quiz", "--option", "b=test", "--recommend", "a", "--needs-authority", "--run", lead.id, "--task", "tasks/0001", "--cwd", repo]);
+    await cli(["ask", "Keep the flag?", "--option", "k=keep", "--option", "d=drop", "--needs-authority", "--run", lead.id, "--task", "tasks/0001", "--cwd", repo]);
+    assert.equal(await cli(["tell", "PR ready for your merge", "--task", "tasks/0001", "--before-after", "quiz page|none|renders", "--proof", "AC-T1 pass", "--link", "https://gh/pr/7", "--cwd", repo]), 0);
+    const page = f.sent.filter((s) => s.threadId === "olaf-thread").at(-1)!.text;
+    assert.match(page, /tasks\/0001: PR ready for your merge\n\nDecisions:\n1\. Which name\?\n   1a\) quiz \(recommended\)\n   1b\) test\n2\. Keep the flag\?/);
+    assert.match(page, /- quiz page: none → renders/);
+    assert.match(page, /Proof: AC-T1 pass/);
+    const pageId = /answer (p\S+) "1a, 2a"/.exec(page)![1];
+    assert.equal(await cli(["answer", pageId, "1b, 2a is fine", "--cwd", repo]), 0);
+    const { listAsks } = await import("./store.ts");
+    const answered = listAsks(repo, { status: "answered" }).filter((q) => q.taskRef === "tasks/0001").map((q) => q.answer);
+    assert.ok(answered.some((x) => /^b\) test/.test(x ?? "")) && answered.some((x) => /^k\) keep/.test(x ?? "")));
+    await assert.rejects(cli(["answer", pageId, "1a", "--cwd", repo]), /already answered/);
   } finally {
     useRuntime(null);
   }

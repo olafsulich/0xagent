@@ -127,6 +127,8 @@ test("a one-way-door path raises the tier; it is reviewed, never auto-merges, an
   await checkPrs(ctx, fg.forge);
   assert.ok(!fg.calls.includes("merge"));
   assert.equal(inboxText(repo).match(/passed review and is ready for your merge/g)?.length, 1);
+  assert.match(inboxText(repo), /Proof: verifier: no verifier has finished; review at [0-9a-f]{7}: pass/); // a decision page with its proof
+  assert.match(inboxText(repo), /Links: https:\/\/gh\/pr\/7/);
   assert.equal(fg.calls.filter((c) => c.startsWith("comment") && /PASS/.test(c)).length, 1);
 });
 

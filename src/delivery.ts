@@ -17,7 +17,7 @@ import type { Runtime } from "./runtime.ts";
 import { emit, newId, now } from "./store.ts";
 
 export type Door = { kind: "t3"; threadId: string } | { kind: "webhook"; name: string; url?: string; envFile?: string } | { kind: "cli" };
-export interface InboxItem { id: string; ts: string; kind: "ask" | "tell" | "digest"; text: string; taskRef?: string; askId?: string; runId?: string }
+export interface InboxItem { id: string; ts: string; kind: "ask" | "tell" | "digest"; text: string; taskRef?: string; askId?: string; pageId?: string; runId?: string }
 
 const inboxFile = (main: string): string => join(stateDir(main), "inbox.jsonl");
 const deliveredFile = (main: string): string => join(stateDir(main), "delivered.json");

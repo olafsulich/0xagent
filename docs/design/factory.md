@@ -467,9 +467,9 @@ Each phase ends with real ai-course tasks merged through it.
    - Exit: three ai-course tasks from `Ready` merged, with at most one front-door message per task plus real asks.
 2. **Phase 2: review + Grok Bot.**
    - The reviewer on `pr.opened`, 0xagent PRs only. **Built 2026-12-11:** `pr` starts it as the lead's child on extends and one-way-door PRs (and any tier set to `auto-after-review`). A review counts for one head commit; a push stops a stale one and starts the next. Its result is posted on the PR. At most two reviews: a FAIL goes to the lead, a second FAIL to Olaf. Auto-merge waits for a PASS at the PR's head; a `human` tier tells Olaf once the review passed.
-   - The Grok Bot front door, keeping the same asks and outcomes, plus `--origin` for its schedules.
-   - The decision page.
-   - Jev classifier in shadow mode.
+   - The Grok Bot front door, keeping the same asks and outcomes, plus `--origin` for its schedules. **Built 2026-12-11:** webhook doors from `~/.config/<bot>-finish-wake.env`; `task new/start --origin schedule:<name>|event:<name>`, and only such a task may end with `tell --quiet`.
+   - The decision page. **Built 2026-12-11** (`src/pages.ts`): asks, outcomes with open asks, and the pipeline's merge messages are pages; `answer <page-id> "1b, 2a"` settles several decisions at once.
+   - Jev classifier in shadow mode. **Built 2026-12-11** (`src/jev.ts`): every question and every message to Olaf also goes to Jev, which records what it would have routed in `.0xagent/jev.jsonl`; `0xagent jev` compares it with the rules and with Olaf's answers. API shape checked live.
 3. **Phase 3: lab + shapes.**
    - The plan kind and the lab (from `16-labs.md`).
    - Sub-leads (depth 3), Team (ask the claim holder) and Swarm (a queue over the task source).
@@ -486,7 +486,7 @@ Each phase ends with real ai-course tasks merged through it.
 2. **ai-course's task rules must follow:** today a job branch moves its own task forward and writes `## Result` (`tasks/README.md`). With updates on `main`, `tasks:check` in branch mode should refuse any change to the own task file. This is a change in ai-course, not in 0xagent.
 
 **Unknown, not guessed:**
-- Jev's API shape (the key is coming from Olaf).
+- ~~Jev's API shape~~: `POST https://api.typesafe.ai/v1/systemone`, Bearer key, `{model, state, questions: {q: {type: "choice", instructions, criteria}}}` → `answers.q.{choice, confidence, probabilities}` (checked 2026-12-11).
 - Whether T3 events (`thread.run_settled`) are reliable enough to drop the watcher's polling fallback.
 - How much limen's 23k lines are core versus ops hardening (not measured).
 

@@ -384,8 +384,8 @@ export async function main(argv: string[]): Promise<number> {
       const done = answerAsk(repo, ask.id, decided, `decision-model:${rec.provider}`);
       if (done.taskRef) taskSource(repo, cfg.project).comment(done.taskRef, `A (${done.id}, ${done.answeredBy}, confidence ${rec.jev?.confidence.toFixed(2)}): ${decided}`);
       emit(repo, { type: "decided.for.you", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, answer: decided, by: rec.provider, why: rec.would } });
-      await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: `${rec.provider} decided ${ask.id} for you ("${ask.question}"): ${decided}, ${rec.would === "answered" ? "already decided by the project" : "cheap to undo"} (confidence ${rec.jev?.confidence.toFixed(2)}). To overrule: \`${cmdName} steer ${ask.runId ?? "<run>"} "<your answer>"\`.` });
-      out(json ? { ...done, decidedBy: rec.provider } : `${ask.id} decided by ${rec.provider}: ${decided}. Go on with it; Olaf sees it in his digest and may overrule.`, json);
+      await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: `${rec.provider} decided ${ask.id} for you ("${ask.question}"): ${decided}) ${ask.options.find((o) => o.key === decided)?.label ?? ""}, ${rec.would === "answered" ? "already decided by the project" : "cheap to undo"} (confidence ${rec.jev?.confidence.toFixed(2)}). To overrule: \`${cmdName} steer ${ask.runId ?? "<run>"} "<your answer>"\`.` });
+      out(json ? { ...done, decidedBy: rec.provider } : `${ask.id} decided by ${rec.provider}: ${decided}) ${ask.options.find((o) => o.key === decided)?.label ?? ""}. Go on with it; Olaf sees it in his digest and may overrule.`, json);
       return 0;
     }
     if (ask.route === "now" && bool(a, "batch")) {

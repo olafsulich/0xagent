@@ -295,6 +295,35 @@ test("cli: read-only lookups from a T3 thread do not move Olaf's door", async ()
   } finally { if (prev === undefined) delete process.env.T3CODE_THREAD_ID; else process.env.T3CODE_THREAD_ID = prev; }
 });
 
+test("cli: in live mode the decision model settles an open question with the recommendation; Olaf gets a digest line", async () => {
+  const { repo, f, lead } = await setup();
+  const { setJev } = await import("./jev.ts");
+  const { noteDoor, inbox } = await import("./delivery.ts");
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  const cfg = loadConfig(repo);
+  setJev(cfg, { mode: "live" });
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "reversible", confidence: 0.9, probabilities: {} } } }), text: async () => "" })) as any;
+  useRuntime(f.rt);
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    assert.equal(await cli(["ask", "Which marker?", "--option", "a=ellipsis", "--option", "b=three dots", "--recommend", "a", "--run", lead.id, "--cwd", repo]), 0);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 0, "not sent to Olaf now");
+    const d = inbox(repo, { kind: "digest" }).at(-1)!;
+    assert.match(d.text, /jev decided q\w+ for you \("Which marker\?"\): a\) ellipsis, cheap to undo/);
+    assert.ok(readEvents(repo).some((e) => e.type === "decided.for.you"));
+    // a question a rule sends to Olaf is never settled for him
+    assert.equal(await cli(["ask", "Drop the users table?", "--option", "a=yes", "--option", "b=no", "--recommend", "b", "--irreversible", "--one-way-door", "--run", lead.id, "--cwd", repo]), 0);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+    useRuntime(null);
+    setJev(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+});
+
 test("plan: a planner holds its decisions for one page, files tasks, and its finish closes the plan task", async () => {
   const { repo, f, ctx, ws, lead } = await setup();
   const { noteDoor } = await import("./delivery.ts");

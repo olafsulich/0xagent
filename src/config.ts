@@ -69,8 +69,8 @@ export const DEFAULTS: ProjectConfig = {
   models: {
     // Codex is not installed on this T3 server yet, so "independent" is another Claude model for now.
     t3: { strong: "claude/claude-opus-5-5", fast: "claude/claude-sonnet-5-5", independent: "claude/claude-opus-5-5" },
-    hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6.1-sol" }, // through Pi; Pi's own default (xAI) is not logged in
-    headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6.1-sol" }, // through Pi; Pi's own default (xAI) is not logged in
+    hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6-luna" }, // through Pi (the ChatGPT plan serves gpt-6-luna); Pi's own default (xAI) is not logged in
+    headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6-luna" }, // through Pi (the ChatGPT plan serves gpt-6-luna); Pi's own default (xAI) is not logged in
   },
   tasks: { source: "files", dir: "tasks" },
   forge: "github",

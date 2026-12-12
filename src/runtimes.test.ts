@@ -15,8 +15,8 @@ test("harness: Claude models run in Claude Code, every other provider in Pi", ()
   assert.equal(harnessFor("pi"), "pi");
   assert.equal(harnessFor("openai-codex"), "pi");
   assert.deepEqual(harnessArgv({ harness: "pi", provider: "pi", model: "default", prompt: "go" }), ["pi", "--approve", "--", "go"]);
-  assert.deepEqual(harnessArgv({ harness: "pi", provider: "openai-codex", model: "gpt-6.1-sol", prompt: "go", headless: true, sessionId: "s1" }),
-    ["pi", "--mode", "json", "-p", "--session-id", "s1", "--provider", "openai-codex", "--model", "gpt-6.1-sol", "--approve", "--", "go"]);
+  assert.deepEqual(harnessArgv({ harness: "pi", provider: "openai-codex", model: "gpt-6-luna", prompt: "go", headless: true, sessionId: "s1" }),
+    ["pi", "--mode", "json", "-p", "--session-id", "s1", "--provider", "openai-codex", "--model", "gpt-6-luna", "--approve", "--", "go"]);
   assert.deepEqual(harnessArgv({ harness: "claude", provider: "claude-code", model: "opus", prompt: "go", settings: "/s.json", headless: true, sessionId: "s1", resume: true }),
     ["claude", "-p", "--output-format", "stream-json", "--verbose", "--resume", "s1", "--model", "opus", "--settings", "/s.json", "--", "go"]);
 });

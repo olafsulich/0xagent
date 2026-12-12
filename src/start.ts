@@ -7,6 +7,7 @@ import { listRuns, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { defaultBranch, taskSource } from "./tasks.ts";
 import { openWorkspace } from "./workspace.ts";
+import { adviseShape } from "./jev.ts";
 
 export interface StartOpts { note?: string; origin?: Starter | null; door?: string; kind?: string }
 
@@ -31,11 +32,14 @@ export async function startTask(c: Ctx, ref: string, o: StartOpts = {}): Promise
   })();
   const ws = await openWorkspace(repo, task.ref, task.title, c.runtime, base);
   const origin = o.origin ?? null;
+  // The decision model's advice on the shape; the lead still chooses (live mode only reaches the handoff).
+  const shape = kind === "build" ? await adviseShape(repo, cfg, task.ref, `${task.title}\n\n${task.body ?? ""}`).catch(() => null) : null;
   const handoff = [
     `Task ${task.ref}: ${task.title}.`,
     `Read the whole task first: ${task.file ?? `${task.url} (\`${cmdName} task get ${task.ref}\`)`}. Its worktree is ${ws.worktree} on branch ${ws.branch}; Workers you start work there too.`,
     o.note ? `From Olaf: ${o.note}` : "",
     origin ? `This task was started by ${origin.kind} ${origin.name}, not by Olaf. If it ends with nothing worth his attention, report with \`${cmdName} tell --quiet --task ${task.ref} "<one line>"\`: it goes to the log, not to him.` : "",
+    shape ? `Shape advice from the decision model: ${shape} You choose; log your shape and why.` : "",
     kind === "plan" ? "This is a plan task: turn it into an agreement and ready tasks, never build it." : "",
   ].filter(Boolean).join("\n");
   const run = await spawn(c, { template: kind === "plan" ? "planner" : "lead", handoff, taskRef: task.ref, workspace: ws.key, startedBy: origin ?? { kind: "cli", name: o.door ?? "cli" } });

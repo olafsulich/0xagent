@@ -283,6 +283,18 @@ test("cli: a Worker's tell goes to its lead, not to Olaf", async () => {
   } finally { useRuntime(null); }
 });
 
+test("cli: read-only lookups from a T3 thread do not move Olaf's door", async () => {
+  const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+  const prev = process.env.T3CODE_THREAD_ID;
+  process.env.T3CODE_THREAD_ID = "some-other-thread";
+  try {
+    for (const args of [["task", "get", "tasks/0001"], ["task", "list"], ["events"], ["jev"]]) assert.equal(await cli([...args, "--cwd", repo]), 0, args.join(" "));
+    assert.equal(existsSync(join(repo, ".0xagent/doors.json")) ? JSON.parse(readFileSync(join(repo, ".0xagent/doors.json"), "utf8")).last : undefined, undefined);
+    await cli(["asks", "--cwd", repo]); // Olaf looking at his asks is a door
+    assert.equal(JSON.parse(readFileSync(join(repo, ".0xagent/doors.json"), "utf8")).last.threadId, "some-other-thread");
+  } finally { if (prev === undefined) delete process.env.T3CODE_THREAD_ID; else process.env.T3CODE_THREAD_ID = prev; }
+});
+
 test("plan: a planner holds its decisions for one page, files tasks, and its finish closes the plan task", async () => {
   const { repo, f, ctx, ws, lead } = await setup();
   const { noteDoor } = await import("./delivery.ts");

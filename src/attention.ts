@@ -1,9 +1,9 @@
-// The attention router (docs/design/factory.md §7, §7a). Phase 1 is rules only: code decides what
-// must reach Olaf and what never does. The decision-model layer (Jev) comes in phase 2, in shadow mode.
+// The attention router (docs/design/factory.md §7, §7a). Rules decide what must reach Olaf and what
+// never does; the decision model (src/jev.ts) only decides what the rules leave open.
 import type { Tier } from "./config.ts";
 
 export type Route = "now" | "digest" | "log";
-export interface Routed { route: Route; why: string }
+export interface Routed { route: Route; why: string; open?: boolean } // open: no rule settled it; the decision model may
 
 // Mechanics: the lead's business, never Olaf's.
 const NEVER = new Set([
@@ -27,7 +27,7 @@ export function routeQuestion(f: QuestionFacts): Routed {
   if (f.overruledBefore) return { route: "now", why: "Olaf answered a question like this differently before" };
   // Without the decision model, an unmatched question goes to Olaf: the lead has already tried to
   // answer it from the project's documents before raising it.
-  return { route: "now", why: "no rule settles it and the decision model is not on yet" };
+  return { route: "now", why: "no rule settles it", open: true };
 }
 
 export function routeEvent(type: string, data: Record<string, unknown> = {}): Routed {

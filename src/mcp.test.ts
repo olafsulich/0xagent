@@ -43,7 +43,7 @@ test("mcp: initialize, tools/list and tool calls that run the CLI", async () => 
 
     const { tools } = (await s.request("tools/list")).result;
     const names = tools.map((t: any) => t.name);
-    for (const n of ["task_new", "task_start", "status", "steer", "stop", "asks", "answer", "inbox", "guide", "capabilities", "events"]) assert.ok(names.includes(n), n);
+    for (const n of ["task_new", "task_start", "status", "steer", "stop", "asks", "answer", "inbox", "guide", "capabilities", "events", "swarm", "jev"]) assert.ok(names.includes(n), n);
     for (const t of tools) assert.equal(t.inputSchema.type, "object", t.name);
     assert.deepEqual(tools.find((t: any) => t.name === "steer").inputSchema.required, ["run", "text"]);
 

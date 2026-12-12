@@ -4,7 +4,7 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 
 **Start of a session:** run `0xagent inbox` in the project's repo and tell Olaf about anything waiting: decisions first, then outcomes.
 
-**Where you run it:** in the project's repo on the VPS (`cd ~/projects/<repo>`, or pass `--cwd <repo>`). From T3 or Claude Code you may use the MCP server instead of the CLI: `0xagent mcp --cwd <repo>` over stdio. Its tools (`task_new`, `task_start`, `status`, `steer`, `stop`, `asks`, `answer`, `inbox`, `guide`, `capabilities`, `events`) run the same commands, so everything below holds for both. A Grok Bot bot adds `--door <bot>` to `task new` and `task start` (e.g. `--door course-platform`): that task's asks and outcomes are then POSTed to the bot's webhook from `~/.config/<bot>-finish-wake.env`. A T3 session needs no flag.
+**Where you run it:** in the project's repo on the VPS (`cd ~/projects/<repo>`, or pass `--cwd <repo>`). From T3 or Claude Code you may use the MCP server instead of the CLI: `0xagent mcp --cwd <repo>` over stdio. Its tools (`task_new`, `task_start`, `status`, `steer`, `stop`, `asks`, `answer`, `inbox`, `guide`, `capabilities`, `events`, `swarm`, `jev`) run the same commands, so everything below holds for both. A Grok Bot bot adds `--door <bot>` to `task new` and `task start` (e.g. `--door course-platform`): that task's asks and outcomes are then POSTed to the bot's webhook from `~/.config/<bot>-finish-wake.env`. A T3 session needs no flag.
 
 **Starting work**
 - A ready task file: `0xagent task start tasks/0062`. Add `--note "<what Olaf said>"` when he added context.
@@ -38,3 +38,11 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 **Rules**
 - Do not edit the task's worktree or start your own subagents for 0xagent work.
 - Report outcomes in one or two lines with the PR link. Olaf reads the details on the PR.
+
+## The decision model
+
+`0xagent jev` shows the decision model (provider, mode, threshold) and how its calls compared with the rules and with Olaf's answers. Olaf switches it with `jev on` (live), `jev shadow` (records only) or `jev off`, and picks the provider with `jev provider jev|openai|gemini`. Live, it decides only what the rules leave open; a question it settled shows up in the digest as "decided for you", with the `steer` line to overrule it.
+
+## T3 sign-in
+
+`0xagent t3 login` prints a URL; Olaf approves it in the browser once every 30 days. With it, Workers start in full-access and the watcher archives a closed task's T3 project. Without it, closed projects stay until archived by hand.

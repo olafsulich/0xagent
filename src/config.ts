@@ -51,12 +51,16 @@ export interface ProjectConfig {
   minFreeMb: number; // a run starts only when this much memory is available; otherwise it queues
 }
 
+export type DecisionProvider = "jev" | "openai" | "gemini";
+export type DecisionMode = "off" | "shadow" | "live";
+
 export interface UserConfig {
   command?: string; // the command name agents run; "0xagent" unless set
   doors?: (string | { name: string; webhook?: string; envFile?: string })[]; // webhook doors; a Grok Bot wake file needs no entry
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
-  jev?: { keyFile?: string; model?: string; mode?: "off" | "shadow"; threshold?: number }; // shadow mode only (§7)
+  // The decision model (§7): Jev, OpenAI's or Gemini's Decisions API. off, shadow (records only) or live.
+  jev?: { provider?: DecisionProvider; keyFile?: string; model?: string; mode?: DecisionMode; threshold?: number };
   linear?: { keyFile?: string }; // a personal API key; linear.key in this dir unless set
 }
 
@@ -65,8 +69,8 @@ export const DEFAULTS: ProjectConfig = {
   models: {
     // Codex is not installed on this T3 server yet, so "independent" is another Claude model for now.
     t3: { strong: "claude/claude-opus-5-5", fast: "claude/claude-sonnet-5-5", independent: "claude/claude-opus-5-5" },
-    hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
-    headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "pi/default" },
+    hc: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6.1-sol" }, // through Pi; Pi's own default (xAI) is not logged in
+    headless: { strong: "claude-code/opus", fast: "claude-code/sonnet", independent: "openai-codex/gpt-6.1-sol" }, // through Pi; Pi's own default (xAI) is not logged in
   },
   tasks: { source: "files", dir: "tasks" },
   forge: "github",

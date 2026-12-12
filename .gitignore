@@ -3,7 +3,4 @@ node_modules/
 
 # 0xagent: job state, worktrees, and secrets
 .0xagent/
-# state dirs from before the rename (orca, then orka); 0xagent does not read them
-.orca/
-.orka/
 

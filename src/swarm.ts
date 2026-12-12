@@ -1,5 +1,5 @@
 // Swarm (docs/design/factory.md §3.3): a queue of independent low-risk tasks from the task source,
-// started a few at a time as slots free up (today's `orka chain`). Each task still gets its own lead,
+// started a few at a time as slots free up. Each task still gets its own lead,
 // because the lead owns the PR; the swarm only decides what starts next. The watcher drives it.
 import { join } from "node:path";
 import { stateDir } from "./config.ts";

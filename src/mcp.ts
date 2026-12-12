@@ -93,6 +93,18 @@ export const TOOLS: Tool[] = [
     args: (p) => ["capabilities", ...on("json", p.json)],
   },
   {
+    name: "swarm",
+    description: "Queue independent tasks; the watcher starts at most max at a time. Or the queue's status, or stop it.",
+    inputSchema: schema({ refs: { type: "array", items: { type: "string" }, description: "task refs to queue" }, ready: boolean("queue every ready task"), max: { type: "integer", minimum: 1, description: "at most this many at a time" }, action: { type: "string", enum: ["status", "stop"], description: "instead of queueing" } }),
+    args: (p) => p.action ? ["swarm", String(p.action)] : ["swarm", ...on("ready", p.ready), ...opt("max", p.max), "--", ...(Array.isArray(p.refs) ? p.refs.map(String) : [])],
+  },
+  {
+    name: "jev",
+    description: "The decision model (Jev, OpenAI or Gemini Decisions API): its calls against the rules, or switch it live/shadow/off or change the provider.",
+    inputSchema: schema({ mode: { type: "string", enum: ["on", "shadow", "off"], description: "on = live: it decides what the rules leave open" }, provider: { type: "string", enum: ["jev", "openai", "gemini"] }, model: str("model id for the provider") }),
+    args: (p) => p.provider ? ["jev", "provider", String(p.provider), ...opt("model", p.model)] : p.mode ? ["jev", String(p.mode)] : ["jev"],
+  },
+  {
     name: "events",
     description: "The latest events, one JSON object per line.",
     inputSchema: schema({ last: { type: "integer", minimum: 1, description: "how many (default 20)" } }),

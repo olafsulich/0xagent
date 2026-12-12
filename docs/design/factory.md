@@ -6,15 +6,15 @@ Sources:
 - MEGA S04E03 (`~/Vault/60_Sources/mega/s04e03-orchestrating-autonomous-agent-teams.md`), plus S02E04, S02E05, S03E02–E04, S04E01, S04E02 and S04E05 from the same folder.
 - limen at `bcb07b6` (30 Nov 2026).
 - mega.dev/autonomous-product-development.
-- ai-course research: `research/09-orka-v3.md`, `16-labs.md`, `tasks/README.md`.
+- ai-course research: `research/09-*-v3.md`, `16-labs.md`, `tasks/README.md`.
 - Checked for alignment on 2026-12-11: outcomeengineering.systems, paradigm.xyz/writing/swarms, and an "Agent platform 2027" doc (screens, author not named). Taken from them: the two rules in §12 dated 2026-12-11.
-- The decision logs of 34 orka jobs in `~/projects/ai-course/.orka/jobs/`.
+- The decision logs of 34 jobs of the previous runner in ai-course.
 
 **[F]** marks a fact from a source. **[R]** marks a recommendation.
 
 ## 0. Name
 
-The new system is **0xagent**. In this doc, "orka" means the job runner that came before it (deleted after phase 1's exit test on 2026-12-11).
+The new system is **0xagent**. In this doc, "the old runner" means the job runner that came before it (deleted after phase 1's exit test on 2026-12-11).
 
 | Thing | Name |
 |---|---|
@@ -56,11 +56,11 @@ The new system is **0xagent**. In this doc, "orka" means the job runner that cam
 These figures come from 34 ai-course jobs (`decisions.tsv`, counted 2026-12-10).
 
 - **[F] The lead is woken 202 times,** mostly for "verifier finished" (69). Verifier rounds per job run from 0 to 5: 9 jobs had 1 round, 9 had 2, and 12 had 3 or more.
-- **[F] At least 9 verifier re-runs happened only because a pass went "stale"** after a docs-only `orka.features.md` commit. This is pure mechanics: the feature map is written inside the job, and that invalidates the job's own proof.
+- **[F] At least 9 verifier re-runs happened only because a pass went "stale"** after a docs-only feature-map commit. This is pure mechanics: the feature map is written inside the job, and that invalidates the job's own proof.
 - **[F] 36 review requests and 10 "changes requested" steers** went to the front door, on top of a finish wake per job and the propose step for features. That makes at least 2 to 3 pings to Grok Bot per job, and each one asks you to act.
 - **[F] 129 memory-guard rows:** builders queued and waiting for a pane (`did not start builder prover-2 after 481s`, 14 times).
 - **[F] ai-course has already moved to T3 directly with PRs.** The last merges are `t3/00NN-*` branches through GitHub PRs. The local task files (`tasks/*.md`, `INDEX.md`, `tasks:check`, `land:check`) carry most of the contract that 0xagent was supposed to hold.
-- **[F] `bin/orka.mjs` has 7,554 lines,** and there are 842 tests at about 9 minutes.
+- **[F] The old runner's CLI had 7,554 lines,** and there are 842 tests at about 9 minutes.
 
 **What follows from this [R]:**
 - The front door is woken by mechanics such as review requests and sign-offs, not by decisions.
@@ -126,14 +126,14 @@ A Worker's prompt is assembled from four short layers. Each layer is a plain fil
 
 ### 3.3 Shapes
 
-The lead picks a shape per task. Its first `log` row is `shape: <x>` plus a one-line reason. This was already proposed in `09-orka-v3` item 12.
+The lead picks a shape per task. Its first `log` row is `shape: <x>` plus a one-line reason. This was already proposed in the v3 research note, item 12.
 
 | Shape | Built from | Use for | Phase |
 |---|---|---|---|
 | Subagent | one Channel + one Claim | research, a single-area fix | 1 |
 | Hierarchy | Channels follow the tree | a feature across packages, with disjoint path claims | 1 |
 | Team | one Workspace + declared peer Channels | builders that must agree on an interface; reviewer and builder in a repair loop | 2 (only "ask the claim holder") |
-| Swarm | Issues + Claims + Subscriptions, no lead | a queue of independent low-risk issues (today's `orka chain`) | 2 |
+| Swarm | Issues + Claims + Subscriptions, no lead | a queue of independent low-risk issues (the old runner's chain) | 2 |
 
 ### 3.4 Hooks and resources
 
@@ -209,7 +209,7 @@ This lets you tell whether a worse run came from a prompt change or a model chan
 - **T3:** T3 is the harness. It picks the provider per thread: Claude, Codex or any other it supports. 0xagent passes provider + model; there is no Pi and no Herdr.
 - **hc / Herdr:** the harness is Pi, or Claude Code run directly. Pi covers every provider except Claude, which is why Claude on Herdr is Claude Code itself.
 - **Headless:** Claude Code (`-p`) or Pi (`--mode json`).
-- **Models are chosen per runtime, on both T3 and Herdr.** A template names a model class: `strong`, `fast` or `independent`. `independent` means "not the builder's model, ideally another provider", for the verifier and the reviewer, so they don't share the builder's blind spots (S04E03 figure 1, "a different model"; `09-orka-v3` item 4). Config maps each class to a provider and model **per runtime**, and may pin a role on one runtime ("on T3 the lead is Opus 5.5"). See §8 for the resolution order.
+- **Models are chosen per runtime, on both T3 and Herdr.** A template names a model class: `strong`, `fast` or `independent`. `independent` means "not the builder's model, ideally another provider", for the verifier and the reviewer, so they don't share the builder's blind spots (S04E03 figure 1, "a different model"; the v3 research note, item 4). Config maps each class to a provider and model **per runtime**, and may pin a role on one runtime ("on T3 the lead is Opus 5.5"). See §8 for the resolution order.
 
 **Two splits matter:**
 - **[R] Front door and runtime are independent.** You can talk to Grok Bot while the Workers run as T3 threads, or talk to a T3 session while they run in hc panes. Today `backend` mixes the two.
@@ -448,12 +448,12 @@ The user config may override `models` too, because subscriptions and limits are 
 |---|---|
 | lead write guard; verifier allowlist guard | the herdr TUI backend |
 | `notRun` in every verdict | the propose/approve gate driven by the title "Fix" |
-| the finish contract: done only via `finish`, "ended without result" | `orka review` + `approve` as the sign-off path (the PR replaces it) |
-| | `orka.features.md` and the feature-map code (facts go into handoffs) |
+| the finish contract: done only via `finish`, "ended without result" | the old runner's review + approve sign-off path (the PR replaces it) |
+| | the feature-map file and its code (facts go into handoffs) |
 | | the static gates and the checks ratchet inside 0xagent (the project's CI owns them) |
 | the steer inbox with delivered/queued receipts | one 7.5k-line CLI file; cross-repo pane attribution |
 | per-job ports, worktree setup hook | per-job webhook env files per bot (one front-door adapter instead) |
-| hermetic test preload | `orka chain` as its own mechanism (it becomes Swarm over the task source) |
+| hermetic test preload | the old runner's chain as its own mechanism (it becomes Swarm over the task source) |
 
 ## 10. Build plan
 
@@ -473,14 +473,12 @@ Each phase ends with real ai-course tasks merged through it.
    - The reviewer on `pr.opened`, 0xagent PRs only. **Built 2026-12-11:** `pr` starts it as the lead's child on extends and one-way-door PRs (and any tier set to `auto-after-review`). A review counts for one head commit; a push stops a stale one and starts the next. Its result is posted on the PR. At most two reviews: a FAIL goes to the lead, a second FAIL to Olaf. Auto-merge waits for a PASS at the PR's head; a `human` tier tells Olaf once the review passed.
    - The Grok Bot front door, keeping the same asks and outcomes, plus `--origin` for its schedules. **Built 2026-12-11:** webhook doors from `~/.config/<bot>-finish-wake.env`; `task new/start --origin schedule:<name>|event:<name>`, and only such a task may end with `tell --quiet`.
    - The decision page. **Built 2026-12-11** (`src/pages.ts`): asks, outcomes with open asks, and the pipeline's merge messages are pages; `answer <page-id> "1b, 2a"` settles several decisions at once.
-   - Jev classifier in shadow mode. **Built 2026-12-11** (`src/jev.ts`): every question and every message to Olaf also goes to Jev, which records what it would have routed in `.0xagent/jev.jsonl`; `0xagent jev` compares it with the rules and with Olaf's answers. API shape checked live.
+   - Jev classifier in shadow mode. **Built 2026-12-11** (`src/jev.ts`): every question and every message to Olaf also goes to Jev, which records what it would have routed in `.0xagent/jev.jsonl`; `0xagent jev` compares it with the rules and with Olaf's answers. API shape checked live. **Live since 2026-12-12:** `0xagent jev on|shadow|off` (user config, every repo) and `jev provider jev|openai|gemini` (OpenAI's Decisions API, `gpt-6-luna`; Gemini's, `gemini-decision-1`; keys in `~/.config/0xagent/<provider>.key`). In live mode a confident answer (≥ threshold, default 0.7) decides only what the rules leave open: an unmatched question with a recommendation is answered with it ("decided for you" in the digest, overrule with `steer`); a message without decisions goes now or to the digest (never hidden); and the lead's handoff gets shape advice (it still chooses). Below the threshold or on an error, the rules stand.
 3. **Phase 3: lab + shapes.**
    - The plan kind and the lab (from `16-labs.md`). **Built 2026-12-12:** `task new|start --kind plan` starts a planner as the task's lead, and a lead may start a planner for an unready task. The planner writes `decision.md` and a lab page in its run dir, holds its decisions with `ask --batch` and sends them as one page with `tell --link`, then files ready tasks with `task create`. A lead or planner that finishes without a PR closes the task in its source; a done task's worktree is removed. Publishing the lab as an artifact is up to the planner's harness.
    - Sub-leads (depth 3), Team (ask the claim holder) and Swarm (a queue over the task source). **Built 2026-12-12:** a lead under a lead needs `--budget n` (its Worker count; running out tells its lead), and only the top lead opens the PR. `spawn --team` lets builders `message` each other, or the holder of a path with `--to-claim`; others go through the lead. `0xagent swarm <refs>|--ready --max n` queues tasks and the watcher starts them as slots free up. Unlike the table in §3.3, each swarm task still gets a lead, because the lead owns the PR.
-   - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources.
    - The plan kind and the lab (from `16-labs.md`).
-   - Sub-leads (depth 3), Team (ask the claim holder) and Swarm (a queue over the task source).
-   - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources. **Built 2026-12-12** (`src/tasksources.ts`): GitHub through the `gh` CLI (`start` labels `0xagent:active` and drops `ready`; `finish` done comments and closes, failed labels `blocked`), Linear through its GraphQL API with the key from `~/.config/0xagent/linear.key`. `taskSource` routes each ref by its prefix; `list` and `create` go to the project's own source. GitHub reads checked live; Linear not yet (no key).
+   - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources. **Built 2026-12-12** (`src/tasksources.ts`): GitHub through the `gh` CLI (`start` labels `0xagent:active` and drops `ready`; `finish` done comments and closes, failed labels `blocked`), Linear through its GraphQL API with the key from `~/.config/0xagent/linear.key`. `taskSource` routes each ref by its prefix; `list` and `create` go to the project's own source. GitHub and Linear checked live on 2026-12-12: create, start, comment, and close after the PR merged.
    - hc runtime (Pi, or Claude Code directly); GitHub issues and Linear task sources. **Built 2026-12-12** (`src/runtimes.ts`), the runtimes only: `"runtime": "hc"` runs each session in a herdr-core (`hc`) terminal, and `"runtime": "headless"` runs `claude -p` or `pi --mode json -p` as one detached process per turn, with its state in `.0xagent/headless/`. Claude models run in Claude Code, every other provider in Pi. Each session gets `OXAGENT_RUN`; a Claude Code session also gets a settings file with the hooks and Agent/Task denied. Pi sessions have no hooks yet. On hc, steer and queue both type into the pane; on headless, queue resumes the session after the current turn and steer kills the turn and resumes at once. On hc, Claude Code stops at its folder-trust dialog in a repo it has not trusted yet (the run shows needs-input): accept it once per repo.
 4. **Phase 4: self-improvement.**
    - A weekly run audit: where did the time and rounds go (S04E03 figure 12). **Built 2026-12-12:** `0xagent audit [--days 7] [--tell]` reports per task the wall time, runs per role, verifier and review rounds, red CI, nudges, failed runs, asks and time waiting on Olaf, and who merged; it is saved under `.0xagent/audits/`. The front door schedules it (§7c).
@@ -506,7 +504,7 @@ Each phase ends with real ai-course tasks merged through it.
 - **Depth:** at most 3 levels.
 - **Risk tiers drive the pipeline;** what may merge straight away is configured per tier (§5a).
 - **Review on the PR,** 0xagent PRs only.
-- **No `orka.features.md`:** feature facts go into handoffs.
+- **No feature-map file:** feature facts go into handoffs.
 - **The factory runs no tests;** models verify with the project's tools, and the project's CI holds deterministic checks.
 - **Attention router with Jev;** Olaf provides the key.
 - **Front doors:** several per project; delivery follows the last one you used (§7b).
@@ -526,5 +524,5 @@ Added 2026-12-11:
 - **Done means merged.** No standing checks or monitoring of an outcome after the merge, for now.
 - **Agents reach Olaf only through `0xagent ask` and `0xagent tell`;** sessions are for debugging (§7).
 - **Skipped:** a cross-project inbox, the evidence principle, abstract sandbox workspaces.
-- **The new system is called 0xagent** (§0). Today's CLI keeps the name orka until phase 1 replaces it.
+- **The new system is called 0xagent** (§0). The old CLI kept its name until phase 1 replaced it.
 - **One front door at a time** in practice; the "most recently active" rule needs no refinement now.

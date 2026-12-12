@@ -124,16 +124,9 @@ export function writeFullAccess({ token, expiresAt }, env = process.env) {
   return file;
 }
 
-// The credential orka's `t3 login` wrote, read only when 0xagent has none of its own yet.
-export function legacyFullAccessPath(env = process.env) {
-  const base = env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local", "state");
-  return join(base, "orka-t3", "full-access.json");
-}
-
 export async function pickCredential(opts = {}) {
   const env = opts.env || process.env;
-  let file = fullAccessPath(env);
-  try { readFileSync(file); } catch { file = legacyFullAccessPath(env); }
+  const file = fullAccessPath(env);
   let warning = null;
   let raw = null;
   try {

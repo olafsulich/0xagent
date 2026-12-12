@@ -3,7 +3,7 @@
 // A runtime knows nothing about templates or tasks: it opens a workspace, starts a session with a
 // prompt and a model, sends it text, reports its state and stops it.
 import { createHash } from "node:crypto";
-// @ts-ignore -- plain JS modules carried over from orka's T3 client
+// @ts-ignore -- plain JS modules carried over from the old runner's T3 client
 import * as t3cli from "./t3/cli.mjs";
 // @ts-ignore
 import { createClient, T3McpError } from "./t3/mcp.mjs";

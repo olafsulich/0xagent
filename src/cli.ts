@@ -22,7 +22,7 @@ import { forgeFor } from "./forge.ts";
 import { startTask } from "./start.ts";
 import { proposeRules, renderAudit, saveAudit } from "./audit.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
-import { jevSettings, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
+import { consultQuestion, jevSettings, PROVIDERS, setJev, shadowEvent, shadowReport } from "./jev.ts";
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
@@ -80,11 +80,14 @@ const USAGE = `0xagent ${toolVersion()}
                                      an outcome; with open asks or these flags it is a decision page
   events [--last n]
   audit [--days 7] [--tell] [--propose]   where the time and rounds went; repeated review findings as proposals
-  jev                                Jev's shadow calls: what it would have routed, against the rules and Olaf's answers
+  jev [on | shadow | off]            the decision model: its calls against the rules and Olaf's answers; switch it live, shadow or off
+  jev provider jev|openai|gemini [--model m] [--key-file f] | jev threshold <0..1>
+                                     which Decisions API answers (keys: ~/.config/0xagent/<provider>.key)
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
   capabilities                       what this project can do now: runtime, models, memory, tools, merge rules
   mcp                                the same calls as an MCP server on stdio (for T3 or Claude Code)
+  t3 login [--url <t3 server>]       sign in at T3 for the 30-day full-access credential (Olaf approves in the browser)
 
   task start <ref> [--note text] [--origin schedule:<name>|event:<name>] [--kind build|plan]
                                      open the task's worktree and start its lead
@@ -120,6 +123,20 @@ export async function main(argv: string[]): Promise<number> {
     console.log(guide);
     return 0;
   }
+  if (cmd === "t3" && sub === "login") {
+    // OAuth sign-in at the T3 server for the full-access credential: Workers start in full-access and
+    // the watcher may archive a closed task's project. Olaf approves it in the browser; it lasts 30 days.
+    const { login } = await import("./t3/oauth.mjs");
+    const base = (flag(a, "url") ?? "http://127.0.0.1:3773").replace(/\/mcp\/?$/, "");
+    const { createInterface } = await import("node:readline");
+    const rl = process.stdin.isTTY ? createInterface({ input: process.stdin }) : null;
+    const lines = rl?.[Symbol.asyncIterator]();
+    try {
+      const got = await login({ base, callbackPort: flag(a, "callback-port") ? Number(flag(a, "callback-port")) : 0, readPasted: lines ? async () => (await lines.next()).value ?? null : null });
+      console.log(`full-access credential stored at ${got.file} (expires ${got.expiresAt}). New T3 threads launch in full-access.`);
+    } finally { rl?.close(); }
+    return 0;
+  }
   if (cmd === "mcp") {
     // Before config and door handling: the server only relays, each tool call runs this CLI afresh.
     const { serve } = await import("./mcp.ts");
@@ -140,7 +157,8 @@ export async function main(argv: string[]): Promise<number> {
   // The door that starts a task keeps that task's asks and outcomes.
   // Delivery follows the door Olaf used last; plumbing and read-only lookups do not move it.
   const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "jev", "outbox", "audit"]);
-  const callDoor = !QUIET.has(cmd ?? "") ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
+  const quiet = QUIET.has(cmd ?? "") || (cmd === "task" && (sub === "get" || sub === "list")) || (cmd === "swarm" && sub === "status");
+  const callDoor = !quiet ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
   if (callDoor) noteDoor(repo, callDoor);
   const cmdName = cfg.user.command ?? "0xagent";
   // The task of the run that is calling (by --run, OXAGENT_RUN or its T3 thread), when it did not name one.
@@ -360,6 +378,16 @@ export async function main(argv: string[]): Promise<number> {
       const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
+    // The decision model settles what no rule did, in live mode, with the recommended option.
+    const { decided, rec } = await consultQuestion(repo, cfg, ask, Boolean(routed.open)).catch(() => ({ decided: undefined, rec: null }));
+    if (decided && rec) {
+      const done = answerAsk(repo, ask.id, decided, `decision-model:${rec.provider}`);
+      if (done.taskRef) taskSource(repo, cfg.project).comment(done.taskRef, `A (${done.id}, ${done.answeredBy}, confidence ${rec.jev?.confidence.toFixed(2)}): ${decided}`);
+      emit(repo, { type: "decided.for.you", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, answer: decided, by: rec.provider, why: rec.would } });
+      await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: `${rec.provider} decided ${ask.id} for you ("${ask.question}"): ${decided}, ${rec.would === "answered" ? "already decided by the project" : "cheap to undo"} (confidence ${rec.jev?.confidence.toFixed(2)}). To overrule: \`${cmdName} steer ${ask.runId ?? "<run>"} "<your answer>"\`.` });
+      out(json ? { ...done, decidedBy: rec.provider } : `${ask.id} decided by ${rec.provider}: ${decided}. Go on with it; Olaf sees it in his digest and may overrule.`, json);
+      return 0;
+    }
     if (ask.route === "now" && bool(a, "batch")) {
       // Held for the next page about this task (a planner's one ask: the lab link and its decisions).
       emit(repo, { type: "ask.batched", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id } });
@@ -367,7 +395,6 @@ export async function main(argv: string[]): Promise<number> {
       const page = makePage(repo, { taskRef: ask.taskRef, answer: `Decision needed (${ask.id}).`, decisions: [ask.id], beforeAfter: (a.flags["before-after"] ?? []).map(parseBeforeAfter), proof: flag(a, "proof"), links: a.flags.link ?? [] });
       await deliver(repo, ctx().runtime, { kind: "ask", askId: ask.id, pageId: page.id, taskRef: ask.taskRef, runId: ask.runId, text: renderPage(repo, page, cmdName) });
     } else if (ask.route === "digest") await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: askText(ask, cmdName) });
-    await shadowQuestion(repo, cfg, ask).catch(() => null);
     out(json ? ask : `${ask.id} (${ask.route}: ${ask.routeWhy})`, json);
     return 0;
   }
@@ -493,7 +520,22 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (cmd === "jev") { console.log(shadowReport(repo)); return 0; }
+  if (cmd === "jev") {
+    // `jev` reports; `jev on|live|shadow|off` switches the mode; `jev provider jev|openai|gemini [--model m]`.
+    const show = (j: ReturnType<typeof jevSettings>): string => `decision model: ${j.provider} (${j.model}), mode ${j.mode}, threshold ${j.threshold}, key ${j.key ? "set" : `missing: put it in ${j.keyFile}`}`;
+    const modes: Record<string, "live" | "shadow" | "off"> = { on: "live", live: "live", shadow: "shadow", off: "off" };
+    if (sub && sub in modes) { out(show(setJev(cfg, { mode: modes[sub] })), json); return 0; }
+    if (sub === "provider") {
+      const p = rest[0];
+      if (!p || !(p in PROVIDERS)) throw new Error(`jev provider <${Object.keys(PROVIDERS).join("|")}> [--model m] [--key-file f]`);
+      out(show(setJev(cfg, { provider: p as keyof typeof PROVIDERS, model: flag(a, "model"), keyFile: flag(a, "key-file") })), json);
+      return 0;
+    }
+    if (sub === "threshold") { const t = Number(rest[0]); if (!(t > 0 && t <= 1)) throw new Error("jev threshold <0..1>"); out(show(setJev(cfg, { threshold: t })), json); return 0; }
+    if (sub) throw new Error("jev [on|shadow|off | provider <p> | threshold <t>]");
+    console.log(`${show(jevSettings(cfg))}\n\n${shadowReport(repo)}`);
+    return 0;
+  }
 
   if (cmd === "show-ask") { out(getAsk(repo, sub ?? ""), true); return 0; }
 
@@ -527,7 +569,7 @@ export async function capabilities(repo: string, cfg: Config, runtime: () => Run
     tasks: p.tasks,
     forge: p.forge,
     merge: p.merge,
-    jev: { keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
+    jev: { provider: j.provider, keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
   };
 }
 

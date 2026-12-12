@@ -52,7 +52,7 @@ Every Worker is a **separate session** that 0xagent starts and tracks. 0xagent n
 Every event goes through an attention router:
 
 1. **Rules decide what must reach you:** one-way-door merges, credentials, irreversible actions, conflicting acceptance, changes to the vision or an accepted ADR.
-2. **A fast decision model (Jev) judges the rest** against what the project has already decided and against your `focus.md`. If the question is already answered or cheap to undo, the lead decides, and the decision shows up in your digest under "decided for you".
+2. **A fast decision model (Jev, or OpenAI's or Gemini's Decisions API) judges the rest** against what the project has already decided and against your `focus.md`. If the question is already answered or cheap to undo, the lead decides, and the decision shows up in your digest under "decided for you".
 3. **Code routes the result:** ask now, add to the digest, or log only.
 
 Agents reach you only through `0xagent ask` (a decision) and `0xagent tell` (an outcome). Each ask is one short decision page with numbered options and a recommendation. Several front doors can serve one project: an answer from any of them resolves the ask everywhere, and delivery follows the one you used last.
@@ -108,12 +108,12 @@ Needs Node 24 (it runs the TypeScript directly), git, `gh`, and the runtime: a r
 
 **Grok Bot** drives it over SSH like any front door: `0xagent task new "..." --door <bot>` sends that task's asks and outcomes to the bot's webhook, read from `~/.config/<bot>-finish-wake.env` (`WEBHOOK_URL`, `WEBHOOK_KEY`).
 
-The previous job runner (formerly orka) was deleted on 2026-12-11; it is in the git history before that date.
+The previous job runner was deleted on 2026-12-11; it is in the git history before that date.
 
 ## Roadmap
 
 1. **Core + T3 + local tasks:** templates and prompt layers, separate sessions only, the lead → builders → verifier → PR flow, merge by tier, rules-only attention, resource cleanup per run.
-2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Built: all four; Jev only records what it would do until its wake set proves to be a subset of what you wanted (`0xagent jev`).
+2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Built: all four. The decision model runs live, shadow or off (`0xagent jev on|shadow|off`, `jev provider jev|openai|gemini`).
 3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources. Built: the hc and headless runtimes.
 4. **Self-improvement:** a weekly audit of where time and rounds went, and repeated review findings proposed as house rules.
 

@@ -95,6 +95,8 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
         return { delivered: true };
       } catch (e) {
         if (!(e instanceof T3McpError)) throw e;
+        // steer needs a running turn; an idle session takes the same words as its next turn.
+        if (delivery === "steer" && (e as Error).message.includes("no running turn")) return this.send(h, text, "queue");
         return { delivered: false, error: (e as Error).message };
       }
     },

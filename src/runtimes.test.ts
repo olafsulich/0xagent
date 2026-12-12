@@ -168,3 +168,16 @@ test("runtimeFor: t3, hc and headless; reachable names what is missing", async (
   const down = await createHcRuntime({ main: repo, call: async () => { throw new Error("no socket"); } }).reachable();
   if (!down.why.includes("not found")) assert.match(down.why, /herdr-core is not running \(no socket\)/);
 });
+
+test("t3: a steer to an idle session starts its next turn instead of failing", async () => {
+  const { createT3Runtime } = await import("./runtime.ts");
+  const { T3McpError } = await import("./t3/mcp.mjs");
+  const modes: string[] = [];
+  const call = async (_name: string, args: any) => {
+    modes.push(args.mode);
+    if (args.mode === "steer") throw new T3McpError("thread_not_sendable: Thread x has no running turn that can be steered.");
+    return {};
+  };
+  assert.deepEqual(await createT3Runtime({ call }).send({ runtime: "t3", threadId: "x" }, "hi", "steer"), { delivered: true });
+  assert.deepEqual(modes, ["steer", "queue"]);
+});

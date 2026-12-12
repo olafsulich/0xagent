@@ -5,7 +5,7 @@
 // `~/.config/<name>-finish-wake.env` (WEBHOOK_URL, WEBHOOK_KEY), read at send time so no secret is
 // copied into state. The door that starts a task keeps that task's asks and outcomes, so two bots on
 // one repo each hear about their own tasks. Digest items are never pushed; `inbox --digest` reads them.
-import { consultEvent } from "./jev.ts";
+import { consultEvent } from "./decider.ts";
 import { loadConfig } from "./config.ts";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";

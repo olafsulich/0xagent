@@ -288,7 +288,7 @@ test("cli: read-only lookups from a T3 thread do not move Olaf's door", async ()
   const prev = process.env.T3CODE_THREAD_ID;
   process.env.T3CODE_THREAD_ID = "some-other-thread";
   try {
-    for (const args of [["task", "get", "tasks/0001"], ["task", "list"], ["events"], ["jev"]]) assert.equal(await cli([...args, "--cwd", repo]), 0, args.join(" "));
+    for (const args of [["task", "get", "tasks/0001"], ["task", "list"], ["events"], ["decider"]]) assert.equal(await cli([...args, "--cwd", repo]), 0, args.join(" "));
     assert.equal(existsSync(join(repo, ".0xagent/doors.json")) ? JSON.parse(readFileSync(join(repo, ".0xagent/doors.json"), "utf8")).last : undefined, undefined);
     await cli(["asks", "--cwd", repo]); // Olaf looking at his asks is a door
     assert.equal(JSON.parse(readFileSync(join(repo, ".0xagent/doors.json"), "utf8")).last.threadId, "some-other-thread");
@@ -297,12 +297,12 @@ test("cli: read-only lookups from a T3 thread do not move Olaf's door", async ()
 
 test("cli: in live mode the decision model settles an open question with the recommendation; Olaf gets a digest line", async () => {
   const { repo, f, lead } = await setup();
-  const { setJev } = await import("./jev.ts");
+  const { setDecider } = await import("./decider.ts");
   const { noteDoor, inbox } = await import("./delivery.ts");
   mkdirSync(userConfigDir(), { recursive: true });
   writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
   const cfg = loadConfig(repo);
-  setJev(cfg, { mode: "live" });
+  setDecider(cfg, { mode: "live" });
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "reversible", confidence: 0.9, probabilities: {} } } }), text: async () => "" })) as any;
   useRuntime(f.rt);
@@ -319,7 +319,7 @@ test("cli: in live mode the decision model settles an open question with the rec
   } finally {
     globalThis.fetch = realFetch;
     useRuntime(null);
-    setJev(cfg, { mode: undefined });
+    setDecider(cfg, { mode: undefined });
     writeFileSync(join(userConfigDir(), "jev.key"), "");
   }
 });
@@ -400,7 +400,7 @@ test("swarm: queued tasks start at most max at a time; the next starts when a le
   assert.match(getSwarm(repo)!.failed["tasks/0009"], /no task/);
 });
 
-test("cli: capabilities --json reports runtime, models, memory, runs and policy without the Jev key", async () => {
+test("cli: capabilities --json reports runtime, models, memory, runs and policy without the decision model key", async () => {
   const { repo, f } = await setup();
   const keyFile = join(userConfigDir(), "jev.key");
   mkdirSync(userConfigDir(), { recursive: true });
@@ -422,12 +422,18 @@ test("cli: capabilities --json reports runtime, models, memory, runs and policy 
     assert.equal(caps.tasks.source, "files");
     assert.equal(caps.forge, "github");
     assert.deepEqual(caps.merge, { composes: "auto", extends: "human", oneWayDoor: "human" });
-    assert.equal(caps.jev.keyConfigured, true);
+    assert.equal(caps.decider.keyConfigured, true);
     const human = await captured(["capabilities", "--cwd", repo]);
     assert.match(human.out, /runtime {3}t3: reachable/);
-    assert.match(human.out, /jev {7}key configured, shadow mode/);
+    assert.match(human.out, /decider {3}jev, shadow mode/);
   } finally {
     useRuntime(null);
     rmSync(keyFile);
   }
+});
+
+test("the watcher gets its own systemd scope, so it outlives the session that started it; without systemd it is only detached", async () => {
+  const { ownScope } = await import("./runs.ts");
+  assert.deepEqual(ownScope(() => true), ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]);
+  assert.deepEqual(ownScope(() => false), []);
 });

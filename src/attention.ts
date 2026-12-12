@@ -1,5 +1,5 @@
 // The attention router (docs/design/factory.md §7, §7a). Rules decide what must reach Olaf and what
-// never does; the decision model (src/jev.ts) only decides what the rules leave open.
+// never does; the decision model (src/decider.ts) only decides what the rules leave open.
 import type { Tier } from "./config.ts";
 
 export type Route = "now" | "digest" | "log";

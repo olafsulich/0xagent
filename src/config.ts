@@ -60,7 +60,7 @@ export interface UserConfig {
   models?: Partial<Record<Runtime, RuntimeModels>>;
   focus?: string;
   // The decision model (§7): Jev, OpenAI's or Gemini's Decisions API. off, shadow (records only) or live.
-  jev?: { provider?: DecisionProvider; keyFile?: string; model?: string; mode?: DecisionMode; threshold?: number };
+  decider?: { provider?: DecisionProvider; keyFile?: string; model?: string; mode?: DecisionMode; threshold?: number };
   linear?: { keyFile?: string }; // a personal API key; linear.key in this dir unless set
 }
 

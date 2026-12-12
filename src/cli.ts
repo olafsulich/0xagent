@@ -22,7 +22,7 @@ import { forgeFor } from "./forge.ts";
 import { startTask } from "./start.ts";
 import { proposeRules, renderAudit, saveAudit } from "./audit.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
-import { consultQuestion, jevSettings, PROVIDERS, setJev, shadowEvent, shadowReport } from "./jev.ts";
+import { consultQuestion, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowReport } from "./decider.ts";
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
@@ -80,8 +80,8 @@ const USAGE = `0xagent ${toolVersion()}
                                      an outcome; with open asks or these flags it is a decision page
   events [--last n]
   audit [--days 7] [--tell] [--propose]   where the time and rounds went; repeated review findings as proposals
-  jev [on | shadow | off]            the decision model: its calls against the rules and Olaf's answers; switch it live, shadow or off
-  jev provider jev|openai|gemini [--model m] [--key-file f] | jev threshold <0..1>
+  decider [on | shadow | off]        the decision model: its calls against the rules and Olaf's answers; switch it live, shadow or off
+  decider provider jev|openai|gemini [--model m] [--key-file f] | decider threshold <0..1>
                                      which Decisions API answers (keys: ~/.config/0xagent/<provider>.key)
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
@@ -156,7 +156,7 @@ export async function main(argv: string[]): Promise<number> {
   // The door Olaf's agent called from becomes the delivery target (docs/design/factory.md §7b).
   // The door that starts a task keeps that task's asks and outcomes.
   // Delivery follows the door Olaf used last; plumbing and read-only lookups do not move it.
-  const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "jev", "outbox", "audit"]);
+  const QUIET = new Set(["watch", "sweep", "capabilities", "config", "template", "events", "show-run", "show-ask", "decider", "outbox", "audit"]);
   const quiet = QUIET.has(cmd ?? "") || (cmd === "task" && (sub === "get" || sub === "list")) || (cmd === "swarm" && sub === "status");
   const callDoor = !quiet ? doorFromCall(cfg, { door: flag(a, "door"), threadId: process.env.T3CODE_THREAD_ID, isRun: Boolean(currentRunId(repo, flag(a, "run"))) }) : null;
   if (callDoor) noteDoor(repo, callDoor);
@@ -218,7 +218,7 @@ export async function main(argv: string[]): Promise<number> {
       `tasks     ${t.source === "command" ? `command: ${t.command}` : `files in ${t.dir}/${t.writes ? ` (writes: ${t.writes})` : ""}`}`,
       `forge     ${caps.forge}`,
       `merge     ${Object.entries(caps.merge).map(([k, v]) => `${k}: ${v}`).join(", ")}`,
-      `jev       ${caps.jev.keyConfigured ? `key configured, ${caps.jev.mode} mode` : "no key"}`,
+      `decider   ${caps.decider.provider}, ${caps.decider.keyConfigured ? `${caps.decider.mode} mode` : "no key"}`,
     ].join("\n"));
     return 0;
   }
@@ -382,9 +382,9 @@ export async function main(argv: string[]): Promise<number> {
     const { decided, rec } = await consultQuestion(repo, cfg, ask, Boolean(routed.open)).catch(() => ({ decided: undefined, rec: null }));
     if (decided && rec) {
       const done = answerAsk(repo, ask.id, decided, `decision-model:${rec.provider}`);
-      if (done.taskRef) taskSource(repo, cfg.project).comment(done.taskRef, `A (${done.id}, ${done.answeredBy}, confidence ${rec.jev?.confidence.toFixed(2)}): ${decided}`);
+      if (done.taskRef) taskSource(repo, cfg.project).comment(done.taskRef, `A (${done.id}, ${done.answeredBy}, confidence ${rec.answer?.confidence.toFixed(2)}): ${decided}`);
       emit(repo, { type: "decided.for.you", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, answer: decided, by: rec.provider, why: rec.would } });
-      await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: `${rec.provider} decided ${ask.id} for you ("${ask.question}"): ${decided}) ${ask.options.find((o) => o.key === decided)?.label ?? ""}, ${rec.would === "answered" ? "already decided by the project" : "cheap to undo"} (confidence ${rec.jev?.confidence.toFixed(2)}). To overrule: \`${cmdName} steer ${ask.runId ?? "<run>"} "<your answer>"\`.` });
+      await deliver(repo, ctx().runtime, { kind: "digest", askId: ask.id, taskRef: ask.taskRef, runId: ask.runId, text: `${rec.provider} decided ${ask.id} for you ("${ask.question}"): ${decided}) ${ask.options.find((o) => o.key === decided)?.label ?? ""}, ${rec.would === "answered" ? "already decided by the project" : "cheap to undo"} (confidence ${rec.answer?.confidence.toFixed(2)}). To overrule: \`${cmdName} steer ${ask.runId ?? "<run>"} "<your answer>"\`.` });
       out(json ? { ...done, decidedBy: rec.provider } : `${ask.id} decided by ${rec.provider}: ${decided}) ${ask.options.find((o) => o.key === decided)?.label ?? ""}. Go on with it; Olaf sees it in his digest and may overrule.`, json);
       return 0;
     }
@@ -520,20 +520,20 @@ export async function main(argv: string[]): Promise<number> {
     return 0;
   }
 
-  if (cmd === "jev") {
-    // `jev` reports; `jev on|live|shadow|off` switches the mode; `jev provider jev|openai|gemini [--model m]`.
-    const show = (j: ReturnType<typeof jevSettings>): string => `decision model: ${j.provider} (${j.model}), mode ${j.mode}, threshold ${j.threshold}, key ${j.key ? "set" : `missing: put it in ${j.keyFile}`}`;
+  if (cmd === "decider") {
+    // `decider` reports; `decider on|live|shadow|off` switches the mode; `decider provider jev|openai|gemini [--model m]`.
+    const show = (j: ReturnType<typeof deciderSettings>): string => `decision model: ${j.provider} (${j.model}), mode ${j.mode}, threshold ${j.threshold}, key ${j.key ? "set" : `missing: put it in ${j.keyFile}`}`;
     const modes: Record<string, "live" | "shadow" | "off"> = { on: "live", live: "live", shadow: "shadow", off: "off" };
-    if (sub && sub in modes) { out(show(setJev(cfg, { mode: modes[sub] })), json); return 0; }
+    if (sub && sub in modes) { out(show(setDecider(cfg, { mode: modes[sub] })), json); return 0; }
     if (sub === "provider") {
       const p = rest[0];
-      if (!p || !(p in PROVIDERS)) throw new Error(`jev provider <${Object.keys(PROVIDERS).join("|")}> [--model m] [--key-file f]`);
-      out(show(setJev(cfg, { provider: p as keyof typeof PROVIDERS, model: flag(a, "model"), keyFile: flag(a, "key-file") })), json);
+      if (!p || !(p in PROVIDERS)) throw new Error(`decider provider <${Object.keys(PROVIDERS).join("|")}> [--model m] [--key-file f]`);
+      out(show(setDecider(cfg, { provider: p as keyof typeof PROVIDERS, model: flag(a, "model"), keyFile: flag(a, "key-file") })), json);
       return 0;
     }
-    if (sub === "threshold") { const t = Number(rest[0]); if (!(t > 0 && t <= 1)) throw new Error("jev threshold <0..1>"); out(show(setJev(cfg, { threshold: t })), json); return 0; }
-    if (sub) throw new Error("jev [on|shadow|off | provider <p> | threshold <t>]");
-    console.log(`${show(jevSettings(cfg))}\n\n${shadowReport(repo)}`);
+    if (sub === "threshold") { const t = Number(rest[0]); if (!(t > 0 && t <= 1)) throw new Error("decider threshold <0..1>"); out(show(setDecider(cfg, { threshold: t })), json); return 0; }
+    if (sub) throw new Error("decider [on|shadow|off | provider <p> | threshold <t>]");
+    console.log(`${show(deciderSettings(cfg))}\n\n${shadowReport(repo)}`);
     return 0;
   }
 
@@ -544,7 +544,7 @@ export async function main(argv: string[]): Promise<number> {
 }
 
 // Static awareness (docs/design/factory.md §3.5): what is possible right now, fetched on demand.
-// Never includes the Jev key itself, only whether there is one.
+// Never includes the decision model's key itself, only whether there is one.
 export async function capabilities(repo: string, cfg: Config, runtime: () => RuntimeImpl) {
   const p = cfg.project;
   const reach = await (async () => { try { return await runtime().reachable(); } catch (e) { return { ok: false, why: (e as Error).message }; } })();
@@ -556,7 +556,7 @@ export async function capabilities(repo: string, cfg: Config, runtime: () => Run
   });
   const runs = listRuns(repo);
   const freeMb = availableMb();
-  const j = jevSettings(cfg);
+  const j = deciderSettings(cfg);
   return {
     version: toolVersion(),
     repo,
@@ -569,7 +569,7 @@ export async function capabilities(repo: string, cfg: Config, runtime: () => Run
     tasks: p.tasks,
     forge: p.forge,
     merge: p.merge,
-    jev: { provider: j.provider, keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
+    decider: { provider: j.provider, keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
   };
 }
 

@@ -321,6 +321,6 @@ test("one message per task: a lead's outcome while its PR is open opens the pipe
     await checkPrs(ctx, fg.forge);
     const tells = inboxText(repo).trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "tell");
     assert.equal(tells.length, 1);
-    assert.match(tells[0].text, /tasks\/0001 done: PR #7 merged https:\/\/gh\/pr\/7\nQuiz renders\./);
+    assert.match(tells[0].text, /tasks\/0001 done: PR #7 merged https:\/\/gh\/pr\/7\nSince the lead's note below, another verifier ran\. verifier: pass\.\nThe lead's earlier note: Quiz renders\./);
   }
 });

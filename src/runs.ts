@@ -1,7 +1,7 @@
 // Runs: start, finish, stop and watch Worker sessions (docs/design/factory.md §3, §5).
 // A run is one session from one template. 0xagent owns its lifecycle: it starts it when memory
 // allows, notices when it ends without `finish`, tells its parent, and frees what it left running.
-import { spawn as spawnProcess } from "node:child_process";
+import { spawn as spawnProcess, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -407,14 +407,23 @@ export function watcherAlive(main: string): number | null {
   try { process.kill(pid, 0); return pid; } catch { return null; }
 }
 
-// One watcher per repo, detached, logging to .0xagent/watch.log. It exits when nothing is live.
+// T3 runs each agent session in its own systemd scope and kills everything in it when the session ends,
+// detached or not. The watcher outlives the session that started it, so it gets a scope of its own.
+// Without a systemd user manager (macOS, a container) it is only detached.
+export function ownScope(probe: (cmd: string, args: string[]) => boolean = (c, a) => spawnSync(c, a, { stdio: "ignore", timeout: 5000 }).status === 0): string[] {
+  const scope = ["systemd-run", "--user", "--scope", "--collect", "--quiet"];
+  return probe(scope[0], [...scope.slice(1), "true"]) ? [...scope, "--"] : [];
+}
+
+// One watcher per repo, logging to .0xagent/watch.log. It exits when nothing is live.
 export function ensureWatcher(main: string): number {
   const alive = watcherAlive(main);
   if (alive) return alive;
   mkdirSync(stateDir(main), { recursive: true });
   const log = openSync(join(stateDir(main), "watch.log"), "a");
   const cli = join(dirname(fileURLToPath(import.meta.url)), "cli.ts");
-  const child = spawnProcess(process.execPath, [cli, "watch", "--cwd", main], { detached: true, stdio: ["ignore", log, log], env: process.env });
+  const [command, ...args] = [...ownScope(), process.execPath, cli, "watch", "--cwd", main];
+  const child = spawnProcess(command, args, { detached: true, stdio: ["ignore", log, log], env: process.env });
   child.unref();
   closeSync(log);
   return child.pid ?? 0;

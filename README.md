@@ -113,7 +113,7 @@ The previous job runner was deleted on 2026-12-11; it is in the git history befo
 ## Roadmap
 
 1. **Core + T3 + local tasks:** templates and prompt layers, separate sessions only, the lead → builders → verifier → PR flow, merge by tier, rules-only attention, resource cleanup per run.
-2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Built: all four. The decision model runs live, shadow or off (`0xagent jev on|shadow|off`, `jev provider jev|openai|gemini`).
+2. **Review + Grok Bot:** a reviewer on extends and one-way-door PRs, the Grok Bot front door, decision pages, and the Jev classifier in shadow mode. Built: all four. The decision model runs live, shadow or off (`0xagent decider on|shadow|off`, `decider provider jev|openai|gemini`).
 3. **Planning + shapes:** plan tasks and labs, sub-leads, Team and Swarm, Herdr runtime, GitHub and Linear task sources. Built: the hc and headless runtimes.
 4. **Self-improvement:** a weekly audit of where time and rounds went, and repeated review findings proposed as house rules.
 

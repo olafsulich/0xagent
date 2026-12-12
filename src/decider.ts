@@ -1,7 +1,7 @@
 // The decision model (docs/design/factory.md §7, §7a): Jev (TypeSafe), OpenAI's Decisions API or
 // Gemini's Decisions API answer closed questions with a choice and a confidence. Three modes:
 // - off: never called;
-// - shadow: called and recorded in .0xagent/jev.jsonl; the rules decide (`0xagent jev` compares);
+// - shadow: called and recorded in .0xagent/decisions.jsonl; the rules decide (`0xagent decider` compares);
 // - live: a confident answer (>= threshold) decides where the rules leave it open: who answers an
 //   unmatched question, whether a message wakes Olaf, and the shape the lead is advised to use.
 // Below the threshold, or on any error, the rules' route stands.
@@ -22,13 +22,12 @@ export const PROVIDERS: Record<DecisionProvider, { url: string; model: string; k
   openai: { url: "https://api.openai.com/v1/decisions", model: "gpt-6-luna", keyFile: "openai.key" },
   gemini: { url: "https://generativelanguage.googleapis.com/v1beta/decisions", model: "gemini-decision-1", keyFile: "gemini.key" },
 };
-export const JEV_URL = PROVIDERS.jev.url;
 const CAP = 3000; // characters per document in the state: enough to judge, cheap to send
 
-export interface JevAnswer { choice: string; confidence: number; probabilities: Record<string, number> }
+export interface DecisionAnswer { choice: string; confidence: number; probabilities: Record<string, number> }
 export type Fetch = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal }) => Promise<{ ok: boolean; status: number; json(): Promise<any>; text(): Promise<string> }>;
 
-export interface JevRecord {
+export interface DecisionRecord {
   ts: string;
   kind: "question" | "event" | "shape";
   provider?: DecisionProvider;
@@ -37,7 +36,7 @@ export interface JevRecord {
   taskRef?: string;
   text: string;
   rules: string; // the route the rules took ("-" for shape advice, which has no rule)
-  jev?: JevAnswer;
+  answer?: DecisionAnswer;
   would?: string; // the answer after the confidence threshold (the fallback below it)
   applied?: boolean; // live mode, and this answer changed what happened
   error?: string;
@@ -47,8 +46,8 @@ const read = (file: string): string => { try { return readFileSync(file, "utf8")
 
 export interface DecisionSettings { provider: DecisionProvider; key: string | null; keyFile: string; model: string; mode: DecisionMode; threshold: number }
 
-export function jevSettings(cfg: Config): DecisionSettings {
-  const j = cfg.user.jev ?? {};
+export function deciderSettings(cfg: Config): DecisionSettings {
+  const j = cfg.user.decider ?? {};
   const provider: DecisionProvider = j.provider && j.provider in PROVIDERS ? j.provider : "jev";
   const p = PROVIDERS[provider];
   const keyFile = j.keyFile ?? join(userConfigDir(), p.keyFile);
@@ -56,23 +55,23 @@ export function jevSettings(cfg: Config): DecisionSettings {
   return { provider, key, keyFile, model: j.model ?? p.model, mode: j.mode ?? "shadow", threshold: j.threshold ?? 0.7 };
 }
 
-// `0xagent jev on|shadow|off|provider <p>`: changes the user config, so it applies in every repo.
-export function setJev(cfg: Config, patch: Partial<NonNullable<Config["user"]["jev"]>>): DecisionSettings {
+// `0xagent decider on|shadow|off|provider <p>`: changes the user config, so it applies in every repo.
+export function setDecider(cfg: Config, patch: Partial<NonNullable<Config["user"]["decider"]>>): DecisionSettings {
   const file = cfg.userFile;
   const user = readJsonc<Record<string, any>>(file, {});
-  const next = { ...(user.jev ?? {}), ...patch };
+  const next = { ...(user.decider ?? {}), ...patch };
   // A key file or model named for another provider does not carry over to a new provider.
-  if (patch.provider && patch.provider !== (user.jev?.provider ?? "jev")) { if (!("model" in patch)) delete next.model; if (!("keyFile" in patch)) delete next.keyFile; }
+  if (patch.provider && patch.provider !== (user.decider?.provider ?? "jev")) { if (!("model" in patch)) delete next.model; if (!("keyFile" in patch)) delete next.keyFile; }
   for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
-  user.jev = next;
+  user.decider = next;
   writeJson(file, user);
-  cfg.user.jev = next;
-  return jevSettings(cfg);
+  cfg.user.decider = next;
+  return deciderSettings(cfg);
 }
 
 // One choice question to the configured provider. `state` is the evidence, sent as JSON text.
-export async function decide(cfg: Config, state: unknown, instructions: string, criteria: Record<string, string>, fetchImpl: Fetch = fetch as unknown as Fetch, timeoutMs = 10000): Promise<JevAnswer> {
-  const s = jevSettings(cfg);
+export async function decide(cfg: Config, state: unknown, instructions: string, criteria: Record<string, string>, fetchImpl: Fetch = fetch as unknown as Fetch, timeoutMs = 10000): Promise<DecisionAnswer> {
+  const s = deciderSettings(cfg);
   if (!s.key) throw new Error(`no ${s.provider} key in ${s.keyFile}`);
   const url = PROVIDERS[s.provider].url;
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json" };
@@ -133,24 +132,24 @@ const SHAPE_CRITERIA = {
   swarm: "Many small, independent, low-risk items of the same kind (a batch of fixes or renames), each its own task.",
 };
 
-async function consult(main: string, cfg: Config, rec: Omit<JevRecord, "ts">, state: unknown, instructions: string, criteria: Record<string, string>, fallback: string, fetchImpl?: Fetch): Promise<JevRecord | null> {
-  const s = jevSettings(cfg);
+async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts">, state: unknown, instructions: string, criteria: Record<string, string>, fallback: string, fetchImpl?: Fetch): Promise<DecisionRecord | null> {
+  const s = deciderSettings(cfg);
   if (s.mode === "off" || !s.key) return null;
-  const out: JevRecord = { ts: now(), provider: s.provider, mode: s.mode, ...rec };
+  const out: DecisionRecord = { ts: now(), provider: s.provider, mode: s.mode, ...rec };
   try {
-    out.jev = await decide(cfg, state, instructions, criteria, fetchImpl);
-    out.would = out.jev.confidence >= s.threshold ? out.jev.choice : fallback;
+    out.answer = await decide(cfg, state, instructions, criteria, fetchImpl);
+    out.would = out.answer.confidence >= s.threshold ? out.answer.choice : fallback;
   } catch (e) {
     out.error = (e as Error).message;
   }
   return out;
 }
-const log = (main: string, rec: JevRecord): JevRecord => { appendJsonl(join(stateDir(main), "jev.jsonl"), rec); return rec; };
+const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
 // A question the agent raised. `open` means no rule settled it (the rules' last line sends it to Olaf).
 // Live: a confident "answered" or "reversible" settles it with the recommended option, so `decided`
 // is that option; otherwise the rules' route stands. Below the threshold the answer is "olaf".
-export async function consultQuestion(main: string, cfg: Config, ask: Ask, open: boolean, fetchImpl?: Fetch): Promise<{ decided?: string; rec: JevRecord | null }> {
+export async function consultQuestion(main: string, cfg: Config, ask: Ask, open: boolean, fetchImpl?: Fetch): Promise<{ decided?: string; rec: DecisionRecord | null }> {
   const state = { ...projectState(main, cfg, ask.taskRef), question: { text: ask.question, options: ask.options, recommended: ask.recommended ?? null, reason: ask.reason, reversible: ask.reversible } };
   const rec = await consult(main, cfg, { kind: "question", id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route }, state, QUESTION, QUESTION_CRITERIA, "olaf", fetchImpl);
   if (!rec) return { rec };
@@ -158,7 +157,7 @@ export async function consultQuestion(main: string, cfg: Config, ask: Ask, open:
   rec.applied = Boolean(decided);
   return { decided, rec: log(main, rec) };
 }
-export const shadowQuestion = (main: string, cfg: Config, ask: Ask, fetchImpl?: Fetch): Promise<JevRecord | null> => consultQuestion(main, cfg, ask, false, fetchImpl).then((r) => r.rec);
+export const shadowQuestion = (main: string, cfg: Config, ask: Ask, fetchImpl?: Fetch): Promise<DecisionRecord | null> => consultQuestion(main, cfg, ask, false, fetchImpl).then((r) => r.rec);
 
 // A message on its way to Olaf. Returns the route to use: in live mode a confident answer (log counts
 // as digest: nothing is hidden from him), otherwise the rules' route.
@@ -181,13 +180,13 @@ export async function adviseShape(main: string, cfg: Config, taskRef: string, ta
   const advise = rec.mode === "live" && rec.would && rec.would !== "-";
   rec.applied = Boolean(advise);
   log(main, rec);
-  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.jev!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]}` : null;
+  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.answer!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]}` : null;
 }
 
-// How Jev's shadow calls compare with the rules, and with what Olaf answered.
+// How the model's shadow calls compare with the rules, and with what Olaf answered.
 export function shadowReport(main: string): string {
-  let recs: JevRecord[] = [];
-  try { recs = readFileSync(join(stateDir(main), "jev.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none yet */ }
+  let recs: DecisionRecord[] = [];
+  try { recs = readFileSync(join(stateDir(main), "decisions.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { /* none yet */ }
   if (!recs.length) return "The decision model has made no calls in this repo yet.";
   const asks = new Map(listAsks(main, {}).map((q) => [q.id, q]));
   const lines: string[] = [];
@@ -195,19 +194,19 @@ export function shadowReport(main: string): string {
   const questions = recs.filter((r) => r.kind === "question" && r.would);
   const errors = recs.filter((r) => r.error).length;
   const wakeRules = events.filter((r) => r.rules === "now").length;
-  const wakeJev = events.filter((r) => r.would === "now").length;
+  const wakeModel = events.filter((r) => r.would === "now").length;
   const extra = events.filter((r) => r.would === "now" && r.rules !== "now");
-  lines.push(`Events: ${events.length}. The rules woke Olaf ${wakeRules} times; Jev would have ${wakeJev}.${extra.length ? ` Jev would have woken him ${extra.length} times the rules did not, so it is not a subset yet.` : ""}`);
+  lines.push(`Events: ${events.length}. The rules woke Olaf ${wakeRules} times; the model would have ${wakeModel}.${extra.length ? ` The model would have woken him ${extra.length} times the rules did not, so it is not a subset yet.` : ""}`);
   const toOlaf = questions.filter((r) => r.would === "olaf").length;
-  lines.push(`Questions: ${questions.length}. Jev would have sent ${toOlaf} to Olaf and let the lead answer ${questions.length - toOlaf}.`);
+  lines.push(`Questions: ${questions.length}. The model would have sent ${toOlaf} to Olaf and let the lead answer ${questions.length - toOlaf}.`);
   const settled = questions.filter((r) => r.would !== "olaf" && asks.get(r.id ?? "")?.status === "answered");
   const overruled = settled.filter((r) => { const q = asks.get(r.id ?? "")!; return q.recommended && !String(q.answer ?? "").trim().toLowerCase().startsWith(q.recommended.toLowerCase()); });
-  if (settled.length) lines.push(`Of the ${settled.length} Jev would have left to the lead, Olaf answered against the recommendation ${overruled.length} times${overruled.length ? `: ${overruled.map((r) => r.id).join(", ")}` : ""}.`);
+  if (settled.length) lines.push(`Of the ${settled.length} the model would have left to the lead, Olaf answered against the recommendation ${overruled.length} times${overruled.length ? `: ${overruled.map((r) => r.id).join(", ")}` : ""}.`);
   const shapes = recs.filter((r) => r.kind === "shape" && r.would && r.would !== "-");
   if (shapes.length) lines.push(`Shape advice: ${shapes.length} (${[...new Set(shapes.map((r) => r.would))].map((w) => `${w} ${shapes.filter((r) => r.would === w).length}`).join(", ")}).`);
   const applied = recs.filter((r) => r.applied).length;
   if (applied) lines.push(`Live: ${applied} answers changed what happened.`);
   if (errors) lines.push(`Errors: ${errors}.`);
-  const recent = recs.slice(-8).map((r) => `  ${r.ts.slice(0, 16)} ${r.kind.padEnd(8)} rules ${r.rules.padEnd(6)} ${r.provider ?? "jev"}${r.applied ? "*" : ""} ${r.error ? `error: ${r.error}` : `${r.would} (${r.jev?.choice} ${r.jev?.confidence})`}  ${r.text.slice(0, 70)}`);
+  const recent = recs.slice(-8).map((r) => `  ${r.ts.slice(0, 16)} ${r.kind.padEnd(8)} rules ${r.rules.padEnd(6)} ${r.provider ?? "jev"}${r.applied ? "*" : ""} ${r.error ? `error: ${r.error}` : `${r.would} (${r.answer?.choice} ${r.answer?.confidence})`}  ${r.text.slice(0, 70)}`);
   return [...lines, "", "Latest:", ...recent].join("\n");
 }

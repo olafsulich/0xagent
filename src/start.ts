@@ -7,7 +7,7 @@ import { listRuns, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { defaultBranch, taskSource } from "./tasks.ts";
 import { openWorkspace } from "./workspace.ts";
-import { adviseShape } from "./jev.ts";
+import { adviseShape } from "./decider.ts";
 
 export interface StartOpts { note?: string; origin?: Starter | null; door?: string; kind?: string }
 

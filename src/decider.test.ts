@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
 import { loadConfig, userConfigDir } from "./config.ts";
-import { adviseShape, consultQuestion, decide, JEV_URL, jevSettings, PROVIDERS, setJev, shadowEvent, shadowQuestion, shadowReport } from "./jev.ts";
-import type { JevRecord } from "./jev.ts";
-import type { Fetch } from "./jev.ts";
+import { adviseShape, consultQuestion, decide, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowQuestion, shadowReport } from "./decider.ts";
+import type { DecisionRecord } from "./decider.ts";
+import type { Fetch } from "./decider.ts";
 import { answerAsk, saveAsk } from "./store.ts";
 import type { Ask } from "./store.ts";
 
-function fakeJev(choice: string, confidence: number) {
+function fakeModel(choice: string, confidence: number) {
   const calls: { url: string; headers: Record<string, string>; body: any }[] = [];
   const f: Fetch = async (url, init) => {
     calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
@@ -20,34 +20,34 @@ function fakeJev(choice: string, confidence: number) {
   return { f, calls };
 }
 
-const last = (repo: string): JevRecord => JSON.parse(readFileSync(join(repo, ".0xagent/jev.jsonl"), "utf8").trim().split("\n").at(-1)!);
+const last = (repo: string): DecisionRecord => JSON.parse(readFileSync(join(repo, ".0xagent/decisions.jsonl"), "utf8").trim().split("\n").at(-1)!);
 
 const ask = (id: string, over: Partial<Ask> = {}): Ask => ({
   id, taskRef: "tasks/0001", question: "Inline the helper or keep it?", options: [{ key: "a", label: "inline" }, { key: "b", label: "keep" }],
   recommended: "a", reason: "smaller", reversible: true, route: "now", routeWhy: "no rule", status: "open", created: "x", ...over,
 });
 
-test("jev: no key means no call and no record", async () => {
+test("decider: no key means no call and no record", async () => {
   const repo = scratchRepo();
-  const j = fakeJev("log", 0.9);
+  const j = fakeModel("log", 0.9);
   assert.equal(await shadowEvent(repo, loadConfig(repo), { type: "tell", text: "x" }, "now", j.f), "now");
   assert.equal(j.calls.length, 0);
 });
 
-test("jev: shadow calls send a choice question with the project's context and record what Jev would do", async () => {
+test("decider: shadow calls send a choice question with the project's context and record what the model would do", async () => {
   mkdirSync(userConfigDir(), { recursive: true });
   writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
   writeFileSync(join(userConfigDir(), "focus.md"), "This week: the learner path.\n");
   try {
     const repo = scratchRepo({ "tasks/0001-quiz.md": TASK, "VISION.md": "For Polish developers.\n", "docs/adr/0001-hono.md": "# ADR 0001: API on Hono\n\nStatus: Accepted\n" });
     const cfg = loadConfig(repo);
-    const sure = fakeJev("reversible", 0.92);
+    const sure = fakeModel("reversible", 0.92);
     const q = ask("q1");
     saveAsk(repo, q);
     const r = await shadowQuestion(repo, cfg, q, sure.f);
     assert.equal(r?.would, "reversible");
     const sent = sure.calls[0];
-    assert.equal(sent.url, JEV_URL);
+    assert.equal(sent.url, PROVIDERS.jev.url);
     assert.equal(sent.headers.authorization, "Bearer sk-test");
     assert.equal(sent.body.model, "jev-latest");
     assert.equal(sent.body.questions.q.type, "choice");
@@ -57,11 +57,11 @@ test("jev: shadow calls send a choice question with the project's context and re
     assert.match(sent.body.state.task, /A learner sees a quiz/);
 
     // below the threshold a question goes to Olaf and an event keeps the rules' route; shadow changes nothing
-    const unsure = fakeJev("digest", 0.4);
-    assert.equal((await shadowQuestion(repo, cfg, ask("q2"), fakeJev("reversible", 0.5).f))?.would, "olaf");
+    const unsure = fakeModel("digest", 0.4);
+    assert.equal((await shadowQuestion(repo, cfg, ask("q2"), fakeModel("reversible", 0.5).f))?.would, "olaf");
     assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "CI flaked once" }, "now", unsure.f), "now");
     assert.equal(last(repo).would, "now");
-    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "PR ready for your merge" }, "log", fakeJev("now", 0.95).f), "log");
+    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "PR ready for your merge" }, "log", fakeModel("now", 0.95).f), "log");
     assert.equal(last(repo).would, "now");
 
     // a failing API is recorded, never thrown
@@ -71,16 +71,16 @@ test("jev: shadow calls send a choice question with the project's context and re
 
     answerAsk(repo, "q1", "b, keep it", "t3"); // Olaf overruled a question Jev would have left to the lead
     const rep = shadowReport(repo);
-    assert.match(rep, /Jev would have woken him 1 times the rules did not/);
+    assert.match(rep, /The model would have woken him 1 times the rules did not/);
     assert.match(rep, /against the recommendation 1 times: q1/);
     assert.match(rep, /Errors: 1/);
-    assert.equal(readFileSync(join(repo, ".0xagent/jev.jsonl"), "utf8").trim().split("\n").length, 5);
+    assert.equal(readFileSync(join(repo, ".0xagent/decisions.jsonl"), "utf8").trim().split("\n").length, 5);
   } finally {
     writeFileSync(join(userConfigDir(), "jev.key"), "");
   }
 });
 
-test("jev: OpenAI and Gemini get their own request shapes; their answers read the same", async () => {
+test("decider: OpenAI and Gemini get their own request shapes; their answers read the same", async () => {
   mkdirSync(userConfigDir(), { recursive: true });
   const repo = scratchRepo();
   const cfg = loadConfig(repo);
@@ -90,7 +90,7 @@ test("jev: OpenAI and Gemini get their own request shapes; their answers read th
     const crit = { now: "wake", digest: "later" };
     let seen: any;
     const oa: Fetch = async (url, init) => { seen = { url, headers: init.headers, body: JSON.parse(init.body) }; return { ok: true, status: 200, json: async () => ({ answers: [{ type: "choice", name: "q", choice: "digest", probabilities: [{ value: "digest", probability: 0.8 }, { value: "now", probability: 0.2 }], confidence: 0.81 }] }), text: async () => "" }; };
-    setJev(cfg, { provider: "openai" });
+    setDecider(cfg, { provider: "openai" });
     assert.deepEqual(await decide(cfg, { event: "x" }, "Wake?", crit, oa), { choice: "digest", confidence: 0.81, probabilities: { digest: 0.8, now: 0.2 } });
     assert.equal(seen.url, PROVIDERS.openai.url);
     assert.equal(seen.headers.authorization, "Bearer sk-oa");
@@ -99,7 +99,7 @@ test("jev: OpenAI and Gemini get their own request shapes; their answers read th
     assert.deepEqual(seen.body.questions[0].choices, [{ value: "now", description: "wake" }, { value: "digest", description: "later" }]);
 
     const gm: Fetch = async (url, init) => { seen = { url, headers: init.headers, body: JSON.parse(init.body) }; return { ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "now", probabilities: { now: 0.9, digest: 0.1 }, confidence: 0.9 } } }), text: async () => "" }; };
-    setJev(cfg, { provider: "gemini" });
+    setDecider(cfg, { provider: "gemini" });
     assert.equal((await decide(cfg, { event: "x" }, "Wake?", crit, gm)).choice, "now");
     assert.equal(seen.url, PROVIDERS.gemini.url);
     assert.equal(seen.headers["x-goog-api-key"], "AIza-g");
@@ -111,48 +111,48 @@ test("jev: OpenAI and Gemini get their own request shapes; their answers read th
     const odd: Fetch = async () => ({ ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "maybe", confidence: 1 } } }), text: async () => "" });
     await assert.rejects(decide(cfg, {}, "Wake?", crit, odd), /without a known choice/);
   } finally {
-    setJev(cfg, { provider: "jev", mode: undefined });
+    setDecider(cfg, { provider: "jev", mode: undefined });
   }
 });
 
-test("jev: on/shadow/off and the provider live in the user config; live mode decides what the rules leave open", async () => {
+test("decider: on/shadow/off and the provider live in the user config; live mode decides what the rules leave open", async () => {
   mkdirSync(userConfigDir(), { recursive: true });
   writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
   const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
   const cfg = loadConfig(repo);
   try {
-    assert.equal(jevSettings(cfg).mode, "shadow");
-    setJev(cfg, { mode: "live" });
-    assert.equal(JSON.parse(readFileSync(join(userConfigDir(), "config.json"), "utf8")).jev.mode, "live");
-    assert.equal(jevSettings(loadConfig(repo)).mode, "live");
+    assert.equal(deciderSettings(cfg).mode, "shadow");
+    setDecider(cfg, { mode: "live" });
+    assert.equal(JSON.parse(readFileSync(join(userConfigDir(), "config.json"), "utf8")).decider.mode, "live");
+    assert.equal(deciderSettings(loadConfig(repo)).mode, "live");
 
     // a question no rule settled: a confident "reversible" takes the recommendation
     const q = ask("q9");
     saveAsk(repo, q);
-    assert.equal((await consultQuestion(repo, cfg, q, true, fakeJev("reversible", 0.9).f)).decided, "a");
+    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("reversible", 0.9).f)).decided, "a");
     // ...but never one a rule sent to Olaf, never without a recommendation, never below the threshold
-    assert.equal((await consultQuestion(repo, cfg, q, false, fakeJev("reversible", 0.9).f)).decided, undefined);
-    assert.equal((await consultQuestion(repo, cfg, ask("q10", { recommended: undefined }), true, fakeJev("answered", 0.9).f)).decided, undefined);
-    assert.equal((await consultQuestion(repo, cfg, q, true, fakeJev("reversible", 0.6).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, q, false, fakeModel("reversible", 0.9).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, ask("q10", { recommended: undefined }), true, fakeModel("answered", 0.9).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("reversible", 0.6).f)).decided, undefined);
 
     // events: a confident answer decides now or digest; log only stays log when the rules said so
-    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "CI flaked once" }, "now", fakeJev("digest", 0.9).f), "digest");
-    assert.equal(await shadowEvent(repo, cfg, { type: "digest", text: "the API key expired" }, "digest", fakeJev("now", 0.9).f), "now");
-    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "x" }, "now", fakeJev("log", 0.9).f), "digest");
-    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "x" }, "now", fakeJev("digest", 0.5).f), "now");
+    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "CI flaked once" }, "now", fakeModel("digest", 0.9).f), "digest");
+    assert.equal(await shadowEvent(repo, cfg, { type: "digest", text: "the API key expired" }, "digest", fakeModel("now", 0.9).f), "now");
+    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "x" }, "now", fakeModel("log", 0.9).f), "digest");
+    assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "x" }, "now", fakeModel("digest", 0.5).f), "now");
 
     // shape advice reaches the lead only in live mode
-    assert.match((await adviseShape(repo, cfg, "tasks/0001", "Quiz\n\nOne component.", fakeJev("subagent", 0.85).f)) ?? "", /^subagent \(jev, confidence 0.85\): One builder/);
-    setJev(cfg, { mode: "shadow" });
-    assert.equal(await adviseShape(repo, cfg, "tasks/0001", "Quiz", fakeJev("team", 0.9).f), null);
+    assert.match((await adviseShape(repo, cfg, "tasks/0001", "Quiz\n\nOne component.", fakeModel("subagent", 0.85).f)) ?? "", /^subagent \(jev, confidence 0.85\): One builder/);
+    setDecider(cfg, { mode: "shadow" });
+    assert.equal(await adviseShape(repo, cfg, "tasks/0001", "Quiz", fakeModel("team", 0.9).f), null);
     assert.equal(last(repo).would, "team");
-    setJev(cfg, { mode: "off" });
-    const off = fakeJev("now", 0.9);
+    setDecider(cfg, { mode: "off" });
+    const off = fakeModel("now", 0.9);
     assert.equal(await shadowEvent(repo, cfg, { type: "digest", text: "x" }, "digest", off.f), "digest");
     assert.equal(off.calls.length, 0);
     assert.match(shadowReport(repo), /Live: \d+ answers changed what happened/);
   } finally {
-    setJev(cfg, { mode: undefined });
+    setDecider(cfg, { mode: undefined });
     writeFileSync(join(userConfigDir(), "jev.key"), "");
   }
 });

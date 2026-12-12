@@ -99,10 +99,10 @@ export const TOOLS: Tool[] = [
     args: (p) => p.action ? ["swarm", String(p.action)] : ["swarm", ...on("ready", p.ready), ...opt("max", p.max), "--", ...(Array.isArray(p.refs) ? p.refs.map(String) : [])],
   },
   {
-    name: "jev",
+    name: "decider",
     description: "The decision model (Jev, OpenAI or Gemini Decisions API): its calls against the rules, or switch it live/shadow/off or change the provider.",
     inputSchema: schema({ mode: { type: "string", enum: ["on", "shadow", "off"], description: "on = live: it decides what the rules leave open" }, provider: { type: "string", enum: ["jev", "openai", "gemini"] }, model: str("model id for the provider") }),
-    args: (p) => p.provider ? ["jev", "provider", String(p.provider), ...opt("model", p.model)] : p.mode ? ["jev", String(p.mode)] : ["jev"],
+    args: (p) => p.provider ? ["decider", "provider", String(p.provider), ...opt("model", p.model)] : p.mode ? ["decider", String(p.mode)] : ["decider"],
   },
   {
     name: "events",

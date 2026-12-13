@@ -122,6 +122,7 @@ export async function message(ctx: Ctx, fromId: string, to: { runId?: string; pa
   if (!live(target) || !target.handle) throw new Error(`run ${target.id} is ${target.state}`);
   const r = await ctx.runtime.send(target.handle, `[0xagent] From ${from.role} ${from.id}: ${text}\n(Reply with \`${command(ctx)} message ${from.id} "<text>"\`.)`, "queue");
   if (!r.delivered) throw new Error(`not delivered: ${r.error ?? "unknown"}`);
+  saveRun(main, { ...getRun(main, target.id), resting: undefined, nudged: false }); // a fresh turn
   emit(main, { type: "run.message", runId: from.id, taskRef: from.taskRef, data: { to: target.id, peers } });
   return target;
 }
@@ -252,6 +253,7 @@ export async function finish(ctx: Ctx, runId: string, status: "done" | "failed",
   const run = setRunState(main, runId, status, { result: file, ...(verdict ? { verdict } : {}) });
   emit(main, { type: "worker.finished", runId, taskRef: run.taskRef, data: { status, role: run.role } });
   await report(ctx, run, summary);
+  await wakePeers(ctx, run);
   if (run.depth === 1 && run.taskRef && !getPr(main, run.workspace ?? "")) await endTaskWithoutPr(ctx, run, status, summary);
   return run;
 }
@@ -271,11 +273,23 @@ async function endTaskWithoutPr(ctx: Ctx, run: Run, status: "done" | "failed", s
   }
 }
 
+// The live Team members working next to this run.
+const teamPeers = (main: string, run: Run): Run[] => (run.team ? listRuns(main).filter((r) => r.team && r.id !== run.id && r.workspace === run.workspace && live(r)) : []);
+
+// A Team member that rests while it waits for a peer hears when that peer ends.
+async function wakePeers(ctx: Ctx, run: Run): Promise<void> {
+  for (const p of teamPeers(ctx.main, run).filter((r) => r.resting && r.handle)) {
+    saveRun(ctx.main, { ...p, resting: undefined, nudged: false });
+    await ctx.runtime.send(p.handle!, `[0xagent] Your Team peer ${run.id} (${run.claims.join(", ") || run.role}) is ${run.state}. Result: ${run.result ?? "none"}\nGo on with your part, then run \`${command(ctx)} finish\`.`, "queue").catch(() => null);
+  }
+}
+
 // The parent hears about a child's end as a queued message: status, a short summary, the file.
 async function report(ctx: Ctx, run: Run, summary: string): Promise<void> {
   const { main } = ctx;
   if (!run.parentId) {
-    await deliver(main, ctx.runtime, { kind: "tell", taskRef: run.taskRef, runId: run.id, text: `${run.taskRef ?? run.id}: the ${run.role} ${run.state === "done" ? "finished" : run.state}. ${summary.slice(0, BRIEF)}` });
+    // A lead that ended well (split its task, filed a plan's tasks) needs nothing from Olaf: digest.
+    await deliver(main, ctx.runtime, { kind: run.state === "done" ? "digest" : "tell", taskRef: run.taskRef, runId: run.id, text: `${run.taskRef ?? run.id}: the ${run.role} ${run.state === "done" ? "finished" : run.state}. ${summary.slice(0, BRIEF)}` });
     return;
   }
   const parent = getRun(main, run.parentId);
@@ -295,7 +309,9 @@ export async function stop(ctx: Ctx, runId: string, reason: string): Promise<Run
   if (run.handle) await ctx.runtime.stop(run.handle).catch(() => {});
   freeResources(ctx, [run]);
   writeFileSync(join(runDir(main, runId), "result.md"), `stopped: ${reason}\n`);
-  stopped.push(setRunState(main, runId, "stopped", { result: join(runDir(main, runId), "result.md") }));
+  const ended = setRunState(main, runId, "stopped", { result: join(runDir(main, runId), "result.md") });
+  stopped.push(ended);
+  await wakePeers(ctx, ended);
   return stopped;
 }
 
@@ -343,12 +359,16 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
     if (now && (now.state === "working" || now.state === "needs-input")) return;
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
     await report(ctx, r, `The session ${outcome} before the run finished.`);
+    await wakePeers(ctx, r);
     return;
   }
   // A run waiting on its own children or on an open ask is allowed to rest.
   if (listRuns(main).some((c) => c.parentId === run.id && live(c))) return;
   if (listAsks(main, { status: "open" }).some((q) => q.runId === run.id)) return;
   if (run.depth === 1 && hasOpenPr(main, run.workspace)) return; // a lead waits for CI and the merge
+  // A Team member may wait for a peer that is still working. When every peer rests too, nobody would wake
+  // anybody, so this one is nudged.
+  if (teamPeers(main, run).some((p) => !p.resting)) { saveRun(main, { ...run, resting: now() }); return; }
   if (!run.nudged) {
     saveRun(main, { ...run, nudged: true });
     await ctx.runtime.send(run.handle, NUDGE(command(ctx)), "queue");
@@ -357,6 +377,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   }
   const r = setRunState(main, run.id, "failed", { result: "ended without finish" });
   await report(ctx, r, "The session ended twice without `finish`; 0xagent marked it failed.");
+  await wakePeers(ctx, r);
 }
 
 export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Promise<{ live: number; queued: number }> {

@@ -103,6 +103,29 @@ test("team: peers in a task message each other and the holder of a path; others 
   await assert.rejects(message(ctx, c.id, { runId: a.id }, "hi"), /not your parent, your child or a Team peer/);
 });
 
+test("team: a member may rest while a peer works, and the peer's end wakes it; two resting members are nudged", async () => {
+  const { ctx, lead, f } = await setup();
+  const { message } = await import("./runs.ts");
+  const by = { kind: "run" as const, name: lead.id };
+  const a = await spawn(ctx, { template: "builder", handoff: "api", parentId: lead.id, claims: ["src/api/**"], team: true, startedBy: by });
+  const b = await spawn(ctx, { template: "builder", handoff: "web", parentId: lead.id, claims: ["src/web/**"], team: true, startedBy: by });
+  const w = { cursor: null, reconciled: true };
+  const settle = async (r: typeof a): Promise<void> => { f.settle(r.handle!.threadId); await watchOnce(ctx, w, 1); };
+  const sentTo = (r: typeof a): string[] => f.sent.filter((s) => s.threadId === r.handle!.threadId).map((s) => s.text);
+  await settle(b);
+  assert.ok(getRun(ctx.main, b.id).resting);
+  assert.equal(sentTo(b).length, 0, "b waits for a: no nudge");
+  await settle(a); // both rest: the last one is nudged, not failed
+  assert.match(sentTo(a).at(-1)!, /not finished/);
+  await message(ctx, a.id, { runId: b.id }, "the contract is ready");
+  assert.equal(getRun(ctx.main, b.id).resting, undefined);
+  await settle(b);
+  assert.equal(getRun(ctx.main, b.id).state, "working");
+  await finish(ctx, a.id, "done", "api built");
+  assert.match(sentTo(b).at(-1)!, /Your Team peer .* is done/);
+  assert.equal(getRun(ctx.main, b.id).resting, undefined);
+});
+
 test("a run queues when memory is low and starts when it frees up", async () => {
   const { ctx, lead, f } = await setup();
   let mem = 100;

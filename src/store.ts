@@ -73,6 +73,7 @@ export interface Run {
   handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
   result?: string;
   verdict?: "pass" | "fail"; // a verifier's or reviewer's call
+  resting?: string; // a Team member that ended its turn to wait for a peer; a message or the peer's end wakes it
   nudged?: boolean; // reminded once to run `finish` after ending a turn without it
   swept?: string; // when its resources were freed and its session archived
   created: string;

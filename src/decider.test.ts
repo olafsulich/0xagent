@@ -41,24 +41,24 @@ test("decider: shadow calls send a choice question with the project's context an
   try {
     const repo = scratchRepo({ "tasks/0001-quiz.md": TASK, "VISION.md": "For Polish developers.\n", "docs/adr/0001-hono.md": "# ADR 0001: API on Hono\n\nStatus: Accepted\n" });
     const cfg = loadConfig(repo);
-    const sure = fakeModel("reversible", 0.92);
+    const sure = fakeModel("lead", 0.92);
     const q = ask("q1");
     saveAsk(repo, q);
     const r = await shadowQuestion(repo, cfg, q, sure.f);
-    assert.equal(r?.would, "reversible");
+    assert.equal(r?.would, "lead");
     const sent = sure.calls[0];
     assert.equal(sent.url, PROVIDERS.jev.url);
     assert.equal(sent.headers.authorization, "Bearer sk-test");
     assert.equal(sent.body.model, "jev-latest");
     assert.equal(sent.body.questions.q.type, "choice");
-    assert.deepEqual(Object.keys(sent.body.questions.q.criteria), ["answered", "reversible", "olaf"]);
+    assert.deepEqual(Object.keys(sent.body.questions.q.criteria), ["lead", "olaf"]);
     assert.match(sent.body.state.focus, /learner path/);
     assert.deepEqual(sent.body.state.acceptedAdrs, ["ADR 0001: API on Hono"]);
     assert.match(sent.body.state.task, /A learner sees a quiz/);
 
     // below the threshold a question goes to Olaf and an event keeps the rules' route; shadow changes nothing
     const unsure = fakeModel("digest", 0.4);
-    assert.equal((await shadowQuestion(repo, cfg, ask("q2"), fakeModel("reversible", 0.5).f))?.would, "olaf");
+    assert.equal((await shadowQuestion(repo, cfg, ask("q2"), fakeModel("lead", 0.5).f))?.would, "olaf");
     assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "CI flaked once" }, "now", unsure.f), "now");
     assert.equal(last(repo).would, "now");
     assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "PR ready for your merge" }, "log", fakeModel("now", 0.95).f), "log");
@@ -126,14 +126,14 @@ test("decider: on/shadow/off and the provider live in the user config; live mode
     assert.equal(JSON.parse(readFileSync(join(userConfigDir(), "config.json"), "utf8")).decider.mode, "live");
     assert.equal(deciderSettings(loadConfig(repo)).mode, "live");
 
-    // a question no rule settled: a confident "reversible" takes the recommendation
+    // a question no rule settled: a confident "lead" takes the recommendation
     const q = ask("q9");
     saveAsk(repo, q);
-    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("reversible", 0.9).f)).decided, "a");
+    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("lead", 0.9).f)).decided, "a");
     // ...but never one a rule sent to Olaf, never without a recommendation, never below the threshold
-    assert.equal((await consultQuestion(repo, cfg, q, false, fakeModel("reversible", 0.9).f)).decided, undefined);
-    assert.equal((await consultQuestion(repo, cfg, ask("q10", { recommended: undefined }), true, fakeModel("answered", 0.9).f)).decided, undefined);
-    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("reversible", 0.6).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, q, false, fakeModel("lead", 0.9).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, ask("q10", { recommended: undefined }), true, fakeModel("lead", 0.9).f)).decided, undefined);
+    assert.equal((await consultQuestion(repo, cfg, q, true, fakeModel("lead", 0.6).f)).decided, undefined);
 
     // events: a confident answer decides now or digest; log only stays log when the rules said so
     assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "CI flaked once" }, "now", fakeModel("digest", 0.9).f), "digest");
@@ -151,6 +151,56 @@ test("decider: on/shadow/off and the provider live in the user config; live mode
     assert.equal(await shadowEvent(repo, cfg, { type: "digest", text: "x" }, "digest", off.f), "digest");
     assert.equal(off.calls.length, 0);
     assert.match(shadowReport(repo), /Live: \d+ answers changed what happened/);
+  } finally {
+    setDecider(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+});
+
+// A model that splits its probability as given and picks the largest share, as Jev does.
+function splitModel(probabilities: Record<string, number>) {
+  const calls: { body: any }[] = [];
+  const choice = Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0][0];
+  const f: Fetch = async (_url, init) => {
+    calls.push({ body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice, confidence: probabilities[choice], probabilities } } }), text: async () => "" };
+  };
+  return { f, calls };
+}
+
+test("decider: a question is a 2-way choice, lead or Olaf, so Jev's confidence is about who answers", async () => {
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+  const cfg = loadConfig(repo);
+  try {
+    setDecider(cfg, { mode: "live" });
+
+    // ai-course 0089: split as answered 0.47 / reversible 0.49 / olaf 0.04. As one "lead" choice that
+    // is 0.96, so the lead takes the recommendation instead of waking Olaf.
+    const sure = splitModel({ lead: 0.96, olaf: 0.04 });
+    const q = ask("q20");
+    saveAsk(repo, q);
+    const r = await consultQuestion(repo, cfg, q, true, sure.f);
+    assert.deepEqual(Object.keys(sure.calls[0].body.questions.q.criteria), ["lead", "olaf"]);
+    assert.equal(r.rec?.would, "lead");
+    assert.equal(r.decided, "a");
+    assert.equal(r.rec?.applied, true);
+
+    // below the threshold it still goes to Olaf
+    const unsure = await consultQuestion(repo, cfg, ask("q21"), true, splitModel({ lead: 0.6, olaf: 0.4 }).f);
+    assert.equal(unsure.rec?.would, "olaf");
+    assert.equal(unsure.decided, undefined);
+    // and a confident "olaf" goes to Olaf
+    const olaf = await consultQuestion(repo, cfg, ask("q22"), true, splitModel({ lead: 0.1, olaf: 0.9 }).f);
+    assert.equal(olaf.rec?.would, "olaf");
+    assert.equal(olaf.decided, undefined);
+
+    // the report still counts older records that say "answered" or "reversible" as left to the lead
+    answerAsk(repo, "q20", "a, inline", "decision-model:jev");
+    const { appendFileSync } = await import("node:fs");
+    for (const would of ["answered", "reversible"]) appendFileSync(join(repo, ".0xagent/decisions.jsonl"), JSON.stringify({ ts: "2026-12-12T10:00:00Z", kind: "question", id: "q20", text: "old", rules: "now", would }) + "\n");
+    assert.match(shadowReport(repo), /Questions: 5\. The model would have sent 2 to Olaf and let the lead answer 3\./);
   } finally {
     setDecider(cfg, { mode: undefined });
     writeFileSync(join(userConfigDir(), "jev.key"), "");

@@ -113,9 +113,11 @@ function projectState(main: string, cfg: Config, taskRef?: string): Record<strin
 
 const QUESTION = "An agent building this task raised the question in `question`. Who should answer it? Judge against what the project has already decided (`vision`, `acceptedAdrs`, `task`, `earlierAnswers`) and what Olaf cares about now (`focus`).";
 const QUESTION_CRITERIA = {
-  answered: "The project's documents or an earlier answer already decide it; the lead can answer and cite the source.",
-  reversible: "Not decided yet, but cheap to undo: the lead can take the recommended option and Olaf can overrule it later.",
-  olaf: "Anything else: a product or scope call, costly or slow to undo, or unclear. Olaf decides.",
+  // One choice for the lead: splitting it into "answered" and "reversible" made Jev divide its
+  // probability between two choices that do the same thing, so its confidence fell under the
+  // threshold and questions went to Olaf although he got only 2-4% (ai-course, 2026-12-13).
+  lead: "Already decided by the project's documents or an earlier answer, or not decided yet but small and cheap to undo: the lead can take the recommended option and Olaf can overrule it later.",
+  olaf: "Anything else: a product, architecture or scope call, costly or slow to undo, or unclear. Olaf decides.",
 };
 const EVENT = "Something happened in Olaf's software factory, described in `event`. Should it interrupt him now? He wants only what needs his decision or action; mechanics (retries, a worker finishing, a check that passed on retry) never. Use `focus` for what he cares about this week.";
 const EVENT_CRITERIA = {
@@ -156,13 +158,13 @@ async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts"
 const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
 // A question the agent raised. `open` means no rule settled it (the rules' last line sends it to Olaf).
-// Live: a confident "answered" or "reversible" settles it with the recommended option, so `decided`
+// Live: a confident "lead" settles it with the recommended option, so `decided`
 // is that option; otherwise the rules' route stands. Below the threshold the answer is "olaf".
 export async function consultQuestion(main: string, cfg: Config, ask: Ask, open: boolean, fetchImpl?: Fetch): Promise<{ decided?: string; rec: DecisionRecord | null }> {
   const state = { ...projectState(main, cfg, ask.taskRef), question: { text: ask.question, options: ask.options, recommended: ask.recommended ?? null, reason: ask.reason, reversible: ask.reversible } };
   const rec = await consult(main, cfg, { kind: "question", id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route }, state, QUESTION, QUESTION_CRITERIA, "olaf", fetchImpl);
   if (!rec) return { rec };
-  const decided = rec.mode === "live" && open && ask.recommended && (rec.would === "answered" || rec.would === "reversible") ? ask.recommended : undefined;
+  const decided = rec.mode === "live" && open && ask.recommended && rec.would === "lead" ? ask.recommended : undefined;
   rec.applied = Boolean(decided);
   return { decided, rec: log(main, rec) };
 }
@@ -208,6 +210,7 @@ export function shadowReport(main: string): string {
   lines.push(`Events: ${events.length}. The rules woke Olaf ${wakeRules} times; the model would have ${wakeModel}.${extra.length ? ` The model would have woken him ${extra.length} times the rules did not, so it is not a subset yet.` : ""}`);
   const toOlaf = questions.filter((r) => r.would === "olaf").length;
   lines.push(`Questions: ${questions.length}. The model would have sent ${toOlaf} to Olaf and let the lead answer ${questions.length - toOlaf}.`);
+  // Older records say "answered" or "reversible" where new ones say "lead"; all mean the lead.
   const settled = questions.filter((r) => r.would !== "olaf" && asks.get(r.id ?? "")?.status === "answered");
   const overruled = settled.filter((r) => { const q = asks.get(r.id ?? "")!; return q.recommended && !String(q.answer ?? "").trim().toLowerCase().startsWith(q.recommended.toLowerCase()); });
   if (settled.length) lines.push(`Of the ${settled.length} the model would have left to the lead, Olaf answered against the recommendation ${overruled.length} times${overruled.length ? `: ${overruled.map((r) => r.id).join(", ")}` : ""}.`);

@@ -310,7 +310,7 @@ test("one message per task: a lead's outcome while its PR is open opens the pipe
     assert.match(lines[0].text, /^tasks\/0001: Quiz renders; 2 follow-ups listed in the PR\.\nPR for tasks\/0001 passed review/);
     assert.equal(holdLeadSummary(repo, ws.key, "late note"), "late");
   }
-  // auto-merge: no page; the summary is the one outcome message when the PR merges
+  // auto-merge: no page; the summary is one digest line when the PR merges
   {
     const { repo, fg, ctx, lead, ws, by } = await setup();
     await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "w" });
@@ -319,7 +319,7 @@ test("one message per task: a lead's outcome while its PR is open opens the pipe
     await finish(ctx, v.id, "done", "ok", "pass");
     await checkPrs(ctx, fg.forge);
     await checkPrs(ctx, fg.forge);
-    const tells = inboxText(repo).trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "tell");
+    const tells = inboxText(repo).trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.kind === "digest" && /done/.test(l.text));
     assert.equal(tells.length, 1);
     assert.match(tells[0].text, /tasks\/0001 done: PR #7 merged https:\/\/gh\/pr\/7\nSince the lead's note below, another verifier ran\. verifier: pass\.\nThe lead's earlier note: Quiz renders\./);
   }

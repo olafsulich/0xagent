@@ -526,3 +526,6 @@ Added 2026-12-11:
 - **Skipped:** a cross-project inbox, the evidence principle, abstract sandbox workspaces.
 - **The new system is called 0xagent** (§0). The old CLI kept its name until phase 1 replaced it.
 - **One front door at a time** in practice; the "most recently active" rule needs no refinement now.
+
+Added 2026-12-13:
+- **A merged task is a digest line, not a ping** (this replaces "one message when it ends" in §7 for merged tasks). Olaf is pinged for decisions on architecture and product, for risk, for a blocked or failed task, and for a PR that needs his merge. The decision model may still raise a merged task's line to a ping.

@@ -263,7 +263,8 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   emit(main, { type: status === "done" ? "task.done" : "task.failed", taskRef: ws.taskRef, data: { pr: pr.url, summary } });
   // A lead summary still held (no page went out, e.g. an auto-merge) is the task's one outcome message.
   const held = pr.notes.leadSummary && !Object.keys(pr.notes).some((k) => k.startsWith("ready:") || k.startsWith("review-failed:"));
-  if (held) await deliver(main, ctx.runtime, "tell", ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}\n${leadSummary(main, ws, pr)}`);
+  // A merged task needs nothing from Olaf: digest, unless the decision model says it matters. A failed one wakes him.
+  if (held) await deliver(main, ctx.runtime, status === "done" ? "digest" : "tell", ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}\n${leadSummary(main, ws, pr)}`);
   else if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
   try { removeWorkspace(main, ws); } catch (e) { emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: (e as Error).message } }); }
   if (ws.projectId && ctx.runtime.closeWorkspace) await ctx.runtime.closeWorkspace(ws.projectId).catch((e) => emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: `project: ${(e as Error).message}` } }));

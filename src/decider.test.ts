@@ -142,7 +142,7 @@ test("decider: on/shadow/off and the provider live in the user config; live mode
     assert.equal(await shadowEvent(repo, cfg, { type: "tell", text: "x" }, "now", fakeModel("digest", 0.5).f), "now");
 
     // shape advice reaches the lead only in live mode
-    assert.match((await adviseShape(repo, cfg, "tasks/0001", "Quiz\n\nOne component.", fakeModel("subagent", 0.85).f)) ?? "", /^subagent \(jev, confidence 0.85\): One builder/);
+    assert.match((await adviseShape(repo, cfg, "tasks/0001", "Quiz\n\nOne component.", fakeModel("subagent", 0.85).f)) ?? "", /^subagent \(jev, confidence 0.85\): The default\..* How: One builder, then a verifier/);
     setDecider(cfg, { mode: "shadow" });
     assert.equal(await adviseShape(repo, cfg, "tasks/0001", "Quiz", fakeModel("team", 0.9).f), null);
     assert.equal(last(repo).would, "team");

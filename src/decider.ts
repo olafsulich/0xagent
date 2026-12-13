@@ -124,12 +124,21 @@ const EVENT_CRITERIA = {
   log: "Mechanics; only log it.",
 };
 
-const SHAPE = "A lead is about to build the task in `task`. Which shape of agent team fits it best? Prefer the simplest shape that works.";
+// Size comes first: without it the model picks `team` for any small task that crosses the schema and the
+// API (found on ai-course's real tasks, 2026-12-13), and one builder does those faster.
+const SHAPE = "A lead is about to build the task in `task`. Which shape of agent team fits it best? First judge the size. One builder agent comfortably writes a change of up to about 1,000 lines, also across several layers (database, API, client, tests), so most tasks need one builder. Choose another shape only when the task is clearly larger than that or is a batch of separate items.";
 const SHAPE_CRITERIA = {
-  subagent: "One builder (plus a verifier) can do it: one area, a few files, one line of work.",
-  hierarchy: "Several separable parts the lead splits among builders that do not need to talk, each with its own paths.",
-  team: "Parts that depend on each other while being built (an API and its client, a schema and its users): builders must talk to each other.",
-  swarm: "Many small, independent, low-risk items of the same kind (a batch of fixes or renames), each its own task.",
+  subagent: "The default. One coherent change that one builder can write from start to end, even when it touches several packages or layers.",
+  hierarchy: "Too large for one builder, and it splits into parts with separate files whose interfaces already exist or that do not depend on each other.",
+  team: "Too large for one builder, and the parts must be built at the same time against an interface that is not settled, so the builders must talk to each other.",
+  swarm: "A batch of many small, independent, low-risk items of the same kind, where each can be reviewed and merged as its own pull request.",
+};
+// What the lead does with each shape: the commands, so the advice can be acted on.
+const SHAPE_HOW: Record<string, string> = {
+  subagent: "One builder, then a verifier.",
+  hierarchy: "One builder per part with disjoint `--claim`s; a sub-lead (`--budget n`) for a part that is itself large.",
+  team: "Builders with `--team` and disjoint `--claim`s; they settle the interface with `message`.",
+  swarm: "File each item with `task create`, queue them with `swarm <refs> --max n`, then `finish` with the refs: each gets its own lead and PR.",
 };
 
 async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts">, state: unknown, instructions: string, criteria: Record<string, string>, fallback: string, fetchImpl?: Fetch): Promise<DecisionRecord | null> {
@@ -180,7 +189,7 @@ export async function adviseShape(main: string, cfg: Config, taskRef: string, ta
   const advise = rec.mode === "live" && rec.would && rec.would !== "-";
   rec.applied = Boolean(advise);
   log(main, rec);
-  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.answer!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]}` : null;
+  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.answer!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]} How: ${SHAPE_HOW[rec.would!]}` : null;
 }
 
 // How the model's shadow calls compare with the rules, and with what Olaf answered.

@@ -327,14 +327,14 @@ test("cli: in live mode the decision model settles an open question with the rec
   const cfg = loadConfig(repo);
   setDecider(cfg, { mode: "live" });
   const realFetch = globalThis.fetch;
-  globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "reversible", confidence: 0.9, probabilities: {} } } }), text: async () => "" })) as any;
+  globalThis.fetch = (async () => ({ ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "lead", confidence: 0.9, probabilities: {} } } }), text: async () => "" })) as any;
   useRuntime(f.rt);
   try {
     noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
     assert.equal(await cli(["ask", "Which marker?", "--option", "a=ellipsis", "--option", "b=three dots", "--recommend", "a", "--run", lead.id, "--cwd", repo]), 0);
     assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 0, "not sent to Olaf now");
     const d = inbox(repo, { kind: "digest" }).at(-1)!;
-    assert.match(d.text, /jev decided q\w+ for you \("Which marker\?"\): a\) ellipsis, cheap to undo/);
+    assert.match(d.text, /jev decided q\w+ for you \("Which marker\?"\): a\) ellipsis, already decided by the project or cheap to undo/);
     assert.ok(readEvents(repo).some((e) => e.type === "decided.for.you"));
     // a question a rule sends to Olaf is never settled for him
     assert.equal(await cli(["ask", "Drop the users table?", "--option", "a=yes", "--option", "b=no", "--recommend", "b", "--irreversible", "--one-way-door", "--run", lead.id, "--cwd", repo]), 0);

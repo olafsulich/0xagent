@@ -1,8 +1,9 @@
 # Close merged PRs when the worktree is gone, and alert on silent stalls
 
-Status: draft
+Status: active
 Created: 2026-12-13
 Updated: 2026-12-13
+Owner: 0xagent:r202612132345010599pow
 
 # Close merged PRs when the worktree is gone, and alert on silent stalls
 

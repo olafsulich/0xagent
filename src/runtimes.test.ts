@@ -188,3 +188,17 @@ test("t3: a thread with a pending request needs input, whatever its turn status 
   assert.equal(t3State("running", 0), "working");
   assert.equal(t3State("completed", 1), "settled");
 });
+
+test("t3: the events of one poll come back in the order they happened, not grouped by type", async () => {
+  const { createT3Runtime } = await import("./runtime.ts");
+  // T3 polls one event type at a time; each event's data carries occurredAt.
+  const event = (second: string, extra = {}) => ({ eventId: `e${second}`, data: { threadId: "x", occurredAt: `2026-12-14T10:00:${second}.000Z`, ...extra } });
+  const feed: Record<string, unknown[]> = {
+    "thread.run_settled": [event("03", { outcome: "completed" })],
+    "thread.needs_input": [event("02")],
+    "thread.input_resolved": [event("01")],
+  };
+  const rt = createT3Runtime({ poll: async (name) => ({ events: feed[name] ?? [], cursor: "c" }) });
+  const { events } = await rt.events(["x"], null, 1);
+  assert.deepEqual(events.map((e) => e.name), ["input-resolved", "needs-input", "settled"]);
+});

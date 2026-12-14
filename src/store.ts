@@ -102,15 +102,28 @@ export function listRuns(repo: string): Run[] {
   return readdirSync(dir).filter((id) => existsSync(runFile(repo, id))).map((id) => getRun(repo, id)).sort((a, b) => a.created.localeCompare(b.created));
 }
 
-export function setRunState(repo: string, id: string, state: RunState, extra: Partial<Run> = {}): Run {
-  return withLock(join(runsDir(repo), id, ".lock"), () => {
+const withRunLock = <T>(repo: string, id: string, fn: () => T): T => withLock(join(runsDir(repo), id, ".lock"), fn);
+
+// `from`: change the state only if the run is still in that one, so an end written meanwhile stands.
+export function setRunState(repo: string, id: string, state: RunState, extra: Partial<Run> = {}, from?: RunState): Run {
+  return withRunLock(repo, id, () => {
     const prev = getRun(repo, id);
+    if (from && prev.state !== from) return prev;
     // `updated` moves on every save, so the start of a wait is stamped on its own and kept until it ends.
     const inputWait = state === "needs-input" ? prev.inputWait ?? { since: now() } : undefined;
     const run = { ...prev, ...extra, state, inputWait };
     saveRun(repo, run);
     emit(repo, { type: `run.${state}`, runId: id, taskRef: run.taskRef });
     return run;
+  });
+}
+
+// Stamps a wait on the run as it is on disk now; a listed copy may be stale. Null when it no longer waits.
+export function stampWait(repo: string, id: string, stamp: { told?: string } = {}): Run | null {
+  return withRunLock(repo, id, () => {
+    const run = getRun(repo, id);
+    // A run file from before the stamp: `updated` is the latest the wait can have begun.
+    return run.state === "needs-input" ? saveRun(repo, { ...run, inputWait: { since: run.updated, ...run.inputWait, ...stamp } }) : null;
   });
 }
 

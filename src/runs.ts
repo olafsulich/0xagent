@@ -11,7 +11,7 @@ import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { availableMb, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
 import type { Runtime, SessionEvent } from "./runtime.ts";
-import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, TERMINAL } from "./store.ts";
+import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace, removeWorkspace } from "./workspace.ts";
@@ -351,19 +351,24 @@ export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?:
 
 const OUTCOME = { settled: "completed", error: "failed", stopped: "interrupted" } as const;
 
+// The session works again: only a run that still waits goes back to working.
+const endWait = (main: string, id: string): Run => setRunState(main, id, "working", {}, "needs-input");
+
 async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
   const { main } = ctx;
   if (!live(run) || !run.handle) return;
   // A turn that ended waits for no input, even when input-resolved never came.
   if (run.state === "needs-input") {
     const s = await ctx.runtime.status(run.handle).catch(() => null);
-    if (s && s.state !== "needs-input") run = setRunState(main, run.id, "working");
+    run = s && s.state !== "needs-input" ? endWait(main, run.id) : getRun(main, run.id);
+    if (!live(run)) return; // it finished while the status was read
   }
   if (outcome === "failed" || outcome === "interrupted") {
     // An interrupted turn is often restarted at once (a steer, a restart): only a session that stays
     // down has ended.
     const now = await ctx.runtime.status(run.handle).catch(() => null);
     if (now && (now.state === "working" || now.state === "needs-input")) return;
+    if (!live(getRun(main, run.id))) return; // it finished while the status was read
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
     await report(ctx, r, `The session ${outcome} before the run finished.`);
     await wakePeers(ctx, r);
@@ -393,21 +398,21 @@ export const STALL_MS = 15 * 60 * 1000;
 async function checkStalls(ctx: Ctx): Promise<void> {
   const { main } = ctx;
   for (const r of listRuns(main).filter((r) => r.state === "needs-input" && r.handle)) {
-    // A run file from before the stamp: `updated` is the latest the wait can have begun.
-    const wait = r.inputWait ?? { since: r.updated };
-    if (!r.inputWait) saveRun(main, { ...r, inputWait: wait });
+    const wait = r.inputWait ?? stampWait(main, r.id)?.inputWait;
+    if (!wait) continue; // it ended since it was listed
     const waited = Date.now() - Date.parse(wait.since);
-    if (wait.told || waited <= STALL_MS) continue;
-    // input-resolved can be missed: only a session that still waits is a stall. An unreadable one counts.
+    if (!wait.told && waited <= STALL_MS) continue;
+    // input-resolved can be missed, also after the alert: only a session that still waits is a stall.
+    // An unreadable one counts, and leaves a told wait as it is.
     const s = await ctx.runtime.status(r.handle!).catch(() => null);
-    const cur = getRun(main, r.id); // it may have finished meanwhile
-    if (cur.state !== "needs-input") continue;
     if (s && s.state !== "needs-input") {
-      const back = setRunState(main, r.id, "working");
+      const back = endWait(main, r.id);
       if (s.state !== "working") await onSettled(ctx, back, OUTCOME[s.state]);
       continue;
     }
-    saveRun(main, { ...cur, inputWait: { ...wait, told: now() } }); // before sending: never twice
+    if (wait.told) continue;
+    const cur = stampWait(main, r.id, { told: now() }); // before sending: never twice
+    if (!cur) continue; // it finished while the status was read
     const link = s?.link ?? cur.handle?.link;
     await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text: `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting for input for ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}` }, { since: wait.since });
   }
@@ -423,8 +428,11 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
     w.reconciled = true;
     for (const r of active()) {
       const s = await ctx.runtime.status(r.handle!).catch(() => null);
-      if (s?.state === "needs-input") setRunState(main, r.id, "needs-input");
-      else if (s && s.state !== "working") await onSettled(ctx, r, OUTCOME[s.state]);
+      const cur = getRun(main, r.id); // it may have finished while the status was read
+      if (!s || !live(cur)) continue;
+      if (s.state === "needs-input") setRunState(main, r.id, "needs-input");
+      else if (s.state === "working") endWait(main, r.id);
+      else await onSettled(ctx, cur, OUTCOME[s.state]);
     }
   }
 

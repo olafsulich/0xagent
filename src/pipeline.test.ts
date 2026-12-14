@@ -435,3 +435,19 @@ test("AC-T2: five forge failures in a row for one PR are one alert per incident,
   assert.equal(inbox(repo, { undelivered: true }).length, 1);
   assert.ok(!(getPr(repo, ws.key)!.notes && Object.keys(getPr(repo, ws.key)!.notes).some((k) => /^(ready|review-failed):/.test(k))));
 }));
+
+test("a PR that reads again does not overwrite a `pr` run while gh was running", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  await checkPrs(ctx, { ...fg.forge, pr: () => { throw new Error("HTTP 502"); } });
+  const file = join(repo, ".0xagent/prs", `${ws.key}.json`);
+  await checkPrs(ctx, {
+    ...fg.forge,
+    pr: (w, n) => {
+      writeFileSync(file, JSON.stringify({ ...getPr(repo, ws.key), head: "pushed-meanwhile" })); // what a `pr` call saves
+      return { ...fg.forge.pr(w, n), mergeable: null };
+    },
+  });
+  assert.equal(getPr(repo, ws.key)!.head, "pushed-meanwhile");
+  assert.equal(getPr(repo, ws.key)!.forgeFails, undefined);
+});

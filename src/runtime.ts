@@ -125,6 +125,8 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
               if (d.threadId && ids.has(d.threadId)) out.push({ name, threadId: d.threadId, outcome: d.outcome ?? null, at: d.occurredAt ?? new Date().toISOString() });
             }
           }
+          // One type per poll: put them back in order, or a request made after an answer reads as answered.
+          out.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
           if (out.length || Date.now() >= deadline) return { events: out, cursor: cur };
           await sleep(Math.min(1500, Math.max(1, deadline - Date.now())));
         }

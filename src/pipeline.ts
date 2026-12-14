@@ -293,7 +293,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
   const { main, cfg } = ctx;
   let open = 0;
   for (const ws of listWorkspaces(main).filter((w) => !(w as any).removed)) {
-    const pr = getPr(main, ws.key);
+    let pr = getPr(main, ws.key);
     if (!pr || pr.closed) continue;
     let s;
     try { s = forge.pr(forgeCwd(main, ws), pr.number); }
@@ -303,6 +303,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
       open++;
       continue;
     }
+    pr = getPr(main, ws.key)!; // read again: the lead may have run `pr` while gh was running
     if (pr.forgeFails) { delete pr.forgeFails; savePr(main, ws.key, pr); } // the incident is over
     if (s.state === "MERGED") { await closeTask(ctx, ws, pr, "done", `PR #${pr.number} merged`, pr.notes.auto ? "digest" : "log"); continue; }
     if (s.state === "CLOSED") { await closeTask(ctx, ws, pr, "failed", `PR #${pr.number} closed without merging`, "tell"); continue; }

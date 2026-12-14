@@ -1,6 +1,7 @@
 // The forge port (docs/design/factory.md §4): open a PR, read its state and CI, comment on it, merge it.
 // Phase 1 ships GitHub through the `gh` CLI. 0xagent never re-runs a project's checks; it reads them.
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 export interface PrState {
   number: number;
@@ -24,8 +25,14 @@ export interface Forge {
   comment(worktree: string, number: number, body: string): void;
 }
 
-const run = (cwd: string, cmd: string, args: string[]): string =>
-  execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 << 20 }).trim();
+const run = (cwd: string, cmd: string, args: string[]): string => {
+  try { return execFileSync(cmd, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 32 << 20 }).trim(); }
+  catch (e) {
+    // Node blames the command ("spawnSync gh ENOENT") when it is the directory that is missing.
+    if ((e as NodeJS.ErrnoException).code === "ENOENT" && !existsSync(cwd)) throw new Error(`cannot run ${cmd}: the directory ${cwd} does not exist`);
+    throw e;
+  }
+};
 
 const PASS = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 const WAIT = new Set(["PENDING", "QUEUED", "IN_PROGRESS", "EXPECTED", "WAITING", "REQUESTED", ""]);

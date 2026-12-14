@@ -33,8 +33,9 @@ export const t3Provider = (p: string): string => T3_PROVIDERS[p] ?? p;
 const WORKING = new Set(["preparing", "queued", "starting", "running"]);
 
 export function t3State(status: string | null | undefined, pending = 0): SessionState {
-  if (status && WORKING.has(status)) return "working";
-  if (status === "waiting") return pending > 0 ? "needs-input" : "working";
+  // A pending request means input is needed whatever the turn says, as T3's own `thread wait` reads it.
+  if (pending > 0 && status && (status === "waiting" || WORKING.has(status))) return "needs-input";
+  if (status && (status === "waiting" || WORKING.has(status))) return "working";
   if (status === "completed" || status === "idle") return "settled";
   if (status === "failed") return "error";
   if (status === "interrupted" || status === "cancelled" || status === "rolled_back") return "stopped";

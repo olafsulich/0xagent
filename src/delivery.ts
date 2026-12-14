@@ -5,6 +5,7 @@
 // `~/.config/<name>-finish-wake.env` (WEBHOOK_URL, WEBHOOK_KEY), read at send time so no secret is
 // copied into state. The door that starts a task keeps that task's asks and outcomes, so two bots on
 // one repo each hear about their own tasks. Digest items are never pushed; `inbox --digest` reads them.
+import { routeEvent } from "./attention.ts";
 import { consultEvent } from "./decider.ts";
 import { loadConfig } from "./config.ts";
 import { existsSync, readFileSync } from "node:fs";
@@ -105,11 +106,12 @@ async function push(main: string, runtime: Runtime | null, door: Door, item: Inb
   return { ok: false, why: "the cli door reads `inbox`", name: "cli" };
 }
 
-export async function deliver(main: string, runtime: Runtime | null, item: Omit<InboxItem, "id" | "ts">): Promise<InboxItem> {
+// `ruled`: the rules settled the route (§7), so the decision model is not asked.
+export async function deliver(main: string, runtime: Runtime | null, item: Omit<InboxItem, "id" | "ts">, opts: { ruled?: boolean } = {}): Promise<InboxItem> {
   const full: InboxItem = { id: newId("i"), ts: now(), ...item };
   // The decision model: shadow mode records what it would do; live mode decides now or digest. Asks and
   // pages (decisions, proof, links) always reach Olaf as the rules say.
-  if (full.kind !== "ask") {
+  if (full.kind !== "ask" && !opts.ruled) {
     const rules = full.kind === "tell" ? "now" : "digest";
     const route = await consultEvent(main, loadConfig(main), { type: full.kind, text: full.text, taskRef: full.taskRef }, rules).catch(() => rules);
     if (!full.pageId && route !== rules) full.kind = route === "now" ? "tell" : "digest";
@@ -122,6 +124,14 @@ export async function deliver(main: string, runtime: Runtime | null, item: Omit<
   if (r.ok) markDelivered(main, [full.id], r.name);
   else emit(main, { type: "delivery.failed", taskRef: full.taskRef, data: { item: full.id, door: r.name, why: r.why } });
   return full;
+}
+
+// Something is stuck and nothing else will report it: a forge that keeps failing, a wait for input. The
+// caller sends it once per incident.
+export async function stall(main: string, runtime: Runtime | null, item: { text: string; taskRef?: string; runId?: string }, data: Record<string, unknown>): Promise<void> {
+  emit(main, { type: "stall", runId: item.runId, taskRef: item.taskRef, data });
+  const { route } = routeEvent("stall", data);
+  if (route !== "log") await deliver(main, runtime, { kind: route === "now" ? "tell" : "digest", ...item }, { ruled: true });
 }
 
 // The text of an ask as Olaf reads it: the question, numbered options, the recommendation, and how to answer.

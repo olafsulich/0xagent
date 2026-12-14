@@ -18,7 +18,7 @@ import { getWorkspace, removeWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
 import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
 import { taskSource } from "./tasks.ts";
-import { deliver } from "./delivery.ts";
+import { deliver, stall } from "./delivery.ts";
 import { swarmTick } from "./swarm.ts";
 
 export interface Ctx {
@@ -349,9 +349,16 @@ export const NUDGE = (cmd: string): string =>
 
 export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?: number; openPrs?: number }
 
+const OUTCOME = { settled: "completed", error: "failed", stopped: "interrupted" } as const;
+
 async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
   const { main } = ctx;
   if (!live(run) || !run.handle) return;
+  // A turn that ended waits for no input, even when input-resolved never came.
+  if (run.state === "needs-input") {
+    const s = await ctx.runtime.status(run.handle).catch(() => null);
+    if (s && s.state !== "needs-input") run = setRunState(main, run.id, "working");
+  }
   if (outcome === "failed" || outcome === "interrupted") {
     // An interrupted turn is often restarted at once (a steer, a restart): only a session that stays
     // down has ended.
@@ -380,6 +387,32 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   await wakePeers(ctx, r);
 }
 
+// A run that has waited for input this long is a stall: Olaf hears of it once per wait.
+export const STALL_MS = 15 * 60 * 1000;
+
+async function checkStalls(ctx: Ctx): Promise<void> {
+  const { main } = ctx;
+  for (const r of listRuns(main).filter((r) => r.state === "needs-input" && r.handle)) {
+    // A run file from before the stamp: `updated` is the latest the wait can have begun.
+    const wait = r.inputWait ?? { since: r.updated };
+    if (!r.inputWait) saveRun(main, { ...r, inputWait: wait });
+    const waited = Date.now() - Date.parse(wait.since);
+    if (wait.told || waited <= STALL_MS) continue;
+    // input-resolved can be missed: only a session that still waits is a stall. An unreadable one counts.
+    const s = await ctx.runtime.status(r.handle!).catch(() => null);
+    const cur = getRun(main, r.id); // it may have finished meanwhile
+    if (cur.state !== "needs-input") continue;
+    if (s && s.state !== "needs-input") {
+      const back = setRunState(main, r.id, "working");
+      if (s.state !== "working") await onSettled(ctx, back, OUTCOME[s.state]);
+      continue;
+    }
+    saveRun(main, { ...cur, inputWait: { ...wait, told: now() } }); // before sending: never twice
+    const link = s?.link ?? cur.handle?.link;
+    await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text: `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting for input for ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}` }, { since: wait.since });
+  }
+}
+
 export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Promise<{ live: number; queued: number }> {
   const { main } = ctx;
   const active = (): Run[] => listRuns(main).filter((r) => live(r) && r.handle && r.state !== "queued");
@@ -390,13 +423,15 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
     w.reconciled = true;
     for (const r of active()) {
       const s = await ctx.runtime.status(r.handle!).catch(() => null);
-      if (s?.state === "settled" || s?.state === "error" || s?.state === "stopped") await onSettled(ctx, r, s.state === "settled" ? "completed" : s.state === "error" ? "failed" : "interrupted");
+      if (s?.state === "needs-input") setRunState(main, r.id, "needs-input");
+      else if (s && s.state !== "working") await onSettled(ctx, r, OUTCOME[s.state]);
     }
   }
 
   const threads = active().map((r) => r.handle!.threadId);
   if (threads.length) {
-    const { events, cursor } = await ctx.runtime.events(threads, w.cursor, timeoutMs);
+    // With the runtime down the tick ends here, and a wait must still be told.
+    const { events, cursor } = await ctx.runtime.events(threads, w.cursor, timeoutMs).catch(async (e) => { await checkStalls(ctx); throw e; });
     w.cursor = cursor;
     for (const e of events as SessionEvent[]) {
       const r = byThread(e.threadId);
@@ -406,6 +441,8 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
       else if (e.name === "settled") await onSettled(ctx, getRun(main, r.id), e.outcome);
     }
   }
+
+  await checkStalls(ctx); // after the events, so a turn they settle is not handled twice
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);

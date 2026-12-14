@@ -71,6 +71,7 @@ export interface Run {
   team?: boolean; // a Team member: may message its peers in the task (§3.3)
   workspace?: string; // workspace key (one per task)
   handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
+  inputWait?: { since: string; told?: string }; // while needs-input: when the wait began, and when Olaf heard of it
   result?: string;
   verdict?: "pass" | "fail"; // a verifier's or reviewer's call
   resting?: string; // a Team member that ended its turn to wait for a peer; a message or the peer's end wakes it
@@ -103,7 +104,10 @@ export function listRuns(repo: string): Run[] {
 
 export function setRunState(repo: string, id: string, state: RunState, extra: Partial<Run> = {}): Run {
   return withLock(join(runsDir(repo), id, ".lock"), () => {
-    const run = { ...getRun(repo, id), ...extra, state };
+    const prev = getRun(repo, id);
+    // `updated` moves on every save, so the start of a wait is stamped on its own and kept until it ends.
+    const inputWait = state === "needs-input" ? prev.inputWait ?? { since: now() } : undefined;
+    const run = { ...prev, ...extra, state, inputWait };
     saveRun(repo, run);
     emit(repo, { type: `run.${state}`, runId: id, taskRef: run.taskRef });
     return run;

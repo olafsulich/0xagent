@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { scratchRepo } from "./testkit.ts";
-import { runtimeFor } from "./runtime.ts";
+import { runtimeFor, t3State } from "./runtime.ts";
 import { createHcRuntime, createHeadlessRuntime, harnessArgv, harnessFor, hcState, headlessState } from "./runtimes.ts";
 import type { HeadlessSession } from "./runtimes.ts";
 
@@ -180,4 +180,11 @@ test("t3: a steer to an idle session starts its next turn instead of failing", a
   };
   assert.deepEqual(await createT3Runtime({ call }).send({ runtime: "t3", threadId: "x" }, "hi", "steer"), { delivered: true });
   assert.deepEqual(modes, ["steer", "queue"]);
+});
+
+test("t3: a thread with a pending request needs input, whatever its turn status says, until it ends", () => {
+  assert.equal(t3State("waiting", 1), "needs-input");
+  assert.equal(t3State("running", 1), "needs-input");
+  assert.equal(t3State("running", 0), "working");
+  assert.equal(t3State("completed", 1), "settled");
 });

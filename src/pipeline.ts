@@ -2,7 +2,7 @@
 // report, set the tier (the lead's call, never below the path floor), review it (extends and up),
 // merge by policy, and close the task when the PR is merged. A task is done when its PR is merged.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stateDir } from "./config.ts";
 import type { MergeRule, Tier } from "./config.ts";
@@ -13,7 +13,7 @@ import type { Ctx } from "./runs.ts";
 import { emit, getRun, listRuns, now, setRunState, TERMINAL } from "./store.ts";
 import type { Run } from "./store.ts";
 import { loadTemplate } from "./templates.ts";
-import { deliver as push } from "./delivery.ts";
+import { deliver as push, stall } from "./delivery.ts";
 import { makePage, openAsksFor, renderPage } from "./pages.ts";
 import type { Runtime } from "./runtime.ts";
 
@@ -26,7 +26,7 @@ export const TIERS: Tier[] = ["composes", "extends", "oneWayDoor"];
 const rank = (t: Tier): number => TIERS.indexOf(t);
 const higher = (a: Tier, b: Tier): Tier => (rank(a) >= rank(b) ? a : b);
 
-export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; pushed?: string; head?: string; leadId: string; notes: Record<string, string>; reviews?: Review[]; closed?: string }
+export interface PrRecord { number: number; url: string; tier: Tier; floor: Tier; why: string; opened: string; pushed?: string; head?: string; leadId: string; notes: Record<string, string>; reviews?: Review[]; closed?: string; forgeFails?: { count: number; told?: string } }
 
 // One reviewer run per head commit. A push makes earlier reviews stale.
 export interface Review { runId: string; sha: string; posted?: boolean }
@@ -39,6 +39,9 @@ export const needsReview = (tier: Tier, rule: MergeRule): boolean => tier !== "c
 
 // Right after a push GitHub reports no checks for a while; "none" counts as green only after this.
 export const NO_CI_GRACE_MS = 15 * 60 * 1000;
+
+// This many failed reads of one PR in a row are a stall: Olaf hears of it once per incident.
+export const FORGE_FAILS = 5;
 
 const prFile = (main: string, key: string): string => join(stateDir(main), "prs", `${key}.json`);
 export const getPr = (main: string, key: string): PrRecord | null => readJson<PrRecord | null>(prFile(main, key), null);
@@ -55,6 +58,9 @@ export function pathFloor(oneWayDoor: string[], files: string[]): { tier: Tier; 
   const hits = files.filter((f) => claimed(oneWayDoor, f));
   return { tier: hits.length ? "oneWayDoor" : "composes", hits };
 }
+
+// A removed worktree must not hide a merged PR: gh answers the same from the main checkout.
+const forgeCwd = (main: string, ws: Workspace): string => (existsSync(ws.worktree) ? ws.worktree : main);
 
 const workers = (main: string, ws: Workspace): Run[] => listRuns(main).filter((r) => r.workspace === ws.key);
 
@@ -117,7 +123,8 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const pr = forge.openPr({ worktree: ws.worktree, branch: ws.branch, base, title: o.title, body: report(main, ws, lead, o.body, tier, why, floor.hits) });
   const prev = getPr(main, ws.key);
   const head = git(ws.worktree, ["rev-parse", "HEAD"]);
-  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), head, leadId, notes: prev?.notes ?? {}, reviews: prev?.reviews ?? [] };
+  const forgeFails = prev?.number === pr.number ? prev.forgeFails : undefined; // still the same incident
+  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), head, leadId, notes: prev?.notes ?? {}, reviews: prev?.reviews ?? [], forgeFails };
   savePr(main, ws.key, rec);
   emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier, head } });
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
@@ -223,7 +230,7 @@ async function settleReviews(ctx: Ctx, forge: Forge, ws: Workspace, pr: PrRecord
     if (!run.verdict) continue; // stopped as stale, or failed without a verdict: the lead was told
     let body = "";
     try { body = readFileSync(run.result ?? "", "utf8").trim(); } catch { body = "(no result file)"; }
-    try { forge.comment(ws.worktree, pr.number, `**0xagent review** · round ${i + 1} · ${run.verdict.toUpperCase()} at \`${short(r.sha)}\` · ${run.stamp.model}\n\n${body}`); }
+    try { forge.comment(forgeCwd(main, ws), pr.number, `**0xagent review** · round ${i + 1} · ${run.verdict.toUpperCase()} at \`${short(r.sha)}\` · ${run.stamp.model}\n\n${body}`); }
     catch (e) { emit(main, { type: "forge.error", taskRef: ws.taskRef, data: { error: `comment: ${(e as Error).message}` } }); }
     emit(main, { type: "review.done", runId: run.id, taskRef: ws.taskRef, data: { verdict: run.verdict, sha: r.sha } });
   }
@@ -270,16 +277,34 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   if (ws.projectId && ctx.runtime.closeWorkspace) await ctx.runtime.closeWorkspace(ws.projectId).catch((e) => emit(main, { type: "workspace.kept", taskRef: ws.taskRef, data: { error: `project: ${(e as Error).message}` } }));
 }
 
+async function forgeFailed(ctx: Ctx, ws: Workspace, error: string): Promise<void> {
+  const pr = getPr(ctx.main, ws.key)!; // read again: the lead may have run `pr` while gh was failing
+  const fails = (pr.forgeFails ??= { count: 0 });
+  fails.count++;
+  const tell = !fails.told && fails.count >= FORGE_FAILS;
+  if (tell) fails.told = now(); // saved before sending: an incident is never sent twice
+  savePr(ctx.main, ws.key, pr);
+  if (tell) await stall(ctx.main, ctx.runtime, { taskRef: ws.taskRef, text: `${ws.taskRef}: checking PR ${pr.url} has failed ${fails.count} times in a row, so 0xagent cannot merge or close it. ${error.slice(0, 600)}` }, { pr: pr.url, failures: fails.count, error });
+}
+
 // One pass over every open PR: close merged or closed ones, merge what policy allows, tell the lead
 // about red CI. Returns how many PRs are still open.
 export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
   const { main, cfg } = ctx;
   let open = 0;
   for (const ws of listWorkspaces(main).filter((w) => !(w as any).removed)) {
-    const pr = getPr(main, ws.key);
+    let pr = getPr(main, ws.key);
     if (!pr || pr.closed) continue;
     let s;
-    try { s = forge.pr(ws.worktree, pr.number); } catch (e) { emit(main, { type: "forge.error", taskRef: ws.taskRef, data: { error: (e as Error).message } }); open++; continue; }
+    try { s = forge.pr(forgeCwd(main, ws), pr.number); }
+    catch (e) {
+      emit(main, { type: "forge.error", taskRef: ws.taskRef, data: { error: (e as Error).message } });
+      await forgeFailed(ctx, ws, (e as Error).message);
+      open++;
+      continue;
+    }
+    pr = getPr(main, ws.key)!; // read again: the lead may have run `pr` while gh was running
+    if (pr.forgeFails) { delete pr.forgeFails; savePr(main, ws.key, pr); } // the incident is over
     if (s.state === "MERGED") { await closeTask(ctx, ws, pr, "done", `PR #${pr.number} merged`, pr.notes.auto ? "digest" : "log"); continue; }
     if (s.state === "CLOSED") { await closeTask(ctx, ws, pr, "failed", `PR #${pr.number} closed without merging`, "tell"); continue; }
     open++;
@@ -302,7 +327,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     const outside = s.files.filter((f) => !claimed(claims, f));
     if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
     try {
-      forge.merge(ws.worktree, pr.number);
+      forge.merge(forgeCwd(main, ws), pr.number);
       pr.notes.auto = `merged ${now()}: ${v.why}${needsReview(pr.tier, rule) ? `, review passed at ${short(head)}` : ""}, CI ${s.ci}`;
       savePr(main, ws.key, pr);
       emit(main, { type: "merge.auto", taskRef: ws.taskRef, data: { pr: pr.url, why: pr.notes.auto } });

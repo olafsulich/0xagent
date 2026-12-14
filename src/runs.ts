@@ -11,14 +11,14 @@ import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { availableMb, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
 import type { Runtime, SessionEvent } from "./runtime.ts";
-import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, TERMINAL } from "./store.ts";
+import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace, removeWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
 import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
 import { taskSource } from "./tasks.ts";
-import { deliver } from "./delivery.ts";
+import { deliver, stall } from "./delivery.ts";
 import { swarmTick } from "./swarm.ts";
 
 export interface Ctx {
@@ -349,14 +349,26 @@ export const NUDGE = (cmd: string): string =>
 
 export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?: number; openPrs?: number }
 
+const OUTCOME = { settled: "completed", error: "failed", stopped: "interrupted" } as const;
+
+// The session works again: only a run that still waits goes back to working.
+const endWait = (main: string, id: string): Run => setRunState(main, id, "working", {}, "needs-input");
+
 async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
   const { main } = ctx;
   if (!live(run) || !run.handle) return;
+  // A turn that ended waits for no input, even when input-resolved never came.
+  if (run.state === "needs-input") {
+    const s = await ctx.runtime.status(run.handle).catch(() => null);
+    run = s && s.state !== "needs-input" ? endWait(main, run.id) : getRun(main, run.id);
+    if (!live(run)) return; // it finished while the status was read
+  }
   if (outcome === "failed" || outcome === "interrupted") {
     // An interrupted turn is often restarted at once (a steer, a restart): only a session that stays
     // down has ended.
     const now = await ctx.runtime.status(run.handle).catch(() => null);
     if (now && (now.state === "working" || now.state === "needs-input")) return;
+    if (!live(getRun(main, run.id))) return; // it finished while the status was read
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
     await report(ctx, r, `The session ${outcome} before the run finished.`);
     await wakePeers(ctx, r);
@@ -380,6 +392,32 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   await wakePeers(ctx, r);
 }
 
+// A run that has waited for input this long is a stall: Olaf hears of it once per wait.
+export const STALL_MS = 15 * 60 * 1000;
+
+async function checkStalls(ctx: Ctx): Promise<void> {
+  const { main } = ctx;
+  for (const r of listRuns(main).filter((r) => r.state === "needs-input" && r.handle)) {
+    const wait = r.inputWait ?? stampWait(main, r.id)?.inputWait;
+    if (!wait) continue; // it ended since it was listed
+    const waited = Date.now() - Date.parse(wait.since);
+    if (!wait.told && waited <= STALL_MS) continue;
+    // input-resolved can be missed, also after the alert: only a session that still waits is a stall.
+    // An unreadable one counts, and leaves a told wait as it is.
+    const s = await ctx.runtime.status(r.handle!).catch(() => null);
+    if (s && s.state !== "needs-input") {
+      const back = endWait(main, r.id);
+      if (s.state !== "working") await onSettled(ctx, back, OUTCOME[s.state]);
+      continue;
+    }
+    if (wait.told) continue;
+    const cur = stampWait(main, r.id, { told: now() }); // before sending: never twice
+    if (!cur) continue; // it finished while the status was read
+    const link = s?.link ?? cur.handle?.link;
+    await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text: `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting for input for ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}` }, { since: wait.since });
+  }
+}
+
 export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Promise<{ live: number; queued: number }> {
   const { main } = ctx;
   const active = (): Run[] => listRuns(main).filter((r) => live(r) && r.handle && r.state !== "queued");
@@ -390,13 +428,18 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
     w.reconciled = true;
     for (const r of active()) {
       const s = await ctx.runtime.status(r.handle!).catch(() => null);
-      if (s?.state === "settled" || s?.state === "error" || s?.state === "stopped") await onSettled(ctx, r, s.state === "settled" ? "completed" : s.state === "error" ? "failed" : "interrupted");
+      const cur = getRun(main, r.id); // it may have finished while the status was read
+      if (!s || !live(cur)) continue;
+      if (s.state === "needs-input") setRunState(main, r.id, "needs-input");
+      else if (s.state === "working") endWait(main, r.id);
+      else await onSettled(ctx, cur, OUTCOME[s.state]);
     }
   }
 
   const threads = active().map((r) => r.handle!.threadId);
   if (threads.length) {
-    const { events, cursor } = await ctx.runtime.events(threads, w.cursor, timeoutMs);
+    // With the runtime down the tick ends here, and a wait must still be told.
+    const { events, cursor } = await ctx.runtime.events(threads, w.cursor, timeoutMs).catch(async (e) => { await checkStalls(ctx); throw e; });
     w.cursor = cursor;
     for (const e of events as SessionEvent[]) {
       const r = byThread(e.threadId);
@@ -406,6 +449,8 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
       else if (e.name === "settled") await onSettled(ctx, getRun(main, r.id), e.outcome);
     }
   }
+
+  await checkStalls(ctx); // after the events, so a turn they settle is not handled twice
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);

@@ -2,13 +2,15 @@ import { strict as assert } from "node:assert";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import type { TestContext } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
 import { loadConfig, userConfigDir } from "./config.ts";
 import { handle } from "./hook.ts";
 import { claimed, claimsOverlap, finish, globToRegExp, spawn, stop, sweep, watchOnce } from "./runs.ts";
+import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
-import { getRun, listRuns, readEvents, saveAsk } from "./store.ts";
+import { getRun, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
 import { main as cli, useRuntime } from "./cli.ts";
 
@@ -31,7 +33,8 @@ function fakeRuntime() {
     async archive(h) { archived.push(h.threadId); },
   };
   const settle = (threadId: string, outcome = "completed"): void => { states[threadId] = "settled"; pending.push({ name: "settled", threadId, outcome, at: "" }); };
-  return { rt, sent, started, archived, states, settle };
+  const emit = (name: SessionEvent["name"], threadId: string): void => { states[threadId] = name === "needs-input" ? "needs-input" : "working"; pending.push({ name, threadId, at: "" }); };
+  return { rt, sent, started, archived, states, settle, emit };
 }
 
 async function setup(memMb = 8000) {
@@ -459,4 +462,211 @@ test("the watcher gets its own systemd scope, so it outlives the session that st
   const { ownScope } = await import("./runs.ts");
   assert.deepEqual(ownScope(() => true), ["systemd-run", "--user", "--scope", "--collect", "--quiet", "--"]);
   assert.deepEqual(ownScope(() => false), []);
+});
+
+// A builder with a front door to hear about it, and a clock the test moves.
+async function waiting(t: TestContext) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const s = await setup();
+  const b = await spawn(s.ctx, { template: "builder", handoff: "x", parentId: s.lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: s.lead.id } });
+  noteDoor(s.repo, { kind: "t3", threadId: "front" });
+  const thread = b.handle!.threadId;
+  const w = { cursor: null, reconciled: true };
+  const tick = async (minutes = 0, state = w): Promise<void> => { t.mock.timers.tick(minutes * 60000); await watchOnce(s.ctx, state, 1); };
+  const door = () => s.f.sent.filter((m) => m.threadId === "front");
+  const toRun = () => s.f.sent.filter((m) => m.threadId === thread);
+  return { ...s, b, thread, tick, door, toRun };
+}
+
+test("AC-T3: a run waiting for input over 15 minutes is one message per incident", async (t) => {
+  const { repo, f, b, thread, tick, door } = await waiting(t);
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(10);
+  f.emit("needs-input", thread); // a repeated event does not restart the wait
+  await tick(4);
+  assert.equal(door().length, 0);
+  await tick(2);
+  for (let i = 0; i < 5; i++) await tick(5);
+  await tick(1, { cursor: null, reconciled: false }); // a restarted watcher
+  assert.equal(door().length, 1);
+  assert.equal(inbox(repo).filter((i) => i.kind === "tell").length, 1);
+  assert.match(door()[0].text, new RegExp(`tasks/0001: the builder ${b.id} has been waiting for input for 16 minutes\\. Thread: t3://${thread}`));
+  assert.equal(readEvents(repo).filter((e) => e.type === "stall").length, 1);
+
+  f.emit("input-resolved", thread);
+  await tick();
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(14);
+  assert.equal(door().length, 1);
+  await tick(2);
+  await tick(5);
+  assert.equal(door().length, 2);
+});
+
+test("AC-T3: a stale needs-input is corrected, not reported", async (t) => {
+  const { repo, f, b, thread, tick, door, toRun } = await waiting(t);
+  f.emit("needs-input", thread);
+  await tick();
+  f.states[thread] = "working"; // input-resolved was missed
+  await tick(16);
+  assert.equal(door().length, 0);
+  assert.equal(getRun(repo, b.id).state, "working");
+
+  f.emit("needs-input", thread);
+  await tick();
+  f.states[thread] = "settled"; // the turn ended and nothing said so
+  await tick(16);
+  assert.equal(door().length, 0);
+  assert.equal(getRun(repo, b.id).state, "working");
+  assert.equal(toRun().filter((m) => /not finished/.test(m.text)).length, 1);
+});
+
+test("AC-T3: a turn that settles out of needs-input is nudged once, not failed, on an event and on the first tick", async (t) => {
+  for (const reconciled of [true, false]) {
+    const { repo, f, b, thread, tick, door, toRun } = await waiting(t);
+    f.emit("needs-input", thread);
+    await tick();
+    if (reconciled) f.settle(thread);
+    else f.states[thread] = "settled";
+    await tick(16, { cursor: null, reconciled });
+    assert.equal(door().length, 0);
+    assert.equal(getRun(repo, b.id).state, "working");
+    assert.equal(toRun().filter((m) => /not finished/.test(m.text)).length, 1);
+    t.mock.timers.reset();
+  }
+});
+
+test("AC-T3: a wait found on the first tick, one without a stamp and one whose status cannot be read are all reported", async (t) => {
+  const { f, b, ctx, thread, tick, door } = await waiting(t);
+  f.states[thread] = "needs-input"; // no event: the watcher was not running
+  await tick(0, { cursor: null, reconciled: false });
+  assert.equal(getRun(ctx.main, b.id).state, "needs-input");
+  await tick(16);
+  assert.equal(door().length, 1);
+
+  // a run file from before the stamp existed, its status unreadable
+  f.emit("input-resolved", thread);
+  await tick();
+  const { inputWait: _, ...old } = getRun(ctx.main, b.id) as any;
+  saveRun(ctx.main, { ...old, state: "needs-input" });
+  f.states[thread] = "needs-input";
+  const status = f.rt.status;
+  f.rt.status = async (h) => { if (h.threadId === thread) throw new Error("T3 is down"); return status(h); };
+  await tick(1);
+  assert.equal(door().length, 1);
+  await tick(15);
+  await tick(5);
+  assert.equal(door().length, 2);
+
+  // the whole runtime is down: the tick fails at the events, and the wait is still reported
+  f.rt.status = status;
+  f.emit("input-resolved", thread);
+  await tick();
+  f.emit("needs-input", thread);
+  await tick();
+  f.rt.events = async () => { throw new Error("connect ECONNREFUSED"); };
+  f.rt.status = async () => { throw new Error("connect ECONNREFUSED"); };
+  await assert.rejects(tick(16), /ECONNREFUSED/);
+  await assert.rejects(tick(5), /ECONNREFUSED/);
+  assert.equal(door().length, 3);
+});
+
+test("AC-T3: a missed input-resolved after the alert does not silence the next wait", async (t) => {
+  const { repo, f, b, thread, tick, door } = await waiting(t);
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(16);
+  assert.equal(door().length, 1);
+
+  // an unreadable status neither resends nor ends a told wait
+  const status = f.rt.status;
+  f.rt.status = async () => { throw new Error("T3 is down"); };
+  await tick(20);
+  assert.equal(door().length, 1);
+  assert.ok(getRun(repo, b.id).inputWait?.told);
+  f.rt.status = status;
+
+  f.states[thread] = "working"; // answered; input-resolved was missed
+  await tick(1);
+  assert.equal(getRun(repo, b.id).state, "working");
+  assert.equal(getRun(repo, b.id).inputWait, undefined);
+  await tick(40);
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(16);
+  assert.equal(door().length, 2);
+});
+
+test("AC-T3: the first tick moves a run whose session works again out of needs-input", async (t) => {
+  const { repo, f, b, thread, tick, door } = await waiting(t);
+  f.emit("needs-input", thread);
+  await tick();
+  f.states[thread] = "working"; // answered while the watcher was down
+  await tick(1, { cursor: null, reconciled: false });
+  assert.equal(getRun(repo, b.id).state, "working");
+  await tick(40);
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(14);
+  assert.equal(door().length, 0, "the new wait is timed from its own start");
+});
+
+test("a run that finishes while its session status is read stays finished", async (t) => {
+  const cases = [
+    { name: "a settled turn of a waiting run", waits: true, outcome: "completed", reconciled: true },
+    { name: "a failed turn", waits: false, outcome: "failed", reconciled: true },
+    { name: "the first tick", waits: false, outcome: "completed", reconciled: false },
+    { name: "the first tick of a session that still waits", waits: false, outcome: "completed", reconciled: false, state: "needs-input" },
+  ];
+  for (const c of cases) {
+    const { repo, f, ctx, b, thread, tick, toRun } = await waiting(t);
+    if (c.waits) { f.emit("needs-input", thread); await tick(); }
+    if (c.reconciled) f.settle(thread, c.outcome);
+    else f.states[thread] = c.state ?? "settled";
+    const status = f.rt.status;
+    let finished = false;
+    f.rt.status = async (h) => {
+      if (h.threadId === thread && !finished) { finished = true; await finish(ctx, b.id, "done", "ok"); }
+      return status(h);
+    };
+    await tick(1, { cursor: null, reconciled: c.reconciled });
+    assert.equal(getRun(repo, b.id).state, "done", c.name);
+    assert.equal(toRun().filter((m) => /not finished/.test(m.text)).length, 0, c.name);
+    t.mock.timers.reset();
+  }
+});
+
+test("AC-T3: a run that finishes as its stall is about to be told is not reported", async (t) => {
+  const { repo, f, ctx, b, thread, tick, door } = await waiting(t);
+  f.emit("needs-input", thread);
+  await tick();
+  const status = f.rt.status;
+  f.rt.status = async (h) => {
+    if (h.threadId === thread && getRun(repo, b.id).state === "needs-input") await finish(ctx, b.id, "done", "ok");
+    return status(h);
+  };
+  await tick(16);
+  assert.equal(getRun(repo, b.id).state, "done");
+  assert.equal(door().length, 0);
+});
+
+test("AC-T3: a run stopped while another run's stall is checked is not written back", async (t) => {
+  const { repo, f, ctx, lead, thread, tick } = await waiting(t);
+  t.mock.timers.tick(1000); // the second run lists after the first
+  const other = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/other/**"], startedBy: { kind: "run", name: lead.id } });
+  f.emit("needs-input", thread);
+  f.emit("needs-input", other.handle!.threadId);
+  await tick();
+  t.mock.timers.tick(16 * 60000);
+  const { inputWait: _, ...old } = getRun(repo, other.id) as any; // a run file from before the stamp
+  saveRun(repo, old);
+  const status = f.rt.status;
+  f.rt.status = async (h) => {
+    if (h.threadId === thread && getRun(repo, other.id).state === "needs-input") await stop(ctx, other.id, "test");
+    return status(h);
+  };
+  await tick();
+  assert.equal(getRun(repo, other.id).state, "stopped");
 });

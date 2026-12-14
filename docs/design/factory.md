@@ -338,6 +338,7 @@ Rules for the policy:
      - These are the lead's job (limen's rule list is the same).
 2. **Classifier (Jev, or Haiku with a closed enum as fallback).** Input: the event, the task's tier and `focus.md` (what you care about this week). Output: `now | digest | log` plus a confidence. Below a threshold, the result is `digest`, never `now`.
 3. **Routing (code).**
+   - A **stall** is told once per incident and never asks the classifier: a run waiting for input for over 15 minutes, or five failed reads of one PR in a row (**built 2026-12-14**).
    - `now` becomes one **Ask**: one question, 2 to 4 options, the recommended one, the reason, and the single action. It is written to `.0xagent/asks/` and delivered to the front door.
    - `digest` is batched into one message per task outcome or per day.
    - **A missing answer never becomes a yes. Other tasks keep running.**

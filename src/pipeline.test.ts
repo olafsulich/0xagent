@@ -1,10 +1,13 @@
 import { strict as assert } from "node:assert";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { git, scratchRepo, TASK } from "./testkit.ts";
-import { loadConfig } from "./config.ts";
-import { ciOf } from "./forge.ts";
+import { loadConfig, userConfigDir } from "./config.ts";
+import { setDecider } from "./decider.ts";
+import { deliver, inbox, noteDoor } from "./delivery.ts";
+import { ciOf, github } from "./forge.ts";
 import type { Forge, PrState } from "./forge.ts";
 import { checkPrs, getPr, openPr, pathFloor } from "./pipeline.ts";
 import { finish, spawn } from "./runs.ts";
@@ -323,4 +326,128 @@ test("one message per task: a lead's outcome while its PR is open opens the pipe
     assert.equal(tells.length, 1);
     assert.match(tells[0].text, /tasks\/0001 done: PR #7 merged https:\/\/gh\/pr\/7\nSince the lead's note below, another verifier ran\. verifier: pass\.\nThe lead's earlier note: Quiz renders\./);
   }
+});
+
+// A `gh` on PATH that answers like GitHub and logs where it was run from, so the real adapter's cwd counts.
+async function withGh<T>(pr: Record<string, unknown>, fn: (calls: () => string[]) => Promise<T>): Promise<T> {
+  const dir = mkdtempSync(join(tmpdir(), "0xa-gh-"));
+  const log = join(dir, "calls");
+  writeFileSync(join(dir, "pr.json"), JSON.stringify({ number: 7, url: "https://gh/pr/7", mergeable: "MERGEABLE", statusCheckRollup: [{ name: "t", status: "COMPLETED", conclusion: "SUCCESS" }], files: [{ path: "src/quiz/a.ts" }], ...pr }));
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$2 $(pwd -P)" >> '${log}'\nif [ "$2" = view ]; then cat '${join(dir, "pr.json")}'; fi\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try { return await fn(() => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [])); }
+  finally { process.env.PATH = path; }
+}
+
+test("AC-T1: a merged PR whose worktree is gone closes normally, with gh run from the main checkout", async () => {
+  const { repo, f, fg, ctx, ws, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  rmSync(ws.worktree, { recursive: true, force: true });
+  await withGh({ state: "MERGED", mergedAt: "2026-12-13T00:00:00Z" }, async (calls) => {
+    assert.equal(await checkPrs(ctx, github()), 0);
+    assert.deepEqual(calls(), [`view ${realpathSync(repo)}`]);
+  });
+  assert.equal(readEvents(repo).filter((e) => e.type === "forge.error").length, 0);
+  assert.equal(getRun(repo, lead.id).state, "done");
+  assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: done/);
+  assert.ok(getPr(repo, ws.key)?.closed);
+  assert.ok((getWorkspace(repo, ws.key) as any).removed);
+  assert.ok(f.archived.includes("t1"));
+});
+
+test("AC-T1: with the worktree gone, the review comment and the auto-merge run from the main checkout too", async () => {
+  const { repo, fg, ctx, ws, lead, by } = await setup({ merge: { composes: "auto", extends: "auto-after-review", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  await finish(ctx, reviewers(repo)[0].id, "done", "PASS", "pass");
+  rmSync(ws.worktree, { recursive: true, force: true });
+  await withGh({ state: "OPEN", headRefOid: pr.head }, async (calls) => {
+    await checkPrs(ctx, github());
+    const main = realpathSync(repo);
+    assert.deepEqual(calls(), [`view ${main}`, `comment ${main}`, `merge ${main}`]);
+  });
+});
+
+test("gh errors name the real cause: a missing directory, or a missing gh", () => {
+  const gone = join(tmpdir(), "0xa-no-such-worktree");
+  assert.throws(() => github().pr(gone, 7), new RegExp(`directory ${gone} does not exist`));
+  const path = process.env.PATH;
+  process.env.PATH = mkdtempSync(join(tmpdir(), "0xa-empty-"));
+  try { assert.throws(() => github().pr(tmpdir(), 7), /spawnSync gh ENOENT/); }
+  finally { process.env.PATH = path; }
+});
+
+// The decision model in live mode, sure that everything can wait for the digest.
+async function withDigestModel<T>(fn: () => Promise<T>): Promise<T> {
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ answers: { q: { type: "choice", choice: "digest", confidence: 0.99, probabilities: { digest: 0.99 } } } }))) as typeof fetch;
+  const cfg = loadConfig(scratchRepo());
+  setDecider(cfg, { mode: "live" });
+  try { return await fn(); }
+  finally {
+    globalThis.fetch = real;
+    setDecider(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+}
+
+test("AC-T2: five forge failures in a row for one PR are one alert per incident, past the decision model and a failed push", () => withDigestModel(async () => {
+  const { repo, f, fg, ctx, ws, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  noteDoor(repo, { kind: "t3", threadId: "front" });
+  // the model does turn an ordinary message into a digest line, which is never pushed
+  assert.equal((await deliver(repo, f.rt, { kind: "tell", text: "an ordinary message" })).kind, "digest");
+
+  let down = true;
+  const forge: Forge = { ...fg.forge, pr: (w, n) => { if (down) throw new Error("Command failed: gh pr view 7\nHTTP 401: Bad credentials"); return fg.forge.pr(w, n); } };
+  const ticks = async (n: number): Promise<void> => { for (let i = 0; i < n; i++) await checkPrs(ctx, forge); };
+  const door = () => f.sent.filter((s) => s.threadId === "front");
+  const told = () => inbox(repo).filter((i) => i.kind === "tell");
+
+  await ticks(4);
+  assert.equal(door().length + told().length, 0);
+  await ticks(1);
+  assert.equal(door().length, 1);
+  assert.equal(told().length, 1);
+  assert.match(door()[0].text, /tasks\/0001.*https:\/\/gh\/pr\/7.*5 times/s);
+  assert.match(door()[0].text, /HTTP 401: Bad credentials/);
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" }); // a new `pr` call keeps the incident
+  await ticks(20);
+  assert.equal(door().length, 1);
+  assert.equal(readEvents(repo).filter((e) => e.type === "stall").length, 1);
+  assert.equal(readEvents(repo).filter((e) => e.type === "forge.error").length, 25);
+
+  down = false;
+  await ticks(1); // a successful read ends the incident
+  down = true;
+  await ticks(4);
+  assert.equal(door().length, 1);
+  // the push fails: the alert waits in the inbox, and is not sent again
+  const send = f.rt.send;
+  f.rt.send = async (h, text, d) => (h.threadId === "front" ? { delivered: false, error: "door closed" } : send(h, text, d));
+  await ticks(10);
+  assert.equal(told().length, 2);
+  assert.equal(inbox(repo, { undelivered: true }).length, 1);
+  assert.ok(!(getPr(repo, ws.key)!.notes && Object.keys(getPr(repo, ws.key)!.notes).some((k) => /^(ready|review-failed):/.test(k))));
+}));
+
+test("a PR that reads again does not overwrite a `pr` run while gh was running", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  await checkPrs(ctx, { ...fg.forge, pr: () => { throw new Error("HTTP 502"); } });
+  const file = join(repo, ".0xagent/prs", `${ws.key}.json`);
+  await checkPrs(ctx, {
+    ...fg.forge,
+    pr: (w, n) => {
+      writeFileSync(file, JSON.stringify({ ...getPr(repo, ws.key), head: "pushed-meanwhile" })); // what a `pr` call saves
+      return { ...fg.forge.pr(w, n), mergeable: null };
+    },
+  });
+  assert.equal(getPr(repo, ws.key)!.head, "pushed-meanwhile");
+  assert.equal(getPr(repo, ws.key)!.forgeFails, undefined);
 });

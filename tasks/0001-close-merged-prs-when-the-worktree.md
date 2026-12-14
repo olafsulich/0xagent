@@ -1,6 +1,6 @@
 # Close merged PRs when the worktree is gone, and alert on silent stalls
 
-Status: active
+Status: done
 Created: 2026-12-13
 Updated: 2026-12-14
 Owner: 0xagent:r202612132345010599pow
@@ -43,3 +43,10 @@ Don't run anything against ai-course state and don't close the ai-course tasks b
 
 Q (q20261214003454351zusj): Merge the watcher fix (tasks/0001, branch 0xagent/tasks-0001-close-merged-prs-when-the at 836aeae) into main with --no-ff? Options: ship) Merge, push main to GitHub, and restart the running watchers so the fix takes effect (the ai-course watcher should then close its merged PRs itself) (recommended); merge) Merge locally only; no push, no watcher restarts; hold) Do not merge yet. Why: The task's merge policy needs your yes for this tier (extends: it changes watcher behaviour). Running watchers keep the old code until restarted, so a merge alone leaves the 4 ai-course PRs open. Main also has 2 unpushed local task commits (ce9c060, 33f8690) that a push would publish to the public repo.
 A (q20261214003454351zusj, cli): ship
+
+## Result
+
+Merged (d2cd0f4, --no-ff, on Olaf's yes), pushed to main, and both running watchers (0xagent, ai-course) restarted on the new code.
+Live proof: the ai-course watcher closed its 4 stuck merged PRs (#110, #113, #114, #117; tasks 0091, 0085, 0097, 0070) within 25 seconds, with no forge errors.
+Tests: 110/110 on merged main, template lint clean; verifier and reviewer PASS at 836aeae. The two alerts (5 failed PR reads; over 15 min waiting for input) are proven by tests and the real CLI on scratch repos, not yet by a live incident.
+Not fixed, possible follow-ups: an alert whose push fails stays in the inbox and is not retried; gh has no timeout, so a hung gh still stalls the watcher silently; rare races where a late settle event can nudge or wrongly fail a run (reviewer findings 1-2), or a PR is replaced during the check (3); two input requests pending at once can leave the second untold. Seen live and older than this change: spawn and the watcher can both start the same queued run (r20261214065918662cmxj logged two starts; the T3 request key is shared and the run has one session handle). The 4 closed tasks' T3 projects stay open because archiving was denied (capability_denied); '0xagent t3 login' is the known fix.

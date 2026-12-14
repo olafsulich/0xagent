@@ -42,3 +42,4 @@ Don't run anything against ai-course state and don't close the ai-course tasks b
 ## Notes
 
 Q (q20261214003454351zusj): Merge the watcher fix (tasks/0001, branch 0xagent/tasks-0001-close-merged-prs-when-the at 836aeae) into main with --no-ff? Options: ship) Merge, push main to GitHub, and restart the running watchers so the fix takes effect (the ai-course watcher should then close its merged PRs itself) (recommended); merge) Merge locally only; no push, no watcher restarts; hold) Do not merge yet. Why: The task's merge policy needs your yes for this tier (extends: it changes watcher behaviour). Running watchers keep the old code until restarted, so a merge alone leaves the 4 ai-course PRs open. Main also has 2 unpushed local task commits (ce9c060, 33f8690) that a push would publish to the public repo.
+A (q20261214003454351zusj, cli): ship

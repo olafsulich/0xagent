@@ -134,6 +134,20 @@ export async function stall(main: string, runtime: Runtime | null, item: { text:
   if (route !== "log") await deliver(main, runtime, { kind: route === "now" ? "tell" : "digest", ...item }, { ruled: true });
 }
 
+// A missing, expired or nearly expired sign-in makes Workers stop at permission prompts: told once per
+// condition (the warning names the expiry), and again if it comes back after a good sign-in.
+export async function warnCredential(main: string, runtime: Runtime): Promise<void> {
+  const c = await runtime.credential?.();
+  if (!c) return;
+  const file = join(stateDir(main), "credential-warned.json");
+  const told = readJson<{ warning?: string }>(file, {}).warning ?? null;
+  if (c.warning === told) return;
+  writeJson(file, c.warning ? { warning: c.warning } : {}); // before sending: never twice
+  if (!c.warning) return;
+  emit(main, { type: "credential.warning", data: { ...c } });
+  await deliver(main, runtime, { kind: "tell", text: `T3 sign-in: ${c.warning}` }, { ruled: true });
+}
+
 // The text of an ask as Olaf reads it: the question, numbered options, the recommendation, and how to answer.
 export function askText(a: { id: string; taskRef?: string; question: string; options: { key: string; label: string }[]; recommended?: string; reason: string; reversible: boolean }, cmd = "0xagent"): string {
   return [

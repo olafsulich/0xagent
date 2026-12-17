@@ -10,8 +10,13 @@ import { createClient, T3McpError } from "./t3/mcp.mjs";
 import { createHcRuntime, createHeadlessRuntime, transition } from "./runtimes.ts";
 
 export type SessionState = "working" | "needs-input" | "settled" | "error" | "stopped";
-export interface Handle { runtime: string; threadId: string; projectId?: string; link?: string | null }
+// runtimeMode: the mode a T3 thread was started in; it keeps it for its whole life.
+export interface Handle { runtime: string; threadId: string; projectId?: string; link?: string | null; runtimeMode?: string }
 export interface SessionEvent { name: "settled" | "needs-input" | "input-resolved"; threadId: string; outcome?: string | null; at: string }
+// The sign-in Workers start with. warning: why that is not (or soon will not be) full-access.
+export interface CredentialInfo { ceiling: "full-access" | "approval-required"; expiresAt: string | null; warning: string | null }
+// What a session that needs input waits on: a permission prompt nobody else can answer, or a question.
+export type InputKind = "permission" | "user_input";
 
 export interface Runtime {
   name: string;
@@ -24,6 +29,16 @@ export interface Runtime {
   stop(h: Handle): Promise<void>;
   archive(h: Handle): Promise<void>;
   closeWorkspace?(projectId: string): Promise<void>; // the task closed: hide its project, keep its threads
+  credential?(): Promise<CredentialInfo>;
+  inputKind?(h: Handle): Promise<InputKind | null>; // null: cannot tell
+}
+
+export const EXPIRY_WARN_MS = 5 * 24 * 3600 * 1000;
+
+function credentialWarning(c: { ceiling: string; expiresAt?: string | null; warning?: string | null }): string | null {
+  if (c.ceiling !== "full-access") return `${c.warning ?? "no full-access credential; Workers start in approval-required"}. Run \`0xagent t3 login\`.`;
+  if (c.expiresAt && Date.parse(c.expiresAt) - Date.now() <= EXPIRY_WARN_MS) return `full-access credential expires at ${c.expiresAt}; after that Workers start in approval-required. Run \`0xagent t3 login\`.`;
+  return null;
 }
 
 // Provider names in 0xagent config → T3 provider instance ids.
@@ -50,13 +65,16 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
   let credential: any = null;
   let client: any = null;
 
+  // Read every time: the watcher outlives a sign-in and an expiry.
   async function cred(): Promise<any> {
-    credential ??= await cli.pickCredential({ env: opts.env ?? process.env });
+    const next = await cli.pickCredential({ env: opts.env ?? process.env });
+    if (credential && (credential.ceiling !== next.ceiling || credential.expiresAt !== next.expiresAt)) client = null;
+    credential = next;
     return credential;
   }
   async function mcp(): Promise<any> {
-    if (client) return client;
     const c = await cred();
+    if (client) return client;
     client = createClient({ url, getToken: (o: unknown) => c.getToken(o) });
     return client;
   }
@@ -87,7 +105,7 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
       const clientRequestId = `0xagent-${createHash("sha256").update(requestKey).digest("hex").slice(0, 32)}`;
       const r = await call("t3_thread_launch", { projectId, title, runtimeMode, message: prompt, clientRequestId, modelSelection: { instanceId: t3Provider(provider), model } });
       if (!r?.threadId) throw new Error(`t3 did not return a thread for ${title}`);
-      return { runtime: "t3", threadId: r.threadId, projectId, link: r.link ?? null };
+      return { runtime: "t3", threadId: r.threadId, projectId, link: r.link ?? null, runtimeMode };
     },
 
     async send(h, text, delivery) {
@@ -105,6 +123,20 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
     async status(h) {
       const t = (await read(h.threadId))?.thread;
       return { state: t3State(t?.status, Number(t?.pendingRequestCount) || 0), link: t?.link ?? null };
+    },
+
+    async credential() {
+      const c = await cred();
+      return { ceiling: c.ceiling, expiresAt: c.expiresAt ?? null, warning: credentialWarning(c) };
+    },
+
+    // T3 lists questions but not approvals: a pending request that is not in the list is a permission prompt.
+    async inputKind(h) {
+      const ids = (await call("t3_pending_request", { action: "list", threadId: h.threadId }))?.requestIds;
+      if (!Array.isArray(ids)) return null;
+      if (ids.length) return "user_input";
+      // Read after the list: one answered in between is no longer counted.
+      return Number((await read(h.threadId))?.thread?.pendingRequestCount) > 0 ? "permission" : null;
     },
 
     // Events for these threads only: settled, needs-input, input-resolved. Falls back to reading

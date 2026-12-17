@@ -8,6 +8,7 @@ import { stateDir } from "./config.ts";
 import type { ModelClass, Runtime, Tier } from "./config.ts";
 import { appendJsonl, readJson, readJsonl, withLock, writeJson } from "./fsx.ts";
 import type { Layer } from "./templates.ts";
+import type { InputKind } from "./runtime.ts";
 
 export const now = (): string => new Date().toISOString();
 
@@ -70,8 +71,8 @@ export interface Run {
   budget?: number; // a sub-lead: how many Workers it may start
   team?: boolean; // a Team member: may message its peers in the task (§3.3)
   workspace?: string; // workspace key (one per task)
-  handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null };
-  inputWait?: { since: string; told?: string }; // while needs-input: when the wait began, and when Olaf heard of it
+  handle?: { runtime: string; threadId: string; projectId?: string; link?: string | null; runtimeMode?: string };
+  inputWait?: { since: string; told?: string; kind?: InputKind }; // while needs-input: since when, on what, and when Olaf heard of it
   result?: string;
   verdict?: "pass" | "fail"; // a verifier's or reviewer's call
   resting?: string; // a Team member that ended its turn to wait for a peer; a message or the peer's end wakes it
@@ -119,7 +120,7 @@ export function setRunState(repo: string, id: string, state: RunState, extra: Pa
 }
 
 // Stamps a wait on the run as it is on disk now; a listed copy may be stale. Null when it no longer waits.
-export function stampWait(repo: string, id: string, stamp: { told?: string } = {}): Run | null {
+export function stampWait(repo: string, id: string, stamp: { told?: string; kind?: InputKind } = {}): Run | null {
   return withRunLock(repo, id, () => {
     const run = getRun(repo, id);
     // A run file from before the stamp: `updated` is the latest the wait can have begun.

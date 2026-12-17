@@ -331,8 +331,12 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "status") {
     const task = flag(a, "task");
     const runs = listRuns(repo).filter((r) => (!task || r.taskRef === task) && (bool(a, "all") || !TERMINAL.includes(r.state) || Date.now() - Date.parse(r.updated) < 86400000));
-    if (json) out(runs, true);
-    else for (const r of runs) console.log(`${"  ".repeat(r.depth - 1)}${r.id} ${r.role.padEnd(10)} ${r.state.padEnd(11)} ${r.taskRef ?? ""} ${r.stamp.model}${r.handle?.link ? ` ${r.handle.link}` : ""}`);
+    const credential = (await ctx().runtime.credential?.().catch(() => null)) ?? null;
+    if (json) { out({ credential, runs }, true); return 0; }
+    if (credential) console.log(`t3 sign-in: ${credential.ceiling}${credential.expiresAt ? `, expires ${credential.expiresAt}` : ""}`);
+    if (credential?.warning) console.log(`warning: ${credential.warning}`);
+    const on = { permission: " [T3 permission prompt]", user_input: " [question]" };
+    for (const r of runs) console.log(`${"  ".repeat(r.depth - 1)}${r.id} ${r.role.padEnd(10)} ${r.state.padEnd(11)} ${r.taskRef ?? ""} ${r.stamp.model}${r.inputWait?.kind ? on[r.inputWait.kind] : ""}${r.handle?.link ? ` ${r.handle.link}` : ""}`);
     return 0;
   }
 

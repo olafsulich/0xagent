@@ -1,8 +1,9 @@
 # Surface full-access warnings and classify T3 permission-prompt stalls
 
-Status: draft
+Status: active
 Created: 2026-12-17
 Updated: 2026-12-17
+Owner: 0xagent:r20261217234511075fl5a
 
 ## Problem
 On headless T3 runs (e.g. `ai-course` `tasks/0106`, run `r20261217194100649kupy`), missing `~/.local/state/0xagent-t3/full-access.json` causes `pickCredential()` (`src/t3/cli.mjs`) to silently fall back to `approval-required`. Under `approval-required` (Claude Code `permissionMode: "default"`), sensitive-path reads like `~/.claude/projects/.../tool-results/...` override worktree `.claude/settings.local.json` allowlists and `PreToolUse` hooks, deadlocking the run on a T3 permission prompt. `0xagent` currently ignores `pickCredential().warning` and only posts a generic `needs-input` stall alert after 15 minutes (`STALL_MS`).

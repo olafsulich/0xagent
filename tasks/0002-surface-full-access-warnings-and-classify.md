@@ -26,3 +26,7 @@ On headless T3 runs (e.g. `ai-course` `tasks/0106`, run `r20261217194100649kupy`
 - Unit tests for credential ceiling/expiry/warning surfacing and inbox deduplication.
 - Unit tests for permission-prompt classification (`pendingRequestCount > 0` + empty `t3_pending_request list`) vs regular `user_input`, faster alert threshold, and deduplication.
 - All tests green and `0xagent template lint` clean.
+
+## Notes
+
+PR https://github.com/olafsulich/0xagent/pull/6 (tier extends: New user-visible behaviour (status output, inbox warnings, faster stall alerts) and a changed status --json shape on existing runtime/watcher code; reversible, no data or external contract change.).

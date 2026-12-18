@@ -1,8 +1,8 @@
 # Surface full-access warnings and classify T3 permission-prompt stalls
 
-Status: active
+Status: done
 Created: 2026-12-17
-Updated: 2026-12-17
+Updated: 2026-12-18
 Owner: 0xagent:r20261217234511075fl5a
 
 ## Problem
@@ -30,3 +30,9 @@ On headless T3 runs (e.g. `ai-course` `tasks/0106`, run `r20261217194100649kupy`
 ## Notes
 
 PR https://github.com/olafsulich/0xagent/pull/6 (tier extends: New user-visible behaviour (status output, inbox warnings, faster stall alerts) and a changed status --json shape on existing runtime/watcher code; reversible, no data or external contract change.).
+
+## Result
+
+PR #6 merged
+
+PR: https://github.com/olafsulich/0xagent/pull/6

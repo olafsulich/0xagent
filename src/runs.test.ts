@@ -9,6 +9,7 @@ import { handle } from "./hook.ts";
 import { claimed, claimsOverlap, finish, globToRegExp, spawn, stop, sweep, watchOnce } from "./runs.ts";
 import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
+import { createT3Runtime } from "./runtime.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
 import { getRun, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
@@ -669,4 +670,126 @@ test("AC-T3: a run stopped while another run's stall is checked is not written b
   };
   await tick();
   assert.equal(getRun(repo, other.id).state, "stopped");
+});
+
+// The real T3 classification over an injected MCP call: ids is what `t3_pending_request list` returns.
+async function t3Waits(t: TestContext) {
+  const s = await waiting(t);
+  const t3 = { ids: [] as string[] | null, count: 1, lists: 0 };
+  const call = async (name: string): Promise<any> => {
+    if (name !== "t3_pending_request") return { thread: { status: "waiting", pendingRequestCount: t3.count } };
+    t3.lists++;
+    if (!t3.ids) throw new Error("t3 tool t3_pending_request failed");
+    return { requestIds: t3.ids };
+  };
+  s.f.rt.inputKind = createT3Runtime({ call, cli: { pickCredential: async () => ({ ceiling: "approval-required", expiresAt: null, warning: null }) } }).inputKind;
+  s.b.handle!.runtimeMode = "approval-required";
+  saveRun(s.repo, s.b);
+  const stalls = () => readEvents(s.repo).filter((e) => e.type === "stall");
+  return { ...s, t3, stalls };
+}
+
+test("a permission prompt is told after 2 minutes, once per wait, with the sign-in hint", async (t) => {
+  const { repo, f, b, thread, tick, door, stalls } = await t3Waits(t);
+  f.emit("needs-input", thread);
+  await tick();
+  assert.equal(getRun(repo, b.id).inputWait?.kind, "permission");
+  await tick(2);
+  assert.equal(door().length, 0, "not yet over 2 minutes");
+  await tick(1);
+  for (let i = 0; i < 4; i++) await tick(5);
+  await tick(1, { cursor: null, reconciled: false }); // a restarted watcher
+  assert.equal(door().length, 1);
+  assert.match(door()[0].text, new RegExp(`the builder ${b.id} has been stopped at a T3 permission prompt for 3 minutes\\..*approval-required: run \`0xagent t3 login\`.*Thread: t3://${thread}`));
+  assert.deepEqual(stalls().map((e) => e.data?.kind), ["permission"]);
+  assert.equal(readEvents(repo).filter((e) => e.type === "run.permission-prompt").length, 1);
+
+  f.emit("input-resolved", thread);
+  await tick();
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(3);
+  assert.equal(door().length, 2, "the next wait is its own incident");
+});
+
+test("a question, and a wait that cannot be classified, keep the 15-minute limit", async (t) => {
+  for (const [ids, kind] of [[["req-1"], "user_input"], [null, undefined]] as const) {
+    const { repo, f, b, thread, tick, door, t3 } = await t3Waits(t);
+    t3.ids = ids && [...ids];
+    f.emit("needs-input", thread);
+    await tick();
+    assert.equal(getRun(repo, b.id).inputWait?.kind, kind);
+    await tick(14);
+    assert.equal(door().length, 0);
+    await tick(2);
+    assert.equal(door().length, 1);
+    assert.match(door()[0].text, /has been waiting for input for 16 minutes/);
+    assert.doesNotMatch(door()[0].text, /permission|t3 login/);
+    assert.equal(readEvents(repo).filter((e) => e.type === "run.permission-prompt").length, 0);
+    t.mock.timers.reset();
+  }
+});
+
+test("a list call that fails once is asked again, and the prompt is told late rather than never", async (t) => {
+  const { f, thread, tick, door, t3 } = await t3Waits(t);
+  t3.ids = null;
+  f.emit("needs-input", thread);
+  await tick();
+  await tick(5);
+  assert.equal(door().length, 0);
+  t3.ids = [];
+  await tick(1);
+  assert.equal(door().length, 1);
+  assert.match(door()[0].text, /T3 permission prompt for 6 minutes/);
+});
+
+test("status names what a run waits on and shows the sign-in; --json carries both", async (t) => {
+  const { repo, f, thread, tick } = await t3Waits(t);
+  f.emit("needs-input", thread);
+  await tick();
+  const credential = { ceiling: "approval-required" as const, expiresAt: null, warning: "no full-access credential. Run `0xagent t3 login`." };
+  f.rt.credential = async () => credential;
+  useRuntime(f.rt);
+  const log = console.log;
+  const lines: string[] = [];
+  console.log = (s: string) => { lines.push(s); };
+  try {
+    await cli(["status", "--cwd", repo]);
+    const human = lines.splice(0).join("\n");
+    assert.match(human, /t3 sign-in: approval-required\nwarning: no full-access credential\. Run `0xagent t3 login`\./);
+    assert.match(human, /needs-input .*\[T3 permission prompt\]/);
+    await cli(["status", "--json", "--cwd", repo]);
+    const j = JSON.parse(lines.join("\n"));
+    assert.deepEqual(j.credential, credential);
+    assert.equal(j.runs.find((r: any) => r.state === "needs-input").inputWait.kind, "permission");
+  } finally { console.log = log; useRuntime(null); }
+});
+
+test("a sign-in warning is one inbox item and one event per condition, across ticks and watcher restarts", async () => {
+  const { f, ctx, repo } = await setup();
+  noteDoor(repo, { kind: "t3", threadId: "front" });
+  let warning: string | null = "no full-access credential";
+  let expiresAt: string | null = null;
+  f.rt.credential = async () => ({ ceiling: expiresAt ? "full-access" : "approval-required", expiresAt, warning });
+  const tick = (reconciled = true) => watchOnce(ctx, { cursor: null, reconciled }, 1);
+  const told = () => inbox(repo).filter((i) => /T3 sign-in/.test(i.text));
+  await tick();
+  await tick();
+  await tick(false);
+  assert.equal(told().length, 1);
+  assert.equal(told()[0].kind, "tell");
+  assert.equal(f.sent.filter((m) => m.threadId === "front").length, 1);
+
+  [warning, expiresAt] = ["expires at 2027-01-01", "2027-01-01T00:00:00.000Z"];
+  await tick();
+  await tick();
+  assert.equal(told().length, 2);
+  warning = null; // signed in again
+  await tick();
+  assert.equal(told().length, 2);
+  [warning, expiresAt] = ["no full-access credential", null]; // and later it is gone again
+  await tick();
+  await tick();
+  assert.equal(told().length, 3);
+  assert.equal(readEvents(repo).filter((e) => e.type === "credential.warning").length, 3);
 });

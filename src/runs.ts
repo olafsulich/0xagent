@@ -10,7 +10,7 @@ import type { Config, ModelClass, Runtime as RuntimeName } from "./config.ts";
 import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { availableMb, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
-import type { Runtime, SessionEvent } from "./runtime.ts";
+import type { InputKind, Runtime, SessionEvent } from "./runtime.ts";
 import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
@@ -18,7 +18,7 @@ import { getWorkspace, removeWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
 import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
 import { taskSource } from "./tasks.ts";
-import { deliver, stall } from "./delivery.ts";
+import { deliver, stall, warnCredential } from "./delivery.ts";
 import { swarmTick } from "./swarm.ts";
 
 export interface Ctx {
@@ -392,8 +392,26 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   await wakePeers(ctx, r);
 }
 
-// A run that has waited for input this long is a stall: Olaf hears of it once per wait.
+// A run that has waited for input this long is a stall: Olaf hears of it once per wait. A permission
+// prompt comes sooner: a headless run cannot get past it on its own.
 export const STALL_MS = 15 * 60 * 1000;
+export const PROMPT_STALL_MS = 2 * 60 * 1000;
+
+// What the wait is on, kept on the run for `status`. Null when the runtime cannot tell right now.
+async function classifyWait(ctx: Ctx, r: Run, was: InputKind | undefined): Promise<InputKind | null> {
+  const kind = (await ctx.runtime.inputKind?.(r.handle!).catch(() => null)) ?? null;
+  if (kind && kind !== was && stampWait(ctx.main, r.id, { kind }) && kind === "permission") emit(ctx.main, { type: "run.permission-prompt", runId: r.id, taskRef: r.taskRef, data: { runtimeMode: r.handle!.runtimeMode } });
+  return kind;
+}
+
+async function stallText(ctx: Ctx, r: Run, kind: InputKind | null, minutes: number, link: string | null | undefined): Promise<string> {
+  const who = `${r.taskRef ?? r.id}: the ${r.role} ${r.id}`;
+  const thread = link ? ` Thread: ${link}` : "";
+  if (kind !== "permission") return `${who} has been waiting for input for ${minutes} minutes.${thread}`;
+  const mode = r.handle!.runtimeMode ?? (await ctx.runtime.credential?.().catch(() => null))?.ceiling;
+  const hint = mode === "approval-required" ? ` It runs in approval-required: run \`${command(ctx)} t3 login\`, then stop it and start it again.` : "";
+  return `${who} has been stopped at a T3 permission prompt for ${minutes} minutes. Approve it in T3 Code.${hint}${thread}`;
+}
 
 async function checkStalls(ctx: Ctx): Promise<void> {
   const { main } = ctx;
@@ -401,7 +419,8 @@ async function checkStalls(ctx: Ctx): Promise<void> {
     const wait = r.inputWait ?? stampWait(main, r.id)?.inputWait;
     if (!wait) continue; // it ended since it was listed
     const waited = Date.now() - Date.parse(wait.since);
-    if (!wait.told && waited <= STALL_MS) continue;
+    const kind = wait.told ? null : await classifyWait(ctx, r, wait.kind);
+    if (!wait.told && waited <= (kind === "permission" ? PROMPT_STALL_MS : STALL_MS)) continue;
     // input-resolved can be missed, also after the alert: only a session that still waits is a stall.
     // An unreadable one counts, and leaves a told wait as it is.
     const s = await ctx.runtime.status(r.handle!).catch(() => null);
@@ -414,7 +433,8 @@ async function checkStalls(ctx: Ctx): Promise<void> {
     const cur = stampWait(main, r.id, { told: now() }); // before sending: never twice
     if (!cur) continue; // it finished while the status was read
     const link = s?.link ?? cur.handle?.link;
-    await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text: `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting for input for ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}` }, { since: wait.since });
+    const text = await stallText(ctx, cur, kind, Math.floor(waited / 60000), link);
+    await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text }, { since: wait.since, ...(kind ? { kind } : {}) });
   }
 }
 
@@ -422,6 +442,8 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
   const { main } = ctx;
   const active = (): Run[] => listRuns(main).filter((r) => live(r) && r.handle && r.state !== "queued");
   const byThread = (id: string): Run | undefined => active().find((r) => r.handle?.threadId === id);
+
+  await warnCredential(main, ctx.runtime).catch(() => {});
 
   // On the first tick, catch up on sessions that settled while nothing was watching.
   if (!w.reconciled) {

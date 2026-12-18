@@ -1,6 +1,8 @@
 import "./testkit.ts";
 import { strict as assert } from "node:assert";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { scratchRepo } from "./testkit.ts";
 import { runtimeFor, t3State } from "./runtime.ts";
@@ -201,4 +203,51 @@ test("t3: the events of one poll come back in the order they happened, not group
   const rt = createT3Runtime({ poll: async (name) => ({ events: feed[name] ?? [], cursor: "c" }) });
   const { events } = await rt.events(["x"], null, 1);
   assert.deepEqual(events.map((e) => e.name), ["input-resolved", "needs-input", "settled"]);
+});
+
+test("t3: the sign-in is full-access with its expiry, warns within 5 days, and says how to sign in when missing or expired", async () => {
+  const { createT3Runtime, EXPIRY_WARN_MS } = await import("./runtime.ts");
+  const { writeFullAccess } = await import("./t3/cli.mjs");
+  const env = { HOME: mkdtempSync(join(tmpdir(), "0xa-home-")) };
+  const modes: string[] = [];
+  const call = async (_name: string, args: any) => { modes.push(args.runtimeMode); return { threadId: "x" }; };
+  const rt = createT3Runtime({ env, call }); // one runtime throughout, as a watcher holds it
+  const sign = (ms: number): string => { const expiresAt = new Date(Date.now() + ms).toISOString(); writeFullAccess({ token: "secret-token", expiresAt }, env); return expiresAt; };
+  const start = () => rt.start({ projectId: "p", title: "t", provider: "claude", model: "m", prompt: "go", requestKey: "r" });
+
+  const missing = await rt.credential!();
+  assert.deepEqual([missing.ceiling, missing.expiresAt], ["approval-required", null]);
+  assert.match(missing.warning!, /no full-access credential.*0xagent t3 login/);
+  assert.equal((await start()).runtimeMode, "approval-required");
+
+  const far = sign(EXPIRY_WARN_MS + 60_000);
+  assert.deepEqual(await rt.credential!(), { ceiling: "full-access", expiresAt: far, warning: null });
+  assert.equal((await start()).runtimeMode, "full-access");
+  assert.deepEqual(modes, ["approval-required", "full-access"]);
+
+  const near = sign(EXPIRY_WARN_MS - 60_000);
+  const soon = await rt.credential!();
+  assert.equal(soon.ceiling, "full-access");
+  assert.ok(soon.warning!.includes(near) && soon.warning!.includes("0xagent t3 login"));
+  assert.ok(!JSON.stringify(soon).includes("secret-token"));
+
+  const past = sign(-60_000);
+  const expired = await rt.credential!();
+  assert.equal(expired.ceiling, "approval-required");
+  assert.match(expired.warning!, new RegExp(`expired at ${past}.*0xagent t3 login`));
+});
+
+test("t3: a pending request that is not in the question list is a permission prompt", async () => {
+  const { createT3Runtime } = await import("./runtime.ts");
+  const kind = async (list: unknown, pendingRequestCount: number) => {
+    const asked: any[] = [];
+    const call = async (name: string, args: any) => { asked.push([name, args]); return name === "t3_pending_request" ? list : { thread: { pendingRequestCount } }; };
+    const got = await createT3Runtime({ call }).inputKind!({ runtime: "t3", threadId: "x" });
+    assert.deepEqual(asked[0], ["t3_pending_request", { action: "list", threadId: "x" }]);
+    return got;
+  };
+  assert.equal(await kind({ requestIds: [] }, 1), "permission");
+  assert.equal(await kind({ requestIds: ["q"] }, 1), "user_input");
+  assert.equal(await kind({ requestIds: [] }, 0), null);
+  assert.equal(await kind("unexpected", 1), null);
 });

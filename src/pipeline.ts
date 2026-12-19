@@ -19,6 +19,7 @@ import type { Runtime } from "./runtime.ts";
 
 const deliver = (main: string, runtime: Runtime, kind: "tell" | "digest", taskRef: string, text: string) => push(main, runtime, { kind, taskRef, text });
 import { defaultBranch, taskSource } from "./tasks.ts";
+import type { TaskSource } from "./tasks.ts";
 import { getWorkspace, listWorkspaces, removeWorkspace } from "./workspace.ts";
 import type { Workspace } from "./workspace.ts";
 
@@ -49,8 +50,18 @@ const savePr = (main: string, key: string, pr: PrRecord): void => writeJson(prFi
 
 const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
+// The PR's diff starts at the merge base with the default branch. Not at ws.base: once main is merged
+// into the task branch, that would count main's files as the task's own.
+function diffBase(ws: Workspace): string {
+  const name = defaultBranch(ws.worktree);
+  for (const ref of [`origin/${name}`, name]) {
+    try { git(ws.worktree, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]); return ref; } catch { /* no such ref */ }
+  }
+  return ws.base;
+}
+
 export function changedFiles(ws: Workspace): string[] {
-  return git(ws.worktree, ["diff", "--name-only", `${ws.base}...HEAD`]).split("\n").filter(Boolean);
+  return git(ws.worktree, ["diff", "--name-only", `${diffBase(ws)}...HEAD`]).split("\n").filter(Boolean);
 }
 
 // The path floor is computed by code from the diff: one file under a one-way-door rule makes the PR one.
@@ -94,7 +105,9 @@ function report(main: string, ws: Workspace, lead: Run, body: string, tier: Tier
   ].join("\n");
 }
 
-export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title: string; body: string; tier: Tier; why: string; result?: string }): Promise<PrRecord> {
+type PrAsk = { title: string; body: string; tier: Tier; why: string; result?: string };
+
+export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: PrAsk): Promise<PrRecord> {
   const { main, cfg } = ctx;
   const lead = getRun(main, leadId);
   if (!loadTemplate(main, lead.template).can.includes("pr")) throw new Error(`a ${lead.role} cannot open PRs`);
@@ -103,6 +116,27 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   if (!ws) throw new Error(`run ${leadId} has no workspace`);
   if (!TIERS.includes(o.tier)) throw new Error(`--tier must be one of ${TIERS.join(", ")}`);
   const src = taskSource(main, cfg.project).pick(ws.taskRef); // the branch-mode extras are this task's source's
+  // Nothing else commits to the branch from here until its push is over.
+  const release = src.holdBranch?.(ws.taskRef);
+  let sent: ReturnType<typeof pushPr>;
+  try { sent = pushPr(ctx, forge, src, ws, lead, o); }
+  finally { release?.(); } // may commit queued notes, so pushPr has read the head already
+  const { tier, floor, why, head, pr } = sent;
+  const prev = getPr(main, ws.key);
+  const forgeFails = prev?.number === pr.number ? prev.forgeFails : undefined; // still the same incident
+  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor, why, opened: prev?.opened ?? now(), pushed: now(), head, leadId, notes: prev?.notes ?? {}, reviews: prev?.reviews ?? [], forgeFails };
+  savePr(main, ws.key, rec);
+  emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor, head } });
+  if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
+  const rule = cfg.project.merge[tier];
+  if (needsReview(tier, rule)) await startReview(ctx, ws, rec);
+  else if (rule === "human") await tellOnce(ctx, ws, rec, `ready:${head}`, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
+  return rec;
+}
+
+// Bring the branch up to date, check it, push it and open the PR.
+function pushPr(ctx: Ctx, forge: Forge, src: TaskSource, ws: Workspace, lead: Run, o: PrAsk) {
+  const { main, cfg } = ctx;
   if (src.needsResult) {
     if (!o.result?.trim()) throw new Error("this project's PR carries the task's done state: pass --result-file with one row per acceptance id (e.g. `AC-T1 · pass · <test or evidence>`) and a `Not run:` line");
     const behind = src.syncBranch?.(ws.taskRef, `origin/${defaultBranch(main)}`) ?? null;
@@ -121,17 +155,7 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   forge.push(ws.worktree, ws.branch);
   const base = defaultBranch(main);
   const pr = forge.openPr({ worktree: ws.worktree, branch: ws.branch, base, title: o.title, body: report(main, ws, lead, o.body, tier, why, floor.hits) });
-  const prev = getPr(main, ws.key);
-  const head = git(ws.worktree, ["rev-parse", "HEAD"]);
-  const forgeFails = prev?.number === pr.number ? prev.forgeFails : undefined; // still the same incident
-  const rec: PrRecord = { number: pr.number, url: pr.url, tier, floor: floor.tier, why, opened: prev?.opened ?? now(), pushed: now(), head, leadId, notes: prev?.notes ?? {}, reviews: prev?.reviews ?? [], forgeFails };
-  savePr(main, ws.key, rec);
-  emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor: floor.tier, head } });
-  if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
-  const rule = cfg.project.merge[tier];
-  if (needsReview(tier, rule)) await startReview(ctx, ws, rec);
-  else if (rule === "human") await tellOnce(ctx, ws, rec, `ready:${head}`, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
-  return rec;
+  return { tier, floor: floor.tier, why, pr, head: git(ws.worktree, ["rev-parse", "HEAD"]) };
 }
 
 // ---- review on the PR (§5 step 6) ----
@@ -139,12 +163,15 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
 const live = (r: Run): boolean => !TERMINAL.includes(r.state);
 const short = (sha?: string): string => (sha ?? "?").slice(0, 7);
 
+// The note keys under which Olaf got a page about the PR that carries the lead's summary.
+const paged = (pr: PrRecord): boolean => Object.keys(pr.notes).some((k) => /^(ready|review-failed|outside-claims):/.test(k));
+
 // A lead's outcome while its PR is open waits for the pipeline's page about that PR, so Olaf gets one
 // message per task: "held" (it opens the page), "late" (the page went out: a digest line), or null.
 export function holdLeadSummary(main: string, workspace: string | undefined, text: string): "held" | "late" | null {
   const pr = workspace ? getPr(main, workspace) : null;
   if (!pr || pr.closed) return null;
-  if (Object.keys(pr.notes).some((k) => k.startsWith("ready:") || k.startsWith("review-failed:"))) return "late";
+  if (paged(pr)) return "late";
   pr.notes.leadSummary = text;
   pr.notes.leadSummaryAt = now();
   savePr(main, workspace!, pr);
@@ -195,7 +222,7 @@ export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promis
   const round = verdicts.length + 1;
   const handoff = [
     `Review PR #${pr.number} (${pr.url}) for task ${ws.taskRef}, tier ${pr.tier}, at head ${pr.head}. Round ${round} of ${MAX_REVIEWS}.`,
-    `The change is \`git diff ${ws.base}...${pr.head}\` in your worktree. Read the task file, AGENTS.md, the ADRs and principles it points to, and the PR body (\`gh pr view ${pr.number}\`).`,
+    `The change is \`git diff ${diffBase(ws)}...${pr.head}\` in your worktree. Read the task file, AGENTS.md, the ADRs and principles it points to, and the PR body (\`gh pr view ${pr.number}\`).`,
     last ? `Round ${round - 1} said ${runOf(last).verdict} at ${short(last.sha)}: ${runOf(last).result ?? "no result file"}. Check that its blocking findings are fixed; raise new ones only for proven breaks.` : "",
     `Finish with \`--verdict pass\` or \`--verdict fail\`. Start the result with \`PASS ${short(pr.head)}\` or \`FAIL ${short(pr.head)}\`, then the findings, each marked blocking or not. 0xagent posts your result on the PR; do not comment yourself.`,
   ].filter(Boolean).join("\n\n");
@@ -269,7 +296,7 @@ async function closeTask(ctx: Ctx, ws: Workspace, pr: PrRecord, status: "done" |
   savePr(main, ws.key, { ...pr, closed: now() });
   emit(main, { type: status === "done" ? "task.done" : "task.failed", taskRef: ws.taskRef, data: { pr: pr.url, summary } });
   // A lead summary still held (no page went out, e.g. an auto-merge) is the task's one outcome message.
-  const held = pr.notes.leadSummary && !Object.keys(pr.notes).some((k) => k.startsWith("ready:") || k.startsWith("review-failed:"));
+  const held = pr.notes.leadSummary && !paged(pr);
   // A merged task needs nothing from Olaf: digest, unless the decision model says it matters. A failed one wakes him.
   if (held) await deliver(main, ctx.runtime, status === "done" ? "digest" : "tell", ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}\n${leadSummary(main, ws, pr)}`);
   else if (route !== "log") await deliver(main, ctx.runtime, route, ws.taskRef, `${ws.taskRef} ${status}: ${summary} ${pr.url}`);
@@ -325,7 +352,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
     const claims = [...allClaims(main, ws), ...(cfg.project.tasks.source === "files" && cfg.project.tasks.writes === "branch" ? [`${cfg.project.tasks.dir}/**`] : [])];
     const outside = s.files.filter((f) => !claimed(claims, f));
-    if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); await deliver(main, ctx.runtime, "tell", ws.taskRef, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
+    if (outside.length) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} touches files outside the builders' claims (${outside.slice(0, 5).join(", ")}), so it needs Olaf's merge.`); await tellOnce(ctx, ws, pr, `outside-claims:${head}`, `PR for ${ws.taskRef} changed files outside its claims; it needs your merge: ${pr.url}`); continue; }
     try {
       forge.merge(forgeCwd(main, ws), pr.number);
       pr.notes.auto = `merged ${now()}: ${v.why}${needsReview(pr.tier, rule) ? `, review passed at ${short(head)}` : ""}, CI ${s.ci}`;

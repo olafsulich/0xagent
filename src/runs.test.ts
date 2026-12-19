@@ -858,7 +858,7 @@ test("a command that ends without waking its session is nudged after a minute; a
 });
 
 test("a turn end whose session status cannot be read fails nothing", async (t) => {
-  const { repo, f, b, thread, tick } = await waiting(t);
+  const { repo, f, b, thread, tick, door } = await waiting(t);
   f.settle(thread);
   await tick(); // nudged
   f.settle(thread);
@@ -866,6 +866,10 @@ test("a turn end whose session status cannot be read fails nothing", async (t) =
   f.rt.status = async () => { throw new Error("T3 is down"); };
   await tick();
   assert.equal(getRun(repo, b.id).state, "working");
+  await tick(46); // and one that stays unreadable is not left unheard
+  await tick(5);
+  assert.equal(door().length, 1);
+  assert.match(door()[0].text, /ended its turn and its session has not been readable for 46 minutes/);
   f.rt.status = status;
   await tick(); // readable again: settled, nothing awaited
   await tick(2);

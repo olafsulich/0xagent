@@ -479,15 +479,16 @@ async function checkHeld(ctx: Ctx): Promise<void> {
   for (const r of listRuns(main).filter((r) => r.state === "working" && r.held && r.handle)) {
     const s = await ctx.runtime.status(r.handle!).catch(() => null);
     const cur = getRun(main, r.id); // it may have changed while the status was read
-    if (!s || cur.state !== "working" || !cur.held) continue;
-    if (s.state === "needs-input") setRunState(main, r.id, "needs-input", {}, "working"); // checkStalls takes it from here
-    else if (s.backgroundAwaited) {
+    if (cur.state !== "working" || !cur.held) continue;
+    if (s?.state === "needs-input") setRunState(main, r.id, "needs-input", {}, "working"); // checkStalls takes it from here
+    else if (!s || s.backgroundAwaited) {
       const waited = Date.now() - Date.parse(cur.held.since);
       const due = !cur.held.told && waited > BACKGROUND_STALL_MS;
       patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: undefined, ...(due ? { told: now() } : {}) } })); // before sending: never twice
       if (!due) continue;
-      const link = s.link ?? cur.handle?.link;
-      const text = `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting on a background command for ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}`;
+      const link = s?.link ?? cur.handle?.link;
+      const what = s ? "has been waiting on a background command for" : "ended its turn and its session has not been readable for";
+      const text = `${r.taskRef ?? r.id}: the ${r.role} ${r.id} ${what} ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}`;
       await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text }, { since: cur.held.since, kind: "background" });
     } else if (s.state === "working") patchRun(main, r.id, () => ({ held: undefined }));
     else if (!cur.held.idle) patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: now() } }));

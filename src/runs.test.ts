@@ -20,6 +20,8 @@ function fakeRuntime() {
   const started: { title: string; provider: string; model: string; prompt: string }[] = [];
   const archived: string[] = [];
   const states: Record<string, string> = {};
+  const awaited: Record<string, number> = {}; // background commands T3 says the thread awaits
+  const stops: string[] = [];
   let pending: SessionEvent[] = [];
   let n = 0;
   const rt: Runtime = {
@@ -28,14 +30,14 @@ function fakeRuntime() {
     async openWorkspace() { return { projectId: "p1" }; },
     async start(o) { started.push(o); const threadId = `t${++n}`; states[threadId] = "working"; return { runtime: "t3", threadId, projectId: o.projectId, link: `t3://${threadId}` }; },
     async send(h, text, delivery) { sent.push({ threadId: h.threadId, text, delivery }); return { delivered: true }; },
-    async status(h: Handle) { return { state: (states[h.threadId] ?? "working") as any, link: null }; },
+    async status(h: Handle) { return { state: (states[h.threadId] ?? "working") as any, link: null, backgroundAwaited: awaited[h.threadId] ?? 0 }; },
     async events(ids, cursor) { const out = pending.filter((e) => ids.includes(e.threadId)); pending = []; return { events: out, cursor }; },
-    async stop(h) { states[h.threadId] = "stopped"; },
+    async stop(h) { stops.push(h.threadId); states[h.threadId] = "stopped"; },
     async archive(h) { archived.push(h.threadId); },
   };
   const settle = (threadId: string, outcome = "completed"): void => { states[threadId] = "settled"; pending.push({ name: "settled", threadId, outcome, at: "" }); };
   const emit = (name: SessionEvent["name"], threadId: string): void => { states[threadId] = name === "needs-input" ? "needs-input" : "working"; pending.push({ name, threadId, at: "" }); };
-  return { rt, sent, started, archived, states, settle, emit };
+  return { rt, sent, started, archived, states, awaited, stops, settle, emit };
 }
 
 async function setup(memMb = 8000) {
@@ -792,4 +794,195 @@ test("a sign-in warning is one inbox item and one event per condition, across ti
   await tick();
   assert.equal(told().length, 3);
   assert.equal(readEvents(repo).filter((e) => e.type === "credential.warning").length, 3);
+});
+
+test("a run whose session awaits a background command rests; once the command ends, a turn without finish is nudged, then failed", async (t) => {
+  const { repo, f, b, thread, tick, toRun } = await waiting(t);
+  const nudges = () => toRun().filter((m) => /not finished/.test(m.text)).length;
+  const turnEnds = async (): Promise<void> => { f.settle(thread); await tick(); };
+  await turnEnds(); // nothing awaited yet
+  assert.equal(nudges(), 1);
+  f.awaited[thread] = 1; // "waiting on the pre-push gate"
+  await turnEnds();
+  await turnEnds();
+  assert.equal(getRun(repo, b.id).state, "working");
+  assert.equal(nudges(), 1);
+
+  f.awaited[thread] = 0; // the gate reported, the session woke and ended its turn again
+  await turnEnds();
+  assert.equal(getRun(repo, b.id).state, "working", "a fresh nudge after the wait");
+  assert.equal(nudges(), 2);
+  await turnEnds();
+  assert.equal(getRun(repo, b.id).state, "failed");
+});
+
+test("a background command awaited for over 45 minutes is one stall", async (t) => {
+  const { repo, f, b, thread, tick, door } = await waiting(t);
+  f.awaited[thread] = 1;
+  f.settle(thread);
+  await tick();
+  await tick(44);
+  assert.equal(door().length, 0);
+  await tick(2);
+  await tick(10);
+  await tick(1, { cursor: null, reconciled: false }); // a restarted watcher
+  assert.equal(door().length, 1);
+  assert.match(door()[0].text, new RegExp(`the builder ${b.id} has been waiting on a background command for 46 minutes`));
+  assert.equal(getRun(repo, b.id).state, "working");
+  assert.equal(readEvents(repo).filter((e) => e.type === "stall").length, 1);
+});
+
+test("a command that ends without waking its session is nudged after a minute; a session that woke is left alone", async (t) => {
+  const { repo, f, b, thread, tick, toRun } = await waiting(t);
+  const nudges = () => toRun().filter((m) => /not finished/.test(m.text)).length;
+  f.awaited[thread] = 1;
+  f.settle(thread);
+  await tick();
+
+  f.awaited[thread] = 0;
+  f.states[thread] = "working"; // T3 started the next turn
+  await tick(5);
+  assert.equal(nudges(), 0);
+
+  f.awaited[thread] = 1;
+  f.settle(thread);
+  await tick();
+  f.awaited[thread] = 0; // ended, and no new turn or event follows
+  await tick(0, { cursor: null, reconciled: false }); // a restarted watcher waits out the minute too
+  assert.equal(nudges(), 0, "T3 may still be about to wake it");
+  await tick(2);
+  assert.equal(nudges(), 1);
+  assert.equal(getRun(repo, b.id).state, "working");
+  await tick(5);
+  assert.equal(nudges(), 1);
+});
+
+test("a turn end whose session status cannot be read fails nothing", async (t) => {
+  const { repo, f, b, thread, tick } = await waiting(t);
+  f.settle(thread);
+  await tick(); // nudged
+  f.settle(thread);
+  const status = f.rt.status;
+  f.rt.status = async () => { throw new Error("T3 is down"); };
+  await tick();
+  assert.equal(getRun(repo, b.id).state, "working");
+  f.rt.status = status;
+  await tick(); // readable again: settled, nothing awaited
+  await tick(2);
+  assert.equal(getRun(repo, b.id).state, "failed");
+});
+
+test("a held run whose session stops at a prompt is reported like any wait for input", async (t) => {
+  const { repo, f, b, thread, tick, door } = await waiting(t);
+  f.awaited[thread] = 1;
+  f.settle(thread);
+  await tick();
+  f.awaited[thread] = 0;
+  f.states[thread] = "needs-input"; // woken into a question, and the event was missed
+  await tick(1);
+  assert.equal(getRun(repo, b.id).state, "needs-input");
+  await tick(16);
+  assert.equal(door().length, 1);
+});
+
+test("team: a member that awaits a background command still hears its peer end, and does not count as resting", async () => {
+  const { ctx, lead, f } = await setup();
+  const by = { kind: "run" as const, name: lead.id };
+  const a = await spawn(ctx, { template: "builder", handoff: "api", parentId: lead.id, claims: ["src/api/**"], team: true, startedBy: by });
+  const b = await spawn(ctx, { template: "builder", handoff: "web", parentId: lead.id, claims: ["src/web/**"], team: true, startedBy: by });
+  const w = { cursor: null, reconciled: true };
+  const sentTo = (r: typeof a): string[] => f.sent.filter((s) => s.threadId === r.handle!.threadId).map((s) => s.text);
+  f.awaited[a.handle!.threadId] = 1;
+  f.settle(a.handle!.threadId);
+  await watchOnce(ctx, w, 1);
+  f.settle(b.handle!.threadId);
+  await watchOnce(ctx, w, 1);
+  assert.equal(sentTo(b).length, 0, "a will wake on its own, so b may wait for it");
+  await finish(ctx, b.id, "done", "web built");
+  assert.match(sentTo(a).at(-1)!, /Your Team peer .* is done/);
+});
+
+test("T3: status counts the awaited background tasks; stop reaches an idle thread that still has background work", async () => {
+  let tasks: unknown[] = [];
+  const calls: any[] = [];
+  const call = async (name: string, args: any): Promise<any> => {
+    if (name === "t3_thread_read") return { thread: { status: "completed", pendingBackgroundTasks: tasks } };
+    calls.push([name, args]);
+    return {};
+  };
+  const rt = createT3Runtime({ call });
+  const h = { runtime: "t3", threadId: "t1" };
+  assert.equal((await rt.status(h)).backgroundAwaited, 0);
+  await rt.stop(h);
+  assert.equal(calls.length, 0, "idle with nothing pending");
+  tasks = [{ taskId: "a", kind: "command", awaited: true }, { taskId: "b", kind: "command" }];
+  assert.equal((await rt.status(h)).backgroundAwaited, 1);
+  await rt.stop(h);
+  assert.deepEqual(calls, [["t3_thread_interrupt", { threadId: "t1", stop: true }]]);
+});
+
+test("a run 0xagent marks failed has its session stopped", async () => {
+  const { ctx, f, lead } = await setup();
+  const by = { kind: "run" as const, name: lead.id };
+  const silent = await spawn(ctx, { template: "researcher", handoff: "x", parentId: lead.id, startedBy: by });
+  const broken = await spawn(ctx, { template: "researcher", handoff: "y", parentId: lead.id, startedBy: by });
+  const w = { cursor: null, reconciled: true };
+  for (let i = 0; i < 2; i++) { f.settle(silent.handle!.threadId); await watchOnce(ctx, w, 1); }
+  f.settle(broken.handle!.threadId, "failed");
+  f.states[broken.handle!.threadId] = "error";
+  await watchOnce(ctx, w, 1);
+  assert.deepEqual([silent, broken].map((r) => getRun(ctx.main, r.id).state), ["failed", "failed"]);
+  assert.deepEqual(f.stops, [silent.handle!.threadId, broken.handle!.threadId]);
+});
+
+test("cli: stop reaches an ended run whose session works again, also below a stopped lead", async () => {
+  const { repo, f, ctx, lead } = await setup();
+  const by = { kind: "run" as const, name: lead.id };
+  const a = await spawn(ctx, { template: "researcher", handoff: "x", parentId: lead.id, startedBy: by });
+  const b = await spawn(ctx, { template: "researcher", handoff: "y", parentId: lead.id, startedBy: by });
+  await finish(ctx, a.id, "failed", "gave up");
+  await finish(ctx, b.id, "done", "found it");
+  f.states[a.handle!.threadId] = "settled";
+  f.states[b.handle!.threadId] = "settled";
+  useRuntime(f.rt);
+  try {
+    assert.match((await captured(["stop", a.id, "--cwd", repo])).out, /nothing to stop/);
+    f.states[a.handle!.threadId] = "working"; // T3 resumed it
+    assert.match((await captured(["stop", a.id, "--cwd", repo])).out, new RegExp(`${a.id} stopped`));
+    assert.deepEqual(f.stops, [a.handle!.threadId]);
+    assert.equal(getRun(repo, a.id).state, "failed", "its recorded end stands");
+    f.awaited[b.handle!.threadId] = 1; // idle, and a command will wake it
+    await stop(ctx, lead.id, "test");
+    assert.deepEqual(f.stops.slice(1).sort(), [b.handle!.threadId, lead.handle!.threadId].sort());
+  } finally {
+    useRuntime(null);
+  }
+});
+
+test("a late finish from a failed lead leaves the newer lead, its Workers and the task alone", async () => {
+  const { repo, f, ctx, ws, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  for (let i = 0; i < 2; i++) { f.settle(lead.handle!.threadId); await watchOnce(ctx, w, 1); }
+  assert.equal(getRun(repo, lead.id).state, "failed");
+  const next = await spawn(ctx, { template: "lead", handoff: "again", taskRef: "tasks/0001", workspace: ws.key, startedBy: { kind: "cli", name: "test" } });
+  const worker = await spawn(ctx, { template: "builder", handoff: "x", parentId: next.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: next.id } });
+  const task = readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8");
+
+  await finish(ctx, lead.id, "failed", "the gate never reported");
+  assert.equal(getRun(repo, lead.id).state, "failed");
+  assert.deepEqual([next, worker].map((r) => getRun(repo, r.id).state), ["working", "working"]);
+  assert.equal(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), task);
+  assert.equal(readEvents(repo).filter((e) => e.type === "task.failed").length, 0);
+  assert.ok(existsSync(ws.worktree));
+});
+
+test("a late finish from a failed lead does not overturn what a newer lead finished", async () => {
+  const { repo, f, ctx, ws, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  for (let i = 0; i < 2; i++) { f.settle(lead.handle!.threadId); await watchOnce(ctx, w, 1); }
+  const next = await spawn(ctx, { template: "lead", handoff: "again", taskRef: "tasks/0001", workspace: ws.key, startedBy: { kind: "cli", name: "test" } });
+  await finish(ctx, next.id, "done", "planned it");
+  await finish(ctx, lead.id, "failed", "gave up");
+  assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: done/);
+  assert.equal(readEvents(repo).filter((e) => e.type === "task.failed").length, 0);
 });

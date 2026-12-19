@@ -11,7 +11,7 @@ import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { availableMb, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
 import type { InputKind, Runtime, SessionEvent } from "./runtime.ts";
-import { emit, getRun, listAsks, listRuns, newId, now, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
+import { emit, getRun, listAsks, listRuns, newId, now, patchRun, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace, removeWorkspace } from "./workspace.ts";
@@ -262,7 +262,16 @@ export async function finish(ctx: Ctx, runId: string, status: "done" | "failed",
 // task source hears the outcome; a done task's worktree goes, a failed one stays for Olaf to read.
 async function endTaskWithoutPr(ctx: Ctx, run: Run, status: "done" | "failed", summary: string): Promise<void> {
   const { main, cfg } = ctx;
-  for (const r of listRuns(main).filter((r) => r.workspace === run.workspace && live(r) && r.id !== run.id)) await stop(ctx, r.id, `the task's ${run.role} finished`);
+  const others = listRuns(main).filter((r) => r.workspace === run.workspace && r.id !== run.id);
+  // A lead 0xagent gave up on can still finish after another has taken the task over. The task, its
+  // worktree and its runs are then the newer lead's: only what this one started is stopped.
+  const newer = others.find((r) => r.depth === 1 && (live(r) || (r.handle && r.created > run.created)));
+  if (newer) {
+    for (const c of others.filter((r) => r.parentId === run.id)) await stop(ctx, c.id, `its ${run.role} finished`);
+    emit(main, { type: "task.end-skipped", runId: run.id, taskRef: run.taskRef, data: { status, newer: newer.id } });
+    return;
+  }
+  for (const r of others.filter(live)) await stop(ctx, r.id, `the task's ${run.role} finished`);
   try { taskSource(main, cfg.project).finish(run.taskRef!, { status, summary: summary.slice(0, 2000) }); }
   catch (e) { emit(main, { type: "task.finish-failed", taskRef: run.taskRef, data: { error: (e as Error).message } }); }
   emit(main, { type: status === "done" ? "task.done" : "task.failed", runId: run.id, taskRef: run.taskRef, data: { summary: summary.slice(0, 300), pr: null } });
@@ -278,7 +287,7 @@ const teamPeers = (main: string, run: Run): Run[] => (run.team ? listRuns(main).
 
 // A Team member that rests while it waits for a peer hears when that peer ends.
 async function wakePeers(ctx: Ctx, run: Run): Promise<void> {
-  for (const p of teamPeers(ctx.main, run).filter((r) => r.resting && r.handle)) {
+  for (const p of teamPeers(ctx.main, run).filter((r) => (r.resting || r.held) && r.handle)) {
     saveRun(ctx.main, { ...p, resting: undefined, nudged: false });
     await ctx.runtime.send(p.handle!, `[0xagent] Your Team peer ${run.id} (${run.claims.join(", ") || run.role}) is ${run.state}. Result: ${run.result ?? "none"}\nGo on with your part, then run \`${command(ctx)} finish\`.`, "queue").catch(() => null);
   }
@@ -300,13 +309,27 @@ async function report(ctx: Ctx, run: Run, summary: string): Promise<void> {
   if (!r.delivered) emit(main, { type: "report.undelivered", runId: parent.id, data: { child: run.id, error: r.error } });
 }
 
+// Interrupts a run's session: an ended run must not go on changing its worktree.
+async function halt(ctx: Ctx, run: Run): Promise<boolean> {
+  if (!run.handle) return false;
+  try { await ctx.runtime.stop(run.handle); return true; }
+  catch (e) { emit(ctx.main, { type: "run.stop-failed", runId: run.id, taskRef: run.taskRef, data: { error: (e as Error).message } }); return false; }
+}
+
+// Also reaches runs that have ended while their session goes on (T3 resumes it); their end stands.
 export async function stop(ctx: Ctx, runId: string, reason: string): Promise<Run[]> {
   const { main } = ctx;
   const stopped: Run[] = [];
-  for (const child of listRuns(main).filter((r) => r.parentId === runId && live(r))) stopped.push(...(await stop(ctx, child.id, `parent ${runId} stopped`)));
+  for (const child of listRuns(main).filter((r) => r.parentId === runId)) stopped.push(...(await stop(ctx, child.id, `parent ${runId} stopped`)));
   const run = getRun(main, runId);
-  if (!live(run)) return stopped;
-  if (run.handle) await ctx.runtime.stop(run.handle).catch(() => {});
+  if (!live(run)) {
+    if (!run.handle) return stopped;
+    const s = await ctx.runtime.status(run.handle).catch(() => null);
+    if (s && s.state !== "working" && s.state !== "needs-input" && !s.backgroundAwaited) return stopped;
+    if (await halt(ctx, run)) { freeResources(ctx, [run]); stopped.push(run); }
+    return stopped;
+  }
+  await halt(ctx, run);
   freeResources(ctx, [run]);
   writeFileSync(join(runDir(main, runId), "result.md"), `stopped: ${reason}\n`);
   const ended = setRunState(main, runId, "stopped", { result: join(runDir(main, runId), "result.md") });
@@ -345,7 +368,7 @@ export async function sweep(ctx: Ctx): Promise<{ runs: number; killed: number }>
 // ---- watch ----
 
 export const NUDGE = (cmd: string): string =>
-  `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn.`;
+  `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn. If you are waiting on a background command, register it as awaited (T3: t3_background_wait) and end your turn.`;
 
 export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?: number; openPrs?: number }
 
@@ -357,19 +380,24 @@ const endWait = (main: string, id: string): Run => setRunState(main, id, "workin
 async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined): Promise<void> {
   const { main } = ctx;
   if (!live(run) || !run.handle) return;
+  const session = await ctx.runtime.status(run.handle).catch(() => null);
+  run = getRun(main, run.id);
+  if (!live(run)) return; // it finished while the status was read
   // A turn that ended waits for no input, even when input-resolved never came.
-  if (run.state === "needs-input") {
-    const s = await ctx.runtime.status(run.handle).catch(() => null);
-    run = s && s.state !== "needs-input" ? endWait(main, run.id) : getRun(main, run.id);
-    if (!live(run)) return; // it finished while the status was read
+  if (run.state === "needs-input" && session && session.state !== "needs-input") run = endWait(main, run.id);
+  // Not judged now: the session awaits a background command, or it works again (an interrupted turn is
+  // often restarted at once), or it cannot be read and failing it could kill what it waits for.
+  const awaited = Boolean(session?.backgroundAwaited);
+  if (!session || awaited || session.state === "working" || session.state === "needs-input") {
+    if (awaited && !run.held) emit(main, { type: "run.awaiting-background", runId: run.id, taskRef: run.taskRef });
+    // A real wait earns a fresh nudge after it.
+    patchRun(main, run.id, (r) => ({ held: { ...r.held, since: r.held?.since ?? now(), idle: undefined }, ...(awaited ? { resting: undefined, nudged: false } : {}) }));
+    return;
   }
+  if (run.held) run = patchRun(main, run.id, () => ({ held: undefined }));
   if (outcome === "failed" || outcome === "interrupted") {
-    // An interrupted turn is often restarted at once (a steer, a restart): only a session that stays
-    // down has ended.
-    const now = await ctx.runtime.status(run.handle).catch(() => null);
-    if (now && (now.state === "working" || now.state === "needs-input")) return;
-    if (!live(getRun(main, run.id))) return; // it finished while the status was read
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
+    await halt(ctx, r);
     await report(ctx, r, `The session ${outcome} before the run finished.`);
     await wakePeers(ctx, r);
     return;
@@ -388,6 +416,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
     return;
   }
   const r = setRunState(main, run.id, "failed", { result: "ended without finish" });
+  await halt(ctx, r);
   await report(ctx, r, "The session ended twice without `finish`; 0xagent marked it failed.");
   await wakePeers(ctx, r);
 }
@@ -438,6 +467,35 @@ async function checkStalls(ctx: Ctx): Promise<void> {
   }
 }
 
+// A pre-push gate takes about 18 minutes. 45 leaves room for a slow or repeated one; a command awaited
+// longer than that, counted from when the run came to rest, has probably hung.
+export const BACKGROUND_STALL_MS = 45 * 60 * 1000;
+// Between a command's end and the turn T3 starts for it, the session reads as idle with nothing awaited.
+const WAKE_GRACE_MS = 60 * 1000;
+
+// Runs that onSettled did not judge. No further event may come for them, so they are read every tick.
+async function checkHeld(ctx: Ctx): Promise<void> {
+  const { main } = ctx;
+  for (const r of listRuns(main).filter((r) => r.state === "working" && r.held && r.handle)) {
+    const s = await ctx.runtime.status(r.handle!).catch(() => null);
+    const cur = getRun(main, r.id); // it may have changed while the status was read
+    if (cur.state !== "working" || !cur.held) continue;
+    if (s?.state === "needs-input") setRunState(main, r.id, "needs-input", {}, "working"); // checkStalls takes it from here
+    else if (!s || s.backgroundAwaited) {
+      const waited = Date.now() - Date.parse(cur.held.since);
+      const due = !cur.held.told && waited > BACKGROUND_STALL_MS;
+      patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: undefined, ...(due ? { told: now() } : {}) } })); // before sending: never twice
+      if (!due) continue;
+      const link = s?.link ?? cur.handle?.link;
+      const what = s ? "has been waiting on a background command for" : "ended its turn and its session has not been readable for";
+      const text = `${r.taskRef ?? r.id}: the ${r.role} ${r.id} ${what} ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}`;
+      await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text }, { since: cur.held.since, kind: "background" });
+    } else if (s.state === "working") patchRun(main, r.id, () => ({ held: undefined }));
+    else if (!cur.held.idle) patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: now() } }));
+    else if (Date.now() - Date.parse(cur.held.idle) >= WAKE_GRACE_MS) await onSettled(ctx, cur, OUTCOME[s.state]);
+  }
+}
+
 export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Promise<{ live: number; queued: number }> {
   const { main } = ctx;
   const active = (): Run[] => listRuns(main).filter((r) => live(r) && r.handle && r.state !== "queued");
@@ -454,7 +512,7 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
       if (!s || !live(cur)) continue;
       if (s.state === "needs-input") setRunState(main, r.id, "needs-input");
       else if (s.state === "working") endWait(main, r.id);
-      else await onSettled(ctx, cur, OUTCOME[s.state]);
+      else if (!cur.held) await onSettled(ctx, cur, OUTCOME[s.state]); // checkHeld judges a held run
     }
   }
 
@@ -473,6 +531,7 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
   }
 
   await checkStalls(ctx); // after the events, so a turn they settle is not handled twice
+  await checkHeld(ctx);
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);

@@ -1,7 +1,8 @@
 import "./testkit.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { appendToSection, LocalTasks, setHeader } from "./tasks.ts";
 import { git, scratchRepo, TASK } from "./testkit.ts";
 import { saveRun } from "./store.ts";
 import { parseOrigin } from "./cli.ts";
+import { createT3Runtime } from "./runtime.ts";
 
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const cli = (cwd: string, ...args: string[]): string => execFileSync(process.execPath, [CLI, ...args], { cwd, encoding: "utf8", env: process.env });
@@ -131,4 +133,174 @@ test("main mode: create makes the tasks folder when the repo has none", () => {
   const t = new LocalTasks(repo, "tasks");
   assert.equal(t.create({ title: "First", body: "b" }), "tasks/0001");
   assert.match(git(repo, "log", "--format=%s", "-1"), /0001 draft/);
+});
+
+const tmp = (name: string): string => mkdtempSync(join(tmpdir(), `0xa-${name}-`));
+const until = async (ok: () => boolean): Promise<void> => {
+  for (let i = 0; !ok(); i++) { assert.ok(i < 1200, "timed out waiting"); await new Promise((r) => setTimeout(r, 25)); }
+};
+
+// A branch-mode task with its worktree, and a real `git push` held open by a pre-push gate that
+// refuses, as ai-course's does, when HEAD moved while it ran.
+async function branchTask() {
+  const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+  const { getWorkspace, openWorkspace, workspaceKey } = await import("./workspace.ts");
+  const ws = await openWorkspace(repo, "tasks/0001", "quiz", null);
+  const t = new LocalTasks(repo, "tasks", { writes: "branch", worktreeOf: (ref) => getWorkspace(repo, workspaceKey(ref))?.worktree ?? null });
+  return { repo, ws, t };
+}
+
+async function gatedPush(repo: string, worktree: string) {
+  const dir = tmp("gate");
+  const hook = join(dir, "pre-push");
+  writeFileSync(hook, `#!/bin/sh\nbefore=$(git rev-parse HEAD)\ntouch '${dir}/started'\nn=0\nwhile [ ! -f '${dir}/release' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\n[ "$(git rev-parse HEAD)" = "$before" ] || { echo 'HEAD moved under the gate' >&2; exit 1; }\n`);
+  chmodSync(hook, 0o755);
+  git(dir, "init", "--quiet", "--bare", "remote.git");
+  git(repo, "remote", "add", "origin", join(dir, "remote.git"));
+  git(repo, "config", "core.hooksPath", dir);
+  const push = spawn("git", ["push", "--quiet", "origin", "HEAD:refs/heads/task"], { cwd: worktree, stdio: ["ignore", "ignore", "pipe"] });
+  let err = "";
+  push.stderr.on("data", (d) => { err += d; });
+  const done = new Promise<{ code: number | null; err: string }>((resolve) => push.on("close", (code) => resolve({ code, err })));
+  await until(() => existsSync(join(dir, "started")));
+  return { end: () => { writeFileSync(join(dir, "release"), ""); return done; } };
+}
+
+test("branch mode: a note arriving while the task's push gate runs waits in the outbox, so HEAD does not move under it", async () => {
+  const { repo, ws, t } = await branchTask();
+  const head = git(ws.worktree, "rev-parse", "HEAD");
+  const push = await gatedPush(repo, ws.worktree);
+  t.comment("tasks/0001", "A (q1, t3): first");
+  t.start("tasks/0001", "r2");
+  assert.equal(git(ws.worktree, "rev-parse", "HEAD"), head);
+  assert.equal(git(ws.worktree, "status", "--porcelain"), "");
+  assert.equal(t.pending().length, 2);
+  assert.match(t.pending()[0].why, /push is running/);
+  assert.equal(t.flush().applied, 0, "still pushing");
+  assert.deepEqual(await push.end(), { code: 0, err: "" });
+  assert.deepEqual(t.flush(), { applied: 2, waiting: 0 });
+  assert.match(readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8"), /Status: active[\s\S]*A \(q1, t3\): first/);
+  assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: ready/, "main is untouched");
+  assert.equal(t.pending().length, 0);
+});
+
+test("branch mode: a later note does not overtake a queued one, and another task's push blocks nothing", async () => {
+  const { repo, ws, t } = await branchTask();
+  writeFileSync(join(repo, "tasks/0002-other.md"), TASK);
+  git(repo, "add", "-A");
+  git(repo, "commit", "--quiet", "-m", "0002");
+  const { openWorkspace } = await import("./workspace.ts");
+  const other = await openWorkspace(repo, "tasks/0002", "other", null);
+  const push = await gatedPush(repo, ws.worktree);
+  t.comment("tasks/0001", "note one");
+  t.comment("tasks/0002", "elsewhere");
+  assert.match(readFileSync(join(other.worktree, "tasks/0002-other.md"), "utf8"), /elsewhere/);
+  await push.end();
+  t.comment("tasks/0001", "note two"); // nothing flushed yet
+  assert.match(readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8"), /note one\nnote two/);
+  assert.equal(t.pending().length, 0);
+});
+
+// A `t3` on PATH keeping its projects in a file. `slow` adds the project and then fails, as a
+// `t3 project add` that timed out does.
+async function withT3(fn: (t3: { projects: () => string[]; slow: (on: boolean) => void }) => Promise<void>): Promise<void> {
+  const dir = tmp("t3");
+  const list = join(dir, "projects");
+  writeFileSync(list, "");
+  writeFileSync(join(dir, "t3"), `#!/bin/sh
+list='${list}'
+if [ "$2" = add ]; then
+  if grep -qxF "$3" "$list"; then echo "ProjectAlreadyExistsError: $3" >&2; exit 1; fi
+  echo "$3" >> "$list"
+  if [ -f '${dir}/slow' ]; then echo timeout >&2; exit 1; fi
+  echo "Added project p1 (x) at $3."
+elif [ "$2" = remove ]; then
+  grep -qxF "$3" "$list" || { echo 'no such project' >&2; exit 1; }
+  grep -vxF "$3" "$list" > "$list.tmp"; mv "$list.tmp" "$list"
+fi
+`);
+  chmodSync(join(dir, "t3"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    await fn({
+      projects: () => readFileSync(list, "utf8").split("\n").filter(Boolean),
+      slow: (on) => { if (on) writeFileSync(join(dir, "slow"), ""); else rmSync(join(dir, "slow"), { force: true }); },
+    });
+  } finally { process.env.PATH = path; }
+}
+
+test("a `t3 project add` that fails leaves no worktree, branch or project, and the next start works", () => withT3(async (t3) => {
+  const repo = scratchRepo();
+  const { getWorkspace, openWorkspace } = await import("./workspace.ts");
+  const rt = createT3Runtime();
+  t3.slow(true);
+  await assert.rejects(openWorkspace(repo, "tasks/0001", "quiz", rt), /project add failed/);
+  assert.equal(existsSync(join(repo, ".0xagent/worktrees/tasks-0001")), false);
+  assert.equal(git(repo, "branch", "--list", "0xagent/*"), "");
+  assert.deepEqual(t3.projects(), []);
+  assert.equal(getWorkspace(repo, "tasks-0001"), null);
+  t3.slow(false);
+  assert.equal((await openWorkspace(repo, "tasks/0001", "quiz", rt)).projectId, "p1");
+  assert.equal(t3.projects().length, 1);
+}));
+
+test("a start reuses the worktree and replaces the T3 project an earlier failed start left behind", () => withT3(async (t3) => {
+  const repo = scratchRepo();
+  const { openWorkspace } = await import("./workspace.ts");
+  const rt = createT3Runtime();
+  // What a failed start used to leave: the worktree on its branch and the project, but no record.
+  const worktree = join(repo, ".0xagent/worktrees/tasks-0001");
+  git(repo, "worktree", "add", "--quiet", "-b", "0xagent/tasks-0001-quiz", worktree);
+  await rt.openWorkspace({ worktree, title: "left over" });
+  writeFileSync(join(repo, "new.txt"), "main moved on\n");
+  git(repo, "add", "-A");
+  git(repo, "commit", "--quiet", "-m", "newer");
+  const ws = await openWorkspace(repo, "tasks/0001", "quiz", rt);
+  assert.equal(ws.worktree, worktree);
+  assert.equal(ws.projectId, "p1");
+  assert.equal(t3.projects().length, 1);
+  assert.equal(git(worktree, "rev-parse", "HEAD"), git(repo, "rev-parse", "HEAD"), "an untouched leftover moves to the fresh base");
+}));
+
+test("a failed start keeps a branch that has commits", () => withT3(async (t3) => {
+  const repo = scratchRepo();
+  const { openWorkspace, removeWorkspace } = await import("./workspace.ts");
+  const rt = createT3Runtime();
+  const first = await openWorkspace(repo, "tasks/0001", "quiz", rt);
+  writeFileSync(join(first.worktree, "work.txt"), "work\n");
+  git(first.worktree, "add", "-A");
+  git(first.worktree, "commit", "--quiet", "-m", "work");
+  const tip = git(first.worktree, "rev-parse", "HEAD");
+  removeWorkspace(repo, first, () => []);
+  t3.slow(true);
+  await assert.rejects(openWorkspace(repo, "tasks/0001", "quiz", rt), /project add failed/);
+  assert.equal(git(repo, "rev-parse", first.branch), tip);
+}));
+
+test("two drafts filed at once get two numbers, also when the lock is taken over as stale", () => {
+  for (const writes of ["main", "branch"] as const) {
+    const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+    const t = new LocalTasks(repo, "tasks", { writes });
+    let second = "";
+    const first = t.create({
+      title: "Same idea",
+      // Runs while the first create is half way: it looks stuck, so the second takes its lock over.
+      get body() {
+        const old = new Date(Date.now() - 120000);
+        utimesSync(join(repo, ".0xagent/locks/main"), old, old);
+        second = t.create({ title: "Same idea", body: "from the second planner" });
+        return "from the first planner";
+      },
+    });
+    assert.deepEqual([first, second], ["tasks/0002", "tasks/0003"], writes);
+    assert.match(t.get(first).body, /from the first planner/);
+    assert.match(t.get(second).body, /from the second planner/);
+  }
+});
+
+test("create skips numbers taken by task files written in a task worktree", async () => {
+  const { ws, t } = await branchTask();
+  writeFileSync(join(ws.worktree, "tasks/0002-written-by-a-planner.md"), TASK);
+  assert.equal(t.create({ title: "Next", body: "b" }), "tasks/0003");
 });

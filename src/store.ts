@@ -76,6 +76,9 @@ export interface Run {
   result?: string;
   verdict?: "pass" | "fail"; // a verifier's or reviewer's call
   resting?: string; // a Team member that ended its turn to wait for a peer; a message or the peer's end wakes it
+  // A turn ended and the run is not judged yet: its session awaits a background command (or could not be
+  // read). The watcher looks again each tick. idle: since when nothing is awaited but no turn has started.
+  held?: { since: string; idle?: string; told?: string };
   nudged?: boolean; // reminded once to run `finish` after ending a turn without it
   swept?: string; // when its resources were freed and its session archived
   created: string;
@@ -116,6 +119,14 @@ export function setRunState(repo: string, id: string, state: RunState, extra: Pa
     saveRun(repo, run);
     emit(repo, { type: `run.${state}`, runId: id, taskRef: run.taskRef });
     return run;
+  });
+}
+
+// Changes fields of a live run as it is on disk now; an end written meanwhile stands.
+export function patchRun(repo: string, id: string, patch: (run: Run) => Partial<Run>): Run {
+  return withRunLock(repo, id, () => {
+    const run = getRun(repo, id);
+    return TERMINAL.includes(run.state) ? run : saveRun(repo, { ...run, ...patch(run) });
   });
 }
 

@@ -25,14 +25,15 @@ const need = (p: Json, k: string): string => {
   if (typeof v !== "string" || !v.trim()) throw new Error(`${k} is required`);
   return v;
 };
-const startFlags = (p: Json): string[] => [...opt("note", p.note), ...opt("door", p.door), ...opt("origin", p.origin)];
+const startFlags = (p: Json): string[] => [...opt("note", p.note), ...opt("door", p.door), ...opt("origin", p.origin), ...opt("lane", p.lane)];
+const LANE = str("light: one fast agent for a docs-only, status or copy task whose Paths are all light paths; full (default): lead, builders, verifier");
 const JSON_OUT = { json: boolean("full JSON instead of the short text") };
 
 export const TOOLS: Tool[] = [
   {
     name: "task_new",
     description: "Start a task from a task ref (tasks/0062) or from the text of an idea; text files a draft first, then its lead starts.",
-    inputSchema: schema({ text: str("the idea: intent, scope, how we know it works"), ref: str("an existing task ref instead of text"), title: str("title for a new draft"), note: str("context Olaf added"), door: str("the door that gets this task's asks and outcomes (a Grok Bot bot name)"), origin: str("schedule:<name> or event:<name> when Olaf did not start it") }),
+    inputSchema: schema({ text: str("the idea: intent, scope, how we know it works"), ref: str("an existing task ref instead of text"), title: str("title for a new draft"), note: str("context Olaf added"), door: str("the door that gets this task's asks and outcomes (a Grok Bot bot name)"), origin: str("schedule:<name> or event:<name> when Olaf did not start it"), lane: LANE }),
     args: (p) => {
       const what = typeof p.ref === "string" && p.ref ? p.ref : need(p, "text");
       return ["task", "new", ...opt("title", p.title), ...startFlags(p), "--", what];
@@ -41,7 +42,7 @@ export const TOOLS: Tool[] = [
   {
     name: "task_start",
     description: "Start the lead of a ready task.",
-    inputSchema: schema({ ref: str("task ref, e.g. tasks/0062"), note: str("context Olaf added"), door: str("the door that gets this task's asks and outcomes"), origin: str("schedule:<name> or event:<name>") }, ["ref"]),
+    inputSchema: schema({ ref: str("task ref, e.g. tasks/0062"), note: str("context Olaf added"), door: str("the door that gets this task's asks and outcomes"), origin: str("schedule:<name> or event:<name>"), lane: LANE }, ["ref"]),
     args: (p) => ["task", "start", need(p, "ref"), ...startFlags(p)],
   },
   {

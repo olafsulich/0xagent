@@ -24,7 +24,8 @@ export interface Runtime {
   openWorkspace(opts: { worktree: string; title: string }): Promise<{ projectId: string }>;
   start(opts: { projectId: string; title: string; provider: string; model: string; prompt: string; requestKey: string }): Promise<Handle>;
   send(h: Handle, text: string, delivery: "steer" | "queue"): Promise<{ delivered: boolean; error?: string }>;
-  status(h: Handle): Promise<{ state: SessionState; link: string | null }>;
+  status(h: Handle): Promise<{ state: SessionState; link: string | null; items?: number }>; // items: how long the session has grown, when the runtime knows
+  unarchive?(h: Handle): Promise<void>; // bring an archived session back before it takes another turn
   events(threadIds: string[], cursor: unknown, timeoutMs: number): Promise<{ events: SessionEvent[]; cursor: unknown }>;
   stop(h: Handle): Promise<void>;
   archive(h: Handle): Promise<void>;
@@ -122,7 +123,8 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
 
     async status(h) {
       const t = (await read(h.threadId))?.thread;
-      return { state: t3State(t?.status, Number(t?.pendingRequestCount) || 0), link: t?.link ?? null };
+      const items = Number(t?.itemCount);
+      return { state: t3State(t?.status, Number(t?.pendingRequestCount) || 0), link: t?.link ?? null, ...(Number.isFinite(items) && t?.itemCount != null ? { items } : {}) };
     },
 
     async credential() {
@@ -178,6 +180,10 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
     async archive(h) {
       await this.stop(h);
       await call("t3_thread_organize", { threadId: h.threadId, action: "archive" });
+    },
+
+    async unarchive(h) {
+      await call("t3_thread_organize", { threadId: h.threadId, action: "unarchive" });
     },
 
     async closeWorkspace(projectId) {

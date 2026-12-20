@@ -29,7 +29,7 @@ test("audit: rounds per task, merges, and asks; findings are bullets, nits are n
   run(repo, "l1", "tasks/0001", "lead");
   run(repo, "v1", "tasks/0001", "verifier");
   run(repo, "v2", "tasks/0001", "verifier");
-  run(repo, "b1", "tasks/0001", "builder", { state: "failed" });
+  run(repo, "b1", "tasks/0001", "builder", { state: "failed", created: new Date(Date.now() - 7200000).toISOString() });
   emit(repo, { type: "pr.opened", taskRef: "tasks/0001" });
   emit(repo, { type: "pr.ci", taskRef: "tasks/0001" });
   emit(repo, { type: "merge.auto", taskRef: "tasks/0001" });
@@ -42,6 +42,11 @@ test("audit: rounds per task, merges, and asks; findings are bullets, nits are n
   assert.equal(a.failedRuns, 1);
   assert.equal(a.merge, "auto");
   assert.match(renderAudit(repo, WEEK), /1 tasks: 1 done[\s\S]*\| tasks\/0001 \|/);
+  run(repo, "b2", "tasks/0001", "builder", { created: new Date(Date.now() - 1800000).toISOString(), resumes: 2 });
+  const [b] = auditTasks(repo, WEEK);
+  assert.equal(b.respawned, 1, "a builder started after the first verifier is a fresh fix round");
+  assert.equal(b.resumed, 2);
+  assert.match(renderAudit(repo, WEEK), /Builders: 2 sessions for 1 tasks \(2\.0 per task\); fix rounds in a fresh builder: 1, resumed in the same session: 2\./);
   assert.deepEqual(findingsOf("FAIL abc1234\n- blocking: the quiz route returns the answer key to the client (apps/api/quiz.ts:12)\n- nit: rename the helper for clarity please"), [
     { text: "blocking: the quiz route returns the answer key to the client (apps/api/quiz.ts:12)", blocking: true },
     { text: "nit: rename the helper for clarity please", blocking: false },

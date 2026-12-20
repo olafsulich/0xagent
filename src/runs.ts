@@ -140,6 +140,7 @@ export interface SpawnOpts {
   budget?: number; // required for a lead under a lead (a sub-lead)
   team?: boolean; // may message the task's other Team members directly
   startedBy: Starter;
+  byKernel?: boolean; // 0xagent itself starts it under this parent (a reviewer): the parent's Can does not apply
 }
 
 export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
@@ -148,6 +149,8 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   const parent = o.parentId ? getRun(main, o.parentId) : undefined;
   if (parent) {
     if (!live(parent)) throw new Error(`run ${parent.id} is ${parent.state}; it cannot start Workers`);
+  }
+  if (parent && !o.byKernel) {
     const pt = loadTemplate(main, parent.template);
     if (!pt.can.includes("spawn")) throw new Error(`a ${pt.name} cannot start Workers`);
     const n = narrow(pt, t);
@@ -313,6 +316,45 @@ export async function stop(ctx: Ctx, runId: string, reason: string): Promise<Run
   stopped.push(ended);
   await wakePeers(ctx, ended);
   return stopped;
+}
+
+// ---- resume: a fix goes back to the Worker that made the change ----
+
+// A builder sent back for a fix keeps its session, so it starts warm instead of rereading the task.
+// Past this many fix rounds, or this long a session, a fresh Worker with a short handoff costs less.
+export const MAX_RESUMES = 3;
+export const MAX_RESUME_ITEMS = 400;
+
+export async function resume(ctx: Ctx, leadId: string, runId: string, handoff: string): Promise<Run> {
+  const { main } = ctx;
+  const lead = getRun(main, leadId);
+  const run = getRun(main, runId);
+  const fresh = `start a fresh one with \`${command(ctx)} spawn ${run.template} --claim ...\` and a handoff that carries the fix`;
+  if (run.parentId !== lead.id) throw new Error(`run ${run.id} is not your Worker; resume only your own`);
+  if (!live(lead)) throw new Error(`run ${lead.id} is ${lead.state}; it cannot resume Workers`);
+  if (live(run)) throw new Error(`run ${run.id} is still ${run.state}: send it the fix with \`${command(ctx)} message ${run.id} "<fix>"\``);
+  if (!loadTemplate(main, run.template).can.includes("write")) throw new Error(`a ${run.role} does not change files; ${fresh}`);
+  if (!run.handle) throw new Error(`run ${run.id} never had a session; ${fresh}`);
+  const rounds = run.resumes ?? 0;
+  if (rounds >= MAX_RESUMES) throw new Error(`run ${run.id} has had ${rounds} fix rounds, so its context is long; ${fresh}`);
+  for (const other of listRuns(main).filter((r) => live(r) && r.workspace === run.workspace)) {
+    const hit = run.claims.flatMap((c) => other.claims.filter((x) => claimsOverlap(c, x)));
+    if (hit.length) throw new Error(`run ${run.id}'s claims overlap ${hit.join(", ")}, now held by run ${other.id} (${other.role})`);
+  }
+  const s = await ctx.runtime.status(run.handle).catch(() => null);
+  if (!s) throw new Error(`run ${run.id}'s session cannot be read, so it may be gone; ${fresh}`);
+  if (s.state === "working" || s.state === "needs-input") throw new Error(`run ${run.id}'s session is still ${s.state}; wait for its turn to end`);
+  if ((s.items ?? 0) > MAX_RESUME_ITEMS) throw new Error(`run ${run.id}'s session has ${s.items} items, past the context limit; ${fresh}`);
+  if (run.swept) await ctx.runtime.unarchive?.(run.handle).catch(() => {});
+  const text = `[0xagent] Your lead ${lead.id} sends your change back for a fix (round ${rounds + 1}). Your claims are still ${claimsOf(run)}.\n${handoff.trim()}\nFix it, prove it with the project's tools, commit, then run \`${command(ctx)} finish\` with your result again.`;
+  const back = setRunState(main, run.id, "working", { resumes: rounds + 1, nudged: false, resting: undefined, swept: undefined, verdict: undefined });
+  const r = await ctx.runtime.send(run.handle, text, "queue");
+  if (!r.delivered) {
+    setRunState(main, run.id, run.state, { resumes: rounds, swept: run.swept }, "working");
+    throw new Error(`run ${run.id}'s session did not take the fix (${r.error ?? "not delivered"}); ${fresh}`);
+  }
+  emit(main, { type: "run.resumed", runId: run.id, taskRef: run.taskRef, data: { lead: lead.id, round: rounds + 1, items: s.items ?? null } });
+  return back;
 }
 
 // ---- resources ----

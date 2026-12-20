@@ -45,6 +45,7 @@ export interface ProjectConfig {
   forge: "github" | "none";
   tools: string[];
   risk: { oneWayDoor: string[] };
+  light: { paths: string[]; exclude: string[]; maxLines: number }; // the light lane: what a one-agent task may change (src/lane.ts)
   merge: Record<Tier, MergeRule>;
   maxDepth: number;
   push: boolean;
@@ -76,6 +77,8 @@ export const DEFAULTS: ProjectConfig = {
   forge: "github",
   tools: [],
   risk: { oneWayDoor: [] },
+  // Agent instructions and CI are prose too, but they change how the factory and the project behave.
+  light: { paths: ["**/*.md", "**/*.mdx"], exclude: ["**/AGENTS.md", "**/CLAUDE.md", "0xagent/**", ".claude/**", ".github/**"], maxLines: 200 },
   merge: { composes: "auto", extends: "human", oneWayDoor: "human" },
   maxDepth: 3,
   push: false,
@@ -112,6 +115,9 @@ export function validate(p: ProjectConfig, file: string): void {
   } else if (t.source === "linear") {
     if (typeof t.team !== "string" || !/^[A-Za-z0-9]+$/.test(t.team)) fail(`tasks.team must be a Linear team key such as ENG, not ${JSON.stringify(t.team)}`);
   } else fail(`tasks.source must be files, command, github or linear, not ${JSON.stringify(t.source)}`);
+  if (!Array.isArray(p.light.paths) || p.light.paths.some((x) => typeof x !== "string" || !x.trim())) fail("light.paths must be a list of globs");
+  if (!Array.isArray(p.light.exclude) || p.light.exclude.some((x) => typeof x !== "string" || !x.trim())) fail("light.exclude must be a list of globs");
+  if (!Number.isInteger(p.light.maxLines) || p.light.maxLines < 1) fail("light.maxLines must be a positive whole number");
   if (!Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 3) fail("maxDepth must be 1, 2 or 3");
 }
 
@@ -125,6 +131,7 @@ export function loadConfig(repo: string, source: NodeJS.ProcessEnv = process.env
     ...raw,
     merge: { ...DEFAULTS.merge, ...(raw.merge ?? {}) },
     risk: { ...DEFAULTS.risk, ...(raw.risk ?? {}) },
+    light: { ...DEFAULTS.light, ...(raw.light ?? {}) },
     models: mergeModels(DEFAULTS.models, raw.models, user.models),
   };
   validate(project, projectFile);

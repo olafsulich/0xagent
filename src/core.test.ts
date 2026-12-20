@@ -37,6 +37,12 @@ test("config: defaults, project and user layers; oneWayDoor merge can never be a
   assert.throws(() => loadConfig(bad), /always "human"/);
   const deep = scratchRepo({ "0xagent.json": '{ "maxDepth": 4 }' });
   assert.throws(() => loadConfig(deep), /maxDepth/);
+  assert.equal(cfg.project.verify, "verifier");
+  const noReview = scratchRepo({ "0xagent.json": '{ "verify": "ci-and-review" }' });
+  assert.throws(() => loadConfig(noReview), /independent review/);
+  const reviewed = scratchRepo({ "0xagent.json": '{ "verify": "ci-and-review", "merge": { "composes": "auto-after-review", "extends": "auto-after-review" } }' });
+  assert.equal(loadConfig(reviewed).project.verify, "ci-and-review");
+  assert.throws(() => loadConfig(scratchRepo({ "0xagent.json": '{ "verify": "maybe" }' })), /verify must be/);
 });
 
 test("models: parent class, then role pin, then template class, per runtime", () => {

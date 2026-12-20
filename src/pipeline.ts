@@ -315,7 +315,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };
     if (s.ci !== "red") clear("ci");
     if (s.mergeable !== false) clear("conflict");
-    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. Send the failure to the builder that owns it, then re-verify and run \`pr\` again.`); continue; }
+    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. Send the failure to the builder that owns it with \`resume <run-id>\` (its session stays warm), then re-verify and run \`pr\` again.`); continue; }
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];
     if (rule === "human" || s.ci === "pending" || s.mergeable === null) continue;

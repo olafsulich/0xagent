@@ -11,7 +11,7 @@ import type { Ask, Starter } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
 import { defaultBranch, mainWorktree, taskSource } from "./tasks.ts";
 import { execFileSync } from "node:child_process";
-import { currentRunId, ensureWatcher, finish, message, spawn, stop, sweep, watchLoop } from "./runs.ts";
+import { currentRunId, ensureWatcher, finish, message, resume, spawn, stop, sweep, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
 import { harnessFor } from "./runtimes.ts";
@@ -94,6 +94,7 @@ const USAGE = `0xagent ${toolVersion()}
   task new <ref | "free text"> [--title t] [--origin ...]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
       [--budget n: a sub-lead's Worker count] [--team: may message its Team peers]
+  resume <run-id> --handoff text|--handoff-file f   send a fix back to your Worker that ended, in its own session
   finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
   pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
                                      push and open (or update) the task's PR
@@ -280,6 +281,16 @@ export async function main(argv: string[]): Promise<number> {
     watch();
     out(json ? run : `${run.id} ${run.state}${run.state === "queued" ? " (waiting for memory)" : ""}`, json);
     return run.state === "failed" ? 1 : 0;
+  }
+
+  if (cmd === "resume") {
+    const handoffFile = flag(a, "handoff-file");
+    const handoff = handoffFile ? readFileSync(handoffFile, "utf8") : flag(a, "handoff") ?? rest.join(" ");
+    if (!sub || !handoff.trim()) throw new Error("resume needs the run id and the fix: resume <run-id> --handoff text|--handoff-file f");
+    const run = await resume(ctx(), me(), sub, handoff);
+    watch();
+    out(json ? run : `${run.id} ${run.state} (fix round ${run.resumes})`, json);
+    return 0;
   }
 
   if (cmd === "finish") {

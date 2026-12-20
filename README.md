@@ -32,6 +32,8 @@ you ─► front door ─► intake ─► [plan] ─► build ─► verify ─
 | extends | changes existing behaviour | if the agreement is incomplete | yes | you, or automatic after review (per project) |
 | one-way door | migrations, auth, payments, set by path rules | always | yes | always you |
 
+**Small tasks take the light lane:** a task that asks for it (`Lane: light`) and only touches prose files (docs, a status flip, copy) is done by one fast agent that opens the PR itself, with no builder and no verifier. CI still runs; the path floor still decides whether a reviewer runs. See [§5b](docs/design/factory.md).
+
 ## Workers and templates
 
 Every agent is a **Worker** started from a **Template**: lead, researcher, planner, builder, verifier, reviewer. A template is a short markdown file: a header that says what the Worker can and cannot do and which model class it uses (`strong`, `fast`, `independent`), and a body of a few rules. A parent can narrow its child's template at spawn, never widen it. Prompts are layered (principles, template, the project's `AGENTS.md`, the handoff), each layer has a word cap, and `0xagent template show` prints the assembled prompt.

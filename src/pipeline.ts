@@ -13,6 +13,7 @@ import type { Ctx } from "./runs.ts";
 import { emit, getRun, listRuns, now, setRunState, TERMINAL } from "./store.ts";
 import type { Run } from "./store.ts";
 import { loadTemplate } from "./templates.ts";
+import { lightDiffProblem } from "./lane.ts";
 import { deliver as push, stall } from "./delivery.ts";
 import { makePage, openAsksFor, renderPage } from "./pages.ts";
 import type { Runtime } from "./runtime.ts";
@@ -53,6 +54,11 @@ export function changedFiles(ws: Workspace): string[] {
   return git(ws.worktree, ["diff", "--name-only", `${ws.base}...HEAD`]).split("\n").filter(Boolean);
 }
 
+export function changedLines(ws: Workspace): number {
+  return git(ws.worktree, ["diff", "--numstat", `${ws.base}...HEAD`]).split("\n").filter(Boolean)
+    .reduce((n, l) => { const [a, d] = l.split("\t"); return n + (Number(a) || 0) + (Number(d) || 0); }, 0);
+}
+
 // The path floor is computed by code from the diff: one file under a one-way-door rule makes the PR one.
 export function pathFloor(oneWayDoor: string[], files: string[]): { tier: Tier; hits: string[] } {
   const hits = files.filter((f) => claimed(oneWayDoor, f));
@@ -68,6 +74,8 @@ const workers = (main: string, ws: Workspace): Run[] => listRuns(main).filter((r
 export function verdict(main: string, ws: Workspace): { pass: boolean; why: string } {
   const runs = workers(main, ws);
   const v = runs.filter((r) => r.role === "verifier" && r.state === "done").at(-1);
+  const light = runs.find((r) => r.role === "light" && r.depth === 1);
+  if (!v && light && !runs.some((r) => r.depth === 1 && r.role !== "light")) return { pass: true, why: `light lane (${light.id}): no verifier, CI is the gate` };
   if (!v) return { pass: false, why: "no verifier has finished" };
   if (v.verdict !== "pass") return { pass: false, why: `the last verifier (${v.id}) said ${v.verdict ?? "nothing"}` };
   const lastBuild = runs.filter((r) => r.role === "builder" && TERMINAL.includes(r.state)).map((r) => r.updated).sort().at(-1);
@@ -75,7 +83,7 @@ export function verdict(main: string, ws: Workspace): { pass: boolean; why: stri
   return { pass: true, why: `verifier ${v.id} passed` };
 }
 
-const allClaims = (main: string, ws: Workspace): string[] => [...new Set(workers(main, ws).filter((r) => r.role === "builder").flatMap((r) => r.claims))];
+const allClaims = (main: string, ws: Workspace): string[] => [...new Set(workers(main, ws).filter((r) => r.role === "builder" || r.role === "light").flatMap((r) => r.claims))];
 
 function report(main: string, ws: Workspace, lead: Run, body: string, tier: Tier, why: string, floorHits: string[]): string {
   const runs = workers(main, ws);
@@ -116,8 +124,15 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: { title:
   const files = changedFiles(ws);
   if (!files.length) throw new Error("the branch has no changes against its base");
   const floor = pathFloor(cfg.project.risk.oneWayDoor, files);
-  const tier = higher(o.tier, floor.tier);
-  const why = tier === o.tier ? o.why : `raised from ${o.tier} by the path floor`;
+  const light = lead.role === "light";
+  if (light) {
+    const tasks = cfg.project.tasks;
+    const problem = lightDiffProblem(cfg.project, lead.claims, files, changedLines(ws), tasks.source === "files" && tasks.writes === "branch" ? [`${tasks.dir}/**`] : []);
+    if (problem) throw new Error(`this change is not light (${problem}), so the PR was not opened. Run \`${cfg.user.command ?? "0xagent"} escalate "<why>"\` to hand the task to a full lead.`);
+  }
+  // A light run does not pick its tier: the path floor does, so a reviewer runs only on a one-way door.
+  const tier = light ? floor.tier : higher(o.tier, floor.tier);
+  const why = light ? (floor.hits.length ? "light lane raised by the path floor" : "light lane: docs-only, status or copy change") : tier === o.tier ? o.why : `raised from ${o.tier} by the path floor`;
   forge.push(ws.worktree, ws.branch);
   const base = defaultBranch(main);
   const pr = forge.openPr({ worktree: ws.worktree, branch: ws.branch, base, title: o.title, body: report(main, ws, lead, o.body, tier, why, floor.hits) });
@@ -200,7 +215,7 @@ export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promis
     `Finish with \`--verdict pass\` or \`--verdict fail\`. Start the result with \`PASS ${short(pr.head)}\` or \`FAIL ${short(pr.head)}\`, then the findings, each marked blocking or not. 0xagent posts your result on the PR; do not comment yourself.`,
   ].filter(Boolean).join("\n\n");
   try {
-    const run = await spawn(ctx, { template: "reviewer", handoff, parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+    const run = await spawn(ctx, { template: "reviewer", handoff, parentId: lead.id, byKernel: true, startedBy: { kind: "run", name: lead.id } });
     reviews.push({ runId: run.id, sha: pr.head ?? "" });
     savePr(main, ws.key, pr);
     emit(main, { type: "review.started", runId: run.id, taskRef: ws.taskRef, data: { pr: pr.url, sha: pr.head, round } });
@@ -315,7 +330,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };
     if (s.ci !== "red") clear("ci");
     if (s.mergeable !== false) clear("conflict");
-    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. Send the failure to the builder that owns it with \`resume <run-id>\` (its session stays warm), then re-verify and run \`pr\` again.`); continue; }
+    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. ${getRun(main, pr.leadId).role === "light" ? "Fix it yourself, or `escalate` if the fix is not light, then run `pr` again." : "Send the failure to the builder that owns it with `resume <run-id>` (its session stays warm), then re-verify and run `pr` again."}`); continue; }
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];
     if (rule === "human" || s.ci === "pending" || s.mergeable === null) continue;
@@ -336,6 +351,12 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     }
   }
   return open;
+}
+
+// A light run that escalates hands its open PR to the lead that takes the task over.
+export function handOverPr(main: string, key: string, leadId: string): void {
+  const pr = getPr(main, key);
+  if (pr && !pr.closed) savePr(main, key, { ...pr, leadId });
 }
 
 export const hasOpenPr = (main: string, workspace: string | undefined): boolean => {

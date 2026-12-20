@@ -140,6 +140,7 @@ export interface SpawnOpts {
   budget?: number; // required for a lead under a lead (a sub-lead)
   team?: boolean; // may message the task's other Team members directly
   startedBy: Starter;
+  byKernel?: boolean; // 0xagent itself starts it under this parent (a reviewer): the parent's Can does not apply
 }
 
 export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
@@ -148,6 +149,8 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   const parent = o.parentId ? getRun(main, o.parentId) : undefined;
   if (parent) {
     if (!live(parent)) throw new Error(`run ${parent.id} is ${parent.state}; it cannot start Workers`);
+  }
+  if (parent && !o.byKernel) {
     const pt = loadTemplate(main, parent.template);
     if (!pt.can.includes("spawn")) throw new Error(`a ${pt.name} cannot start Workers`);
     const n = narrow(pt, t);

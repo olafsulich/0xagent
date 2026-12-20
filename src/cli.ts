@@ -19,7 +19,7 @@ import type { Runtime as RuntimeImpl } from "./runtime.ts";
 import { openWorkspace } from "./workspace.ts";
 import { askText, deliver, doorFromCall, inbox, markDelivered, noteDoor } from "./delivery.ts";
 import { forgeFor } from "./forge.ts";
-import { startTask } from "./start.ts";
+import { escalate, startTask } from "./start.ts";
 import { proposeRules, renderAudit, saveAudit } from "./audit.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
 import { consultQuestion, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowReport } from "./decider.ts";
@@ -89,12 +89,13 @@ const USAGE = `0xagent ${toolVersion()}
   mcp                                the same calls as an MCP server on stdio (for T3 or Claude Code)
   t3 login [--url <t3 server>]       sign in at T3 for the 30-day full-access credential (Olaf approves in the browser)
 
-  task start <ref> [--note text] [--origin schedule:<name>|event:<name>] [--kind build|plan]
-                                     open the task's worktree and start its lead
+  task start <ref> [--note text] [--origin schedule:<name>|event:<name>] [--kind build|plan] [--lane light|full]
+                                     open the task's worktree and start its lead (or, for a light task, one light agent)
   task new <ref | "free text"> [--title t] [--origin ...]   file a draft when given text, then start it
   spawn <template> --handoff text|--handoff-file f [--claim glob]... [--class strong|fast|independent]
       [--budget n: a sub-lead's Worker count] [--team: may message its Team peers]
   resume <run-id> --handoff text|--handoff-file f   send a fix back to your Worker that ended, in its own session
+  escalate <why>                     a light run hands its task to a full lead on the same branch
   finish <result> [--failed] [--file f] [--verdict pass|fail]   end the calling run with its result
   pr --title t --body-file f --tier composes|extends|oneWayDoor --why w [--result-file f]
                                      push and open (or update) the task's PR
@@ -259,7 +260,7 @@ export async function main(argv: string[]): Promise<number> {
         ref = src.create({ title, body: `## What\n\n${text}\n\n## Done when\n\n- (the lead turns this into an agreement first)\n` });
       }
       if (callDoor) noteDoor(repo, callDoor, src.get(ref).ref);
-      const run = await startTask(ctx(), ref, { note: flag(a, "note"), origin, door: flag(a, "door"), kind: flag(a, "kind") });
+      const run = await startTask(ctx(), ref, { note: flag(a, "note"), origin, door: flag(a, "door"), kind: flag(a, "kind"), lane: flag(a, "lane") });
       watch();
       out(json ? run : `${run.id} ${run.state}${run.handle?.link ? ` ${run.handle.link}` : ""}`, json);
       return run.state === "failed" ? 1 : 0;
@@ -290,6 +291,12 @@ export async function main(argv: string[]): Promise<number> {
     const run = await resume(ctx(), me(), sub, handoff);
     watch();
     out(json ? run : `${run.id} ${run.state} (fix round ${run.resumes})`, json);
+  if (cmd === "escalate") {
+    const why = [sub, ...rest].filter(Boolean).join(" ");
+    if (!why.trim()) throw new Error("escalate needs the reason: escalate \"<why this is not light>\"");
+    const lead = await escalate(ctx(), me(), why);
+    watch();
+    out(json ? lead : `escalated: lead ${lead.id} ${lead.state} takes the task over. End your turn now.`, json);
     return 0;
   }
 

@@ -263,6 +263,15 @@ talk ─► intake ─► [plan] ─► build ─► verify ─► PR ─► [re
 7. **Merge, by policy** (§5a).
 8. **Close.** **A task is done when its PR is merged, and not before.** On the merge event the lead moves the task to done in the task source with the PR link, and ends. A closed-unmerged PR makes the task failed or dropped. Nothing keeps watching the outcome after the merge (decided 2026-12-11). **No keeper and no feature-map commit inside the job,** so a docs commit can never make a pass stale again (§2).
 
+### 5b. The light lane (2026-12-20)
+
+A docs-only change, a status flip (an ADR going Proposed → Accepted) or a copy edit does not need a lead, builders and a verifier. On the light lane one `light` Worker (class fast) makes the change and opens the PR with `pr` itself. CI still runs, the PR still merges by tier, and the path floor still sets the tier: a light run cannot choose it, so a reviewer runs only when the floor says one-way door (or the project's merge rule for composes asks for one).
+
+- **Classified conservatively, by code.** A task takes the light lane only when it asks for it (`Lane: light` in its header, or `task start --lane light`) **and** declares `Paths:` that are all light: they match `light.paths` (default `**/*.md`, `**/*.mdx`) and not `light.exclude` (default `**/AGENTS.md`, `**/CLAUDE.md`, `0xagent/**`, `.claude/**`, `.github/**`). A broad glob such as `docs/**` is not provably prose, so it is not light. No opt-in, no Paths, or one heavy path: the full lane, and the `task.lane` event says why. `--lane full` always wins.
+- **Checked again at `pr`.** The diff must stay inside light paths and the task's Paths (0xagent's own task-file writes do not count) and under `light.maxLines` (default 200) changed lines, or `pr` refuses.
+- **Escalation, not stretching.** A light run that finds code, config, a product decision or a bigger diff runs `escalate "<why>"`: it ends, and a full lead starts on the same worktree, branch and open PR.
+- The project changes `light` in `0xagent.json` (e.g. adds its copy files to `light.paths`).
+
 ### 5a. Merge policy: what can go straight to merge
 
 Yes, this is the same mechanism as "risk sets the pipeline". The tier decides three things at once: whether a plan is needed, whether a reviewer runs, and who merges.

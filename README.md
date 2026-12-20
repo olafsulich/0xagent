@@ -90,7 +90,7 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
 - **PR:**
   - The PR carries the aggregated report.
   - The tier is raised by a path floor computed from the diff.
-  - composes auto-merges after a verifier pass and green CI.
+  - composes auto-merges after a verifier pass and green CI. With `verify: ci-and-review` no verifier is needed: CI and a review passed at the PR's head are the gate, so every tier must be `auto-after-review` or `human`. A verifier that ran and failed on the current build still holds the merge.
 - **Your door:** asks and outcomes go to the door you used last (a T3 session or a webhook), and an answer goes back to the run that asked.
 
 A front-door agent starts with `0xagent guide`. `0xagent steer <run-id> "<text>"` changes a live run's course, and `0xagent capabilities` shows what the project can do right now (runtime, models, memory, tools, merge rules).

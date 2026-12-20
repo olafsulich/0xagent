@@ -31,6 +31,8 @@ export type ModelClass = "strong" | "fast" | "independent";
 export const MODEL_CLASSES: ModelClass[] = ["strong", "fast", "independent"];
 export type Tier = "composes" | "extends" | "oneWayDoor";
 export type MergeRule = "auto" | "auto-after-review" | "human";
+// verifier: a verifier run must pass before a PR merges itself. ci-and-review: no verifier; CI and an independent review at the head are the gate.
+export type Verify = "verifier" | "ci-and-review";
 
 export interface RuntimeModels { strong?: string; fast?: string; independent?: string; roles?: Record<string, string> }
 
@@ -47,6 +49,7 @@ export interface ProjectConfig {
   risk: { oneWayDoor: string[] };
   light: { paths: string[]; exclude: string[]; maxLines: number }; // the light lane: what a one-agent task may change (src/lane.ts)
   merge: Record<Tier, MergeRule>;
+  verify: Verify;
   maxDepth: number;
   push: boolean;
   minFreeMb: number; // a run starts only when this much memory is available; otherwise it queues
@@ -80,6 +83,7 @@ export const DEFAULTS: ProjectConfig = {
   // Agent instructions and CI are prose too, but they change how the factory and the project behave.
   light: { paths: ["**/*.md", "**/*.mdx"], exclude: ["**/AGENTS.md", "**/CLAUDE.md", "0xagent/**", ".claude/**", ".github/**"], maxLines: 200 },
   merge: { composes: "auto", extends: "human", oneWayDoor: "human" },
+  verify: "verifier",
   maxDepth: 3,
   push: false,
   minFreeMb: 1500,
@@ -103,6 +107,8 @@ export function validate(p: ProjectConfig, file: string): void {
   if (!["t3", "hc", "headless"].includes(p.runtime)) fail(`runtime must be t3, hc or headless, not ${JSON.stringify(p.runtime)}`);
   if (p.merge.oneWayDoor !== "human") fail("merge.oneWayDoor is always \"human\"; it cannot be automatic");
   for (const [tier, rule] of Object.entries(p.merge)) if (!["auto", "auto-after-review", "human"].includes(rule)) fail(`merge.${tier}: unknown rule ${JSON.stringify(rule)}`);
+  if (p.verify !== "verifier" && p.verify !== "ci-and-review") fail(`verify must be verifier or ci-and-review, not ${JSON.stringify(p.verify)}`);
+  if (p.verify === "ci-and-review" && Object.values(p.merge).includes("auto")) fail("verify: ci-and-review needs every merge rule to be auto-after-review or human, so no PR merges itself without an independent review");
   const t = p.tasks as { source?: string; dir?: unknown; writes?: unknown; command?: unknown; repo?: unknown; team?: unknown };
   const named = (v: unknown): boolean => typeof v === "string" && v.trim() !== "";
   if (t.source === "files") {

@@ -113,6 +113,37 @@ test("composes: PR opens with the report, auto-merges after a verifier pass and 
   assert.ok(f.archived.includes("t1"));
 });
 
+test("verify ci-and-review: a composes PR merges after green CI and a review at its head, with no verifier", async () => {
+  const { repo, ws, fg, ctx, lead } = await setup({ verify: "ci-and-review", merge: { composes: "auto-after-review", extends: "auto-after-review", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "uses what exists" });
+  fg.set({ head: pr.head });
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge"));
+  const [r] = listRuns(repo).filter((x) => x.role === "reviewer");
+  await finish(ctx, r.id, "done", "PASS", "pass");
+  await checkPrs(ctx, fg.forge);
+  assert.ok(fg.calls.includes("merge"));
+  assert.match(getPr(repo, ws.key)!.notes.auto, /no verifier needed.*review passed/);
+});
+
+test("verify ci-and-review: a verifier that failed on the current build still holds the merge; a later build releases it", async () => {
+  const { repo, ws, fg, ctx, lead, by } = await setup({ verify: "ci-and-review", merge: { composes: "auto-after-review", extends: "auto-after-review", oneWayDoor: "human" } });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "parity off by 40px", "fail");
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "uses what exists" });
+  fg.set({ head: pr.head });
+  const [r] = listRuns(repo).filter((x) => x.role === "reviewer");
+  await finish(ctx, r.id, "done", "PASS", "pass");
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge"));
+  const b = await spawn(ctx, { template: "builder", handoff: "fix", parentId: lead.id, claims: ["src/quiz/**"], startedBy: by });
+  await new Promise((res) => setTimeout(res, 5));
+  await finish(ctx, b.id, "done", "fixed");
+  await checkPrs(ctx, fg.forge);
+  assert.ok(fg.calls.includes("merge"));
+  assert.ok(getPr(repo, ws.key));
+});
+
 const inboxText = (repo: string): string => { try { return readFileSync(join(repo, ".0xagent/inbox.jsonl"), "utf8"); } catch { return ""; } };
 const reviewers = (repo: string) => listRuns(repo).filter((r) => r.role === "reviewer");
 

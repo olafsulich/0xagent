@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stateDir } from "./config.ts";
-import type { MergeRule, Tier } from "./config.ts";
+import type { MergeRule, Tier, Verify } from "./config.ts";
 import type { Forge } from "./forge.ts";
 import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { claimed, spawn, stop } from "./runs.ts";
@@ -71,14 +71,19 @@ const forgeCwd = (main: string, ws: Workspace): string => (existsSync(ws.worktre
 const workers = (main: string, ws: Workspace): Run[] => listRuns(main).filter((r) => r.workspace === ws.key);
 
 // The latest verifier verdict, valid only if it came after the last builder finished.
-export function verdict(main: string, ws: Workspace): { pass: boolean; why: string } {
+// Under verify ci-and-review no verifier is needed; one that ran on the current build and failed still holds the merge.
+export function verdict(main: string, ws: Workspace, verify: Verify = "verifier"): { pass: boolean; why: string } {
   const runs = workers(main, ws);
   const v = runs.filter((r) => r.role === "verifier" && r.state === "done").at(-1);
   const light = runs.find((r) => r.role === "light" && r.depth === 1);
+  const lastBuild = runs.filter((r) => r.role === "builder" && TERMINAL.includes(r.state)).map((r) => r.updated).sort().at(-1);
+  if (verify === "ci-and-review") {
+    if (v && v.verdict !== "pass" && !(lastBuild && lastBuild > v.updated)) return { pass: false, why: `the last verifier (${v.id}) said ${v.verdict ?? "nothing"}` };
+    return { pass: true, why: "no verifier needed: CI and the review at the head are the gate" };
+  }
   if (!v && light && !runs.some((r) => r.depth === 1 && r.role !== "light")) return { pass: true, why: `light lane (${light.id}): no verifier, CI is the gate` };
   if (!v) return { pass: false, why: "no verifier has finished" };
   if (v.verdict !== "pass") return { pass: false, why: `the last verifier (${v.id}) said ${v.verdict ?? "nothing"}` };
-  const lastBuild = runs.filter((r) => r.role === "builder" && TERMINAL.includes(r.state)).map((r) => r.updated).sort().at(-1);
   if (lastBuild && lastBuild > v.updated) return { pass: false, why: "a builder finished after the last verifier pass" };
   return { pass: true, why: `verifier ${v.id} passed` };
 }
@@ -167,18 +172,18 @@ export function holdLeadSummary(main: string, workspace: string | undefined, tex
 }
 
 // What was proven on this PR: the last verifier's and the head review's verdicts.
-function proofOf(main: string, ws: Workspace, pr: PrRecord): string {
-  const v = verdict(main, ws);
+function proofOf(main: string, ws: Workspace, pr: PrRecord, verify: Verify): string {
+  const v = verdict(main, ws, verify);
   const review = reviewAt(main, pr, pr.head);
   return [`verifier: ${v.pass ? "pass" : v.why}`, needsReview(pr.tier, "human") || pr.reviews?.length ? `review at ${short(pr.head)}: ${review ?? "none yet"}` : ""].filter(Boolean).join("; ");
 }
 
 // The lead's held summary. If a verifier started after the lead wrote it and gave a verdict, the text may
 // describe a state that is gone, so it says so and carries the current verdict.
-function leadSummary(main: string, ws: Workspace, pr: PrRecord): string {
+function leadSummary(main: string, ws: Workspace, pr: PrRecord, verify: Verify): string {
   const at = pr.notes.leadSummaryAt;
   const later = at && workers(main, ws).some((r) => r.role === "verifier" && r.verdict && r.created > at);
-  return later ? `Since the lead's note below, another verifier ran. ${proofOf(main, ws, pr)}.\nThe lead's earlier note: ${pr.notes.leadSummary}` : pr.notes.leadSummary;
+  return later ? `Since the lead's note below, another verifier ran. ${proofOf(main, ws, pr, verify)}.\nThe lead's earlier note: ${pr.notes.leadSummary}` : pr.notes.leadSummary;
 }
 
 // Tell Olaf something once per key (a head commit, a verdict), never twice, as a decision page:
@@ -187,7 +192,7 @@ async function tellOnce(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text
   if (pr.notes[key]) return;
   pr.notes[key] = now();
   savePr(ctx.main, ws.key, pr);
-  const page = makePage(ctx.main, { taskRef: ws.taskRef, answer: pr.notes.leadSummary ? `${leadSummary(ctx.main, ws, pr)}\n${text}` : text, decisions: openAsksFor(ctx.main, ws.taskRef), beforeAfter: [], proof: proofOf(ctx.main, ws, pr), links: [pr.url] });
+  const page = makePage(ctx.main, { taskRef: ws.taskRef, answer: pr.notes.leadSummary ? `${leadSummary(ctx.main, ws, pr, ctx.cfg.project.verify)}\n${text}` : text, decisions: openAsksFor(ctx.main, ws.taskRef), beforeAfter: [], proof: proofOf(ctx.main, ws, pr, ctx.cfg.project.verify), links: [pr.url] });
   await push(ctx.main, ctx.runtime, { kind: "tell", taskRef: ws.taskRef, pageId: page.id, text: renderPage(ctx.main, page, ctx.cfg.user.command ?? "0xagent") });
 }
 
@@ -330,13 +335,13 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };
     if (s.ci !== "red") clear("ci");
     if (s.mergeable !== false) clear("conflict");
-    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. ${getRun(main, pr.leadId).role === "light" ? "Fix it yourself, or `escalate` if the fix is not light, then run `pr` again." : "Send the failure to the builder that owns it with `resume <run-id>` (its session stays warm), then re-verify and run `pr` again."}`); continue; }
+    if (s.ci === "red") { await noteLead(ctx, ws, pr, "ci", `CI failed on PR #${pr.number}: ${s.failing.join(", ")}. ${getRun(main, pr.leadId).role === "light" ? "Fix it yourself, or `escalate` if the fix is not light, then run `pr` again." : `Send the failure to the builder that owns it with \`resume <run-id>\` (its session stays warm), then ${cfg.project.verify === "ci-and-review" ? "" : "re-verify and "}run \`pr\` again.`}`); continue; }
     if (s.mergeable === false) { await noteLead(ctx, ws, pr, "conflict", `PR #${pr.number} conflicts with its base. Have a builder merge the base branch in and resolve it.`); continue; }
     const rule = cfg.project.merge[pr.tier];
     if (rule === "human" || s.ci === "pending" || s.mergeable === null) continue;
     if (needsReview(pr.tier, rule) && reviewAt(main, pr, head) !== "pass") continue; // the reviewer's verdict reaches the lead itself
     if (s.ci === "none" && Date.now() - Date.parse(pr.pushed ?? pr.opened) < NO_CI_GRACE_MS) continue; // CI may not have registered yet
-    const v = verdict(main, ws);
+    const v = verdict(main, ws, cfg.project.verify);
     if (!v.pass) { await noteLead(ctx, ws, pr, "auto", `PR #${pr.number} waits to auto-merge: ${v.why}.`); continue; }
     const claims = [...allClaims(main, ws), ...(cfg.project.tasks.source === "files" && cfg.project.tasks.writes === "branch" ? [`${cfg.project.tasks.dir}/**`] : [])];
     const outside = s.files.filter((f) => !claimed(claims, f));

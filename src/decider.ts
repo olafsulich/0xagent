@@ -191,7 +191,7 @@ export async function adviseShape(main: string, cfg: Config, taskRef: string, ta
   const advise = rec.mode === "live" && rec.would && rec.would !== "-";
   rec.applied = Boolean(advise);
   log(main, rec);
-  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.answer!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]} How: ${SHAPE_HOW[rec.would!]}` : null;
+  return advise ? `${rec.would} (${rec.provider}, confidence ${rec.answer!.confidence.toFixed(2)}): ${SHAPE_CRITERIA[rec.would as keyof typeof SHAPE_CRITERIA]} How: ${rec.would === "subagent" && cfg.project.verify === "ci-and-review" ? "One builder; a verifier only for the checks CI and the review cannot see." : SHAPE_HOW[rec.would!]}` : null;
 }
 
 // How the model's shadow calls compare with the rules, and with what Olaf answered.

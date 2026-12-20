@@ -6,7 +6,7 @@ import type { TestContext } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
 import { loadConfig, userConfigDir } from "./config.ts";
 import { handle } from "./hook.ts";
-import { claimed, claimsOverlap, finish, globToRegExp, spawn, stop, sweep, watchOnce } from "./runs.ts";
+import { claimed, claimsOverlap, finish, globToRegExp, MAX_RESUME_ITEMS, MAX_RESUMES, resume, spawn, stop, sweep, watchOnce } from "./runs.ts";
 import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import { createT3Runtime } from "./runtime.ts";
@@ -157,6 +157,51 @@ test("finish reports to the parent as a queued message; sweep archives the child
   await sweep(ctx);
   assert.deepEqual(f.archived, ["t2"]);
   await assert.rejects(finish(ctx, r.id, "done", "again"), /already done/);
+});
+
+test("resume: a fix goes back to the builder's own session, unarchived; fresh only when it is gone, too long or busy", async () => {
+  const { ctx, lead, f } = await setup();
+  const unarchived: string[] = [];
+  f.rt.unarchive = async (h) => { unarchived.push(h.threadId); };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /still working: send it the fix with `0xagent message/);
+  await finish(ctx, b.id, "done", "quiz built");
+  f.states.t2 = "settled";
+  await sweep(ctx);
+  assert.deepEqual(f.archived, ["t2"]);
+  const back = await resume(ctx, lead.id, b.id, "CI says src/quiz/a.ts fails lint");
+  assert.equal(back.state, "working");
+  assert.equal(back.resumes, 1);
+  assert.equal(back.swept, undefined);
+  assert.deepEqual(unarchived, ["t2"]);
+  const msg = f.sent.filter((s) => s.threadId === "t2").at(-1)!;
+  assert.equal(msg.delivery, "queue");
+  assert.match(msg.text, /round 1[\s\S]*src\/quiz\/\*\*[\s\S]*fails lint[\s\S]*finish/);
+  assert.equal(f.started.length, 2, "no new session");
+  assert.ok(readEvents(ctx.main).some((e) => e.type === "run.resumed" && e.runId === b.id));
+  await finish(ctx, b.id, "done", "lint fixed");
+  assert.equal(getRun(ctx.main, b.id).state, "done");
+
+  const other = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/a.ts"], startedBy: { kind: "run", name: lead.id } });
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /overlap src\/quiz\/a\.ts/);
+  await stop(ctx, other.id, "test");
+
+  f.rt.status = async () => { throw new Error("no such thread"); };
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /may be gone; start a fresh one with `0xagent spawn builder/);
+  f.rt.status = async () => ({ state: "settled", link: null, items: MAX_RESUME_ITEMS + 1 });
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /past the context limit/);
+  f.rt.status = async () => ({ state: "settled", link: null });
+  f.rt.send = async () => ({ delivered: false, error: "thread deleted" });
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /did not take the fix/);
+  assert.equal(getRun(ctx.main, b.id).state, "done", "a fix that was not delivered leaves the run as it was");
+  assert.equal(getRun(ctx.main, b.id).resumes, 1);
+
+  const r = await spawn(ctx, { template: "researcher", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } });
+  await finish(ctx, r.id, "done", "read it");
+  await assert.rejects(resume(ctx, lead.id, r.id, "fix"), /does not change files/);
+  saveRun(ctx.main, { ...getRun(ctx.main, b.id), resumes: MAX_RESUMES });
+  await assert.rejects(resume(ctx, lead.id, b.id, "fix"), /3 fix rounds/);
+  await assert.rejects(resume(ctx, r.id, b.id, "fix"), /not your Worker/);
 });
 
 test("a session that settles without finish is nudged once, then failed and reported", async () => {

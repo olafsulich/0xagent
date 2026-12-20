@@ -23,6 +23,8 @@ export interface TaskAudit {
   ciRed: number;
   nudged: number;
   failedRuns: number;
+  respawned: number; // builders started after the first verifier or reviewer: fix rounds in a fresh session
+  resumed: number; // fix rounds a builder took in its own session instead of a fresh one
   asks: number;
   waitingOnOlaf: number; // ms between an ask and its answer
   merge: "auto" | "olaf" | null;
@@ -54,6 +56,8 @@ export function auditTasks(main: string, sinceMs: number): TaskAudit[] {
       ciRed: ev.filter((e) => e.type === "pr.ci").length,
       nudged: ev.filter((e) => e.type === "run.nudged").length,
       failedRuns: rs.filter((r) => r.state === "failed").length,
+      respawned: (() => { const first = rs.filter((r) => r.role === "verifier" || r.role === "reviewer").map((r) => r.created).sort()[0]; return first ? rs.filter((r) => r.role === "builder" && r.created > first).length : 0; })(),
+      resumed: rs.reduce((n, r) => n + (r.resumes ?? 0), 0),
       asks: taskAsks.length,
       waitingOnOlaf: taskAsks.filter((q) => q.answeredAt && q.route === "now").reduce((n, q) => n + (t(q.answeredAt!) - t(q.created)), 0),
       merge: ev.some((e) => e.type === "merge.auto") ? "auto" : close?.type === "task.done" && ev.some((e) => e.type === "pr.opened") ? "olaf" : null,
@@ -105,6 +109,8 @@ export function renderAudit(main: string, sinceMs: number): string {
   const sum = (f: (x: TaskAudit) => number): number => tasks.reduce((n, x) => n + f(x), 0);
   out.push(`${tasks.length} tasks: ${done.length} done, ${tasks.filter((x) => x.closed === "failed").length} failed, ${tasks.filter((x) => x.closed === "open").length} still open. Merged by 0xagent: ${tasks.filter((x) => x.merge === "auto").length}; by Olaf: ${tasks.filter((x) => x.merge === "olaf").length}.`);
   out.push(`Rounds: ${sum((x) => x.verifierRounds)} verifier, ${sum((x) => x.reviewRounds)} review, ${sum((x) => x.ciRed)} red CI, ${sum((x) => x.nudged)} nudges, ${sum((x) => x.failedRuns)} failed runs. Asks: ${sum((x) => x.asks)}, waiting on Olaf ${mins(sum((x) => x.waitingOnOlaf))} in total.`);
+  const built = tasks.filter((x) => x.runs.builder);
+  if (built.length) out.push(`Builders: ${sum((x) => x.runs.builder ?? 0)} sessions for ${built.length} tasks (${(sum((x) => x.runs.builder ?? 0) / built.length).toFixed(1)} per task); fix rounds in a fresh builder: ${sum((x) => x.respawned)}, resumed in the same session: ${sum((x) => x.resumed)}.`);
   out.push("", "| Task | Wall | Result | Runs | Verify | Review | Red CI | Nudges | Asks (wait) | Merge |", "|---|---|---|---|---|---|---|---|---|---|");
   for (const x of tasks) out.push(`| ${x.taskRef} | ${mins(x.wall)} | ${x.closed} | ${Object.entries(x.runs).map(([k, v]) => `${v} ${k}`).join(", ")} | ${x.verifierRounds} | ${x.reviewRounds} | ${x.ciRed} | ${x.nudged} | ${x.asks}${x.waitingOnOlaf ? ` (${mins(x.waitingOnOlaf)})` : ""} | ${x.merge ?? "-"} |`);
   const slow = tasks.filter((x) => x.verifierRounds + x.reviewRounds + x.ciRed >= 4);

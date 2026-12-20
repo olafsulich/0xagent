@@ -256,11 +256,21 @@ talk ─► intake ─► [plan] ─► build ─► verify ─► PR ─► [re
 4. **Verify. The factory runs no tests itself.** The project's config lists the verification **tools** an agent may use: test, lint and typecheck commands, `agent-browser`, the repo's own `verify`.
    - Builders use them while working.
    - A fresh verifier Run on a different model proves each acceptance line with captured evidence and lists what it did **not run**.
+   - **A fix goes back to the builder that made the change, in its own session** (2026-12-20): `0xagent resume <run-id> --handoff <fix>` revives the builder, unarchives its session and queues the fix as its next turn, so it starts warm instead of rereading the task. It refuses when the session cannot be read, is still busy, has grown past 400 items, has had 3 fix rounds, or when another live run now holds its claims; then the lead spawns a fresh builder. Before this, 83 of 211 builder sessions in ai-course (two days to 2026-12-20) were fresh builders started for a fix; `0xagent audit` reports both counts.
    - **Deterministic checks belong to the project, not the factory.** ai-course already has `pnpm verify`, `tasks:check`, `land:check`, lefthook and CI. 0xagent reads their results from the forge (CI status on the PR) and never re-implements them. This keeps MEGA's "anything that can be verified deterministically should be handled through code" (S03E02) without the factory owning the code.
 5. **PR.** The lead opens the PR, whose body is the aggregated report (S04E03 figure 14): what changed, what was proven and how, what was **not run**, and what needs a decision.
 6. **Review** (tier extends and above, 0xagent PRs only). The `pr.opened` event spawns a reviewer Run. **[F]** limen's rules: a blocking finding needs a proven break; PLAUSIBLE never blocks; one repair and one re-review, and a second FAIL goes to you.
 7. **Merge, by policy** (§5a).
 8. **Close.** **A task is done when its PR is merged, and not before.** On the merge event the lead moves the task to done in the task source with the PR link, and ends. A closed-unmerged PR makes the task failed or dropped. Nothing keeps watching the outcome after the merge (decided 2026-12-11). **No keeper and no feature-map commit inside the job,** so a docs commit can never make a pass stale again (§2).
+
+### 5b. The light lane (2026-12-20)
+
+A docs-only change, a status flip (an ADR going Proposed → Accepted) or a copy edit does not need a lead, builders and a verifier. On the light lane one `light` Worker (class fast) makes the change and opens the PR with `pr` itself. CI still runs, the PR still merges by tier, and the path floor still sets the tier: a light run cannot choose it, so a reviewer runs only when the floor says one-way door (or the project's merge rule for composes asks for one).
+
+- **Classified conservatively, by code.** A task takes the light lane only when it asks for it (`Lane: light` in its header, or `task start --lane light`) **and** declares `Paths:` that are all light: they match `light.paths` (default `**/*.md`, `**/*.mdx`) and not `light.exclude` (default `**/AGENTS.md`, `**/CLAUDE.md`, `0xagent/**`, `.claude/**`, `.github/**`). A broad glob such as `docs/**` is not provably prose, so it is not light. No opt-in, no Paths, or one heavy path: the full lane, and the `task.lane` event says why. `--lane full` always wins.
+- **Checked again at `pr`.** The diff must stay inside light paths and the task's Paths (0xagent's own task-file writes do not count) and under `light.maxLines` (default 200) changed lines, or `pr` refuses.
+- **Escalation, not stretching.** A light run that finds code, config, a product decision or a bigger diff runs `escalate "<why>"`: it ends, and a full lead starts on the same worktree, branch and open PR.
+- The project changes `light` in `0xagent.json` (e.g. adds its copy files to `light.paths`).
 
 ### 5a. Merge policy: what can go straight to merge
 

@@ -291,6 +291,9 @@ export async function main(argv: string[]): Promise<number> {
     const run = await resume(ctx(), me(), sub, handoff);
     watch();
     out(json ? run : `${run.id} ${run.state} (fix round ${run.resumes})`, json);
+    return 0;
+  }
+
   if (cmd === "escalate") {
     const why = [sub, ...rest].filter(Boolean).join(" ");
     if (!why.trim()) throw new Error("escalate needs the reason: escalate \"<why this is not light>\"");

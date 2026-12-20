@@ -435,6 +435,8 @@ merge:                          # §5a
   composes: auto                # verifier pass + green CI + diff inside claims
   extends: human                # or auto-after-review
   oneWayDoor: human             # fixed; cannot be set to auto
+verify: verifier                # or ci-and-review: no verifier needed to merge; CI and a review at the head
+                                # are the gate, so every merge rule must be auto-after-review or human
 maxDepth: 3
 templates: .0xagent/templates/     # overrides: same name replaces, new name adds
 ```

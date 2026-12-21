@@ -12,6 +12,10 @@ import { createHcRuntime, createHeadlessRuntime, transition } from "./runtimes.t
 export type SessionState = "working" | "needs-input" | "settled" | "error" | "stopped";
 // runtimeMode: the mode a T3 thread was started in; it keeps it for its whole life.
 export interface Handle { runtime: string; threadId: string; projectId?: string; link?: string | null; runtimeMode?: string }
+// backgroundAwaited: commands the session ended its turn to wait for; it wakes when they report. A
+// runtime that cannot tell leaves it out.
+// items: how long the session has grown, when the runtime knows.
+export interface SessionStatus { state: SessionState; link: string | null; backgroundAwaited?: number; items?: number }
 export interface SessionEvent { name: "settled" | "needs-input" | "input-resolved"; threadId: string; outcome?: string | null; at: string }
 // The sign-in Workers start with. warning: why that is not (or soon will not be) full-access.
 export interface CredentialInfo { ceiling: "full-access" | "approval-required"; expiresAt: string | null; warning: string | null }
@@ -24,8 +28,8 @@ export interface Runtime {
   openWorkspace(opts: { worktree: string; title: string }): Promise<{ projectId: string }>;
   start(opts: { projectId: string; title: string; provider: string; model: string; prompt: string; requestKey: string }): Promise<Handle>;
   send(h: Handle, text: string, delivery: "steer" | "queue"): Promise<{ delivered: boolean; error?: string }>;
-  status(h: Handle): Promise<{ state: SessionState; link: string | null; items?: number }>; // items: how long the session has grown, when the runtime knows
   unarchive?(h: Handle): Promise<void>; // bring an archived session back before it takes another turn
+  status(h: Handle): Promise<SessionStatus>;
   events(threadIds: string[], cursor: unknown, timeoutMs: number): Promise<{ events: SessionEvent[]; cursor: unknown }>;
   stop(h: Handle): Promise<void>;
   archive(h: Handle): Promise<void>;
@@ -124,7 +128,9 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
     async status(h) {
       const t = (await read(h.threadId))?.thread;
       const items = Number(t?.itemCount);
-      return { state: t3State(t?.status, Number(t?.pendingRequestCount) || 0), link: t?.link ?? null, ...(Number.isFinite(items) && t?.itemCount != null ? { items } : {}) };
+      // T3 lists these only while no turn runs.
+      const backgroundAwaited = (t?.pendingBackgroundTasks ?? []).filter((x: any) => x?.awaited).length;
+      return { state: t3State(t?.status, Number(t?.pendingRequestCount) || 0), link: t?.link ?? null, backgroundAwaited, ...(Number.isFinite(items) && t?.itemCount != null ? { items } : {}) };
     },
 
     async credential() {
@@ -172,9 +178,11 @@ export function createT3Runtime(opts: { url?: string; env?: NodeJS.ProcessEnv; c
       return { events: out, cursor: cur };
     },
 
+    // An idle thread with background work is stopped too: T3 wakes it when the work reports.
     async stop(h) {
-      const s = await this.status(h);
-      if (s.state === "working" || s.state === "needs-input") await call("t3_thread_interrupt", { threadId: h.threadId, stop: true });
+      const t = (await read(h.threadId))?.thread;
+      const s = t3State(t?.status, Number(t?.pendingRequestCount) || 0);
+      if (s === "working" || s === "needs-input" || t?.pendingBackgroundTasks?.length) await call("t3_thread_interrupt", { threadId: h.threadId, stop: true });
     },
 
     async archive(h) {

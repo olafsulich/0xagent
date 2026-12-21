@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { spawn as spawnProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -481,4 +482,86 @@ test("a PR that reads again does not overwrite a `pr` run while gh was running",
   });
   assert.equal(getPr(repo, ws.key)!.head, "pushed-meanwhile");
   assert.equal(getPr(repo, ws.key)!.forgeFails, undefined);
+});
+
+test("the path floor reads the PR's own diff: files that came in by merging main do not raise the tier", async () => {
+  for (const remote of [false, true]) {
+    const { repo, fg, ctx, ws, lead } = await setup({ risk: { oneWayDoor: ["db/migrations/**"] } });
+    if (remote) {
+      git(repo, "remote", "add", "origin", repo);
+      git(repo, "fetch", "--quiet", "origin");
+    }
+    writeFileSync(join(repo, "db/migrations/2.sql"), "-- from another task\n");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "another task's migration");
+    if (remote) git(repo, "fetch", "--quiet", "origin");
+    git(ws.worktree, "merge", "--quiet", "--no-edit", remote ? "origin/main" : "main");
+    const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+    assert.equal(pr.tier, "composes", remote ? "with origin/main" : "with local main");
+    assert.equal(pr.floor, "composes");
+  }
+});
+
+test("a file outside the claims asks for Olaf's merge once per head, not on every check", async () => {
+  const { repo, ws, fg, ctx, lead, by } = await setup();
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  const { holdLeadSummary } = await import("./pipeline.ts");
+  assert.equal(holdLeadSummary(repo, ws.key, "Quiz renders."), "held");
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  const asked = (): number => inboxText(repo).split("\n").filter((l) => l.includes("needs your merge")).length;
+  fg.set({ files: ["src/quiz/a.ts", "README.md"], head: "aaa" });
+  for (let i = 0; i < 3; i++) await checkPrs(ctx, fg.forge);
+  assert.equal(asked(), 1);
+  assert.match(inboxText(repo), /Quiz renders\./);
+  assert.equal(holdLeadSummary(repo, ws.key, "late note"), "late", "the page about the PR went out");
+  fg.set({ head: "bbb" });
+  for (let i = 0; i < 2; i++) await checkPrs(ctx, fg.forge);
+  assert.equal(asked(), 2);
+});
+
+const branchProject = { tasks: { source: "files", dir: "tasks", writes: "branch" } };
+const PR = { title: "t", body: "b", tier: "composes" as const, why: "w", result: "AC-T1 · pass · x" };
+
+test("branch mode: an answer arriving while `pr` pushes is committed only after the push, even a failed one", async () => {
+  for (const fails of [false, true]) {
+    const { repo, fg, ctx, ws, lead } = await setup(branchProject);
+    const { taskSource } = await import("./tasks.ts");
+    const src = taskSource(repo, ctx.cfg.project);
+    let pushed = "";
+    const forge: Forge = {
+      ...fg.forge,
+      push(w) {
+        pushed = git(w, "rev-parse", "HEAD");
+        src.comment("tasks/0001", "A (q1, t3): yes");
+        assert.equal(git(w, "rev-parse", "HEAD"), pushed, "HEAD moved under the gate");
+        if (fails) throw new Error("pre-push gate failed");
+      },
+    };
+    if (fails) await assert.rejects(openPr(ctx, forge, lead.id, PR), /pre-push gate failed/);
+    else assert.equal((await openPr(ctx, forge, lead.id, PR)).head, pushed, "the PR's head is what was pushed");
+    assert.match(readFileSync(join(ws.worktree, "tasks/0001-quiz.md"), "utf8"), /A \(q1, t3\): yes/);
+    assert.equal(git(ws.worktree, "status", "--porcelain"), "");
+    assert.equal(src.local!.pending().length, 0);
+  }
+});
+
+test("branch mode: `pr` does not start while another push of the task runs", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup(branchProject);
+  // Held at the receiving end, with no hook: the `git push` process is the only sign of the push.
+  const dir = mkdtempSync(join(tmpdir(), "0xa-gate-"));
+  const receive = join(dir, "slow-receive");
+  writeFileSync(receive, `#!/bin/sh\ntouch '${dir}/started'\nn=0\nwhile [ ! -f '${dir}/release' ] && [ $n -lt 1200 ]; do sleep 0.05; n=$((n+1)); done\nexec git-receive-pack "$@"\n`);
+  chmodSync(receive, 0o755);
+  git(dir, "init", "--quiet", "--bare", "remote.git");
+  const push = spawnProcess("git", ["push", "--quiet", `--receive-pack=${receive}`, join(dir, "remote.git"), "HEAD:refs/heads/x"], { cwd: ws.worktree, stdio: "ignore" });
+  const done = new Promise((resolve) => push.on("close", resolve));
+  try {
+    for (let i = 0; !existsSync(join(dir, "started")); i++) { assert.ok(i < 1200); await new Promise((r) => setTimeout(r, 25)); }
+    const head = git(ws.worktree, "rev-parse", "HEAD");
+    await assert.rejects(openPr(ctx, fg.forge, lead.id, PR), /a push is already running/);
+    assert.equal(git(ws.worktree, "rev-parse", "HEAD"), head);
+  } finally { writeFileSync(join(dir, "release"), ""); }
+  await done;
+  await openPr(ctx, fg.forge, lead.id, PR);
 });

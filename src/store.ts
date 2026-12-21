@@ -79,6 +79,9 @@ export interface Run {
   // A turn ended and the run is not judged yet: its session awaits a background command (or could not be
   // read). The watcher looks again each tick. idle: since when nothing is awaited but no turn has started.
   held?: { since: string; idle?: string; told?: string };
+  // The run said it waits on Olaf or his front door (`0xagent wait`): a push turn, a go-ahead. Its turns
+  // may end without finish until Olaf's next words (steer, answer) reach it.
+  waiting?: { on: string; since: string; told?: string };
   nudged?: boolean; // reminded once to run `finish` after ending a turn without it
   swept?: string; // when its resources were freed and its session archived
   resumes?: number; // how many times its lead sent it back for a fix in the same session

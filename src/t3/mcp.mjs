@@ -99,9 +99,21 @@ export function createClient({ url, getToken, fetch = globalThis.fetch }) {
 
   const ready = () => (initialized ? null : initialize());
 
-  async function callTool(name, args = {}) {
+  // The server forgets a session after a while (HTTP 404 "Unknown or expired MCP-Session-Id"): a
+  // long-lived caller such as the watcher opens a new one and sends the call once more.
+  async function sessionRpc(method, params) {
     await ready();
-    const result = await rpc("tools/call", { name, arguments: args });
+    try { return await rpc(method, params); }
+    catch (e) {
+      if (!(e instanceof T3McpError) || e.status !== 404 || !sessionId) throw e;
+      close();
+      await initialize();
+      return rpc(method, params);
+    }
+  }
+
+  async function callTool(name, args = {}) {
+    const result = await sessionRpc("tools/call", { name, arguments: args });
     const text = (result?.content ?? []).filter((c) => c.type === "text").map((c) => c.text).join("\n");
     if (result?.isError) {
       throw new T3McpError(`t3 tool ${name} failed: ${scrub(text || JSON.stringify(result.structuredContent ?? ""), null)}`, { code: result.structuredContent?.code ?? null, data: result.structuredContent ?? text });
@@ -112,11 +124,10 @@ export function createClient({ url, getToken, fetch = globalThis.fetch }) {
   }
 
   async function listTools() {
-    await ready();
     const names = [];
     let cursor;
     do {
-      const result = await rpc("tools/list", cursor ? { cursor } : {});
+      const result = await sessionRpc("tools/list", cursor ? { cursor } : {});
       for (const t of result?.tools ?? []) names.push(t.name);
       cursor = result?.nextCursor || undefined;
     } while (cursor);

@@ -410,7 +410,7 @@ export async function sweep(ctx: Ctx): Promise<{ runs: number; killed: number }>
 // ---- watch ----
 
 export const NUDGE = (cmd: string): string =>
-  `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn. If you are waiting on a background command, register it as awaited (T3: t3_background_wait) and end your turn.`;
+  `[0xagent] Your turn ended but this run is not finished. If you are done, stop any browsers or dev servers you started and run \`${cmd} finish\` with your result. If you are waiting on another Worker or on an answer, say so in one line and end your turn. If you are waiting on Olaf or the Chief of Staff (a push turn, a go-ahead), run \`${cmd} wait "<what for>"\` and end your turn. If you are waiting on a background command, register it as awaited (T3: t3_background_wait) and end your turn.`;
 
 export interface WatchState { cursor: unknown; reconciled: boolean; prsChecked?: number; openPrs?: number }
 
@@ -448,6 +448,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   if (listRuns(main).some((c) => c.parentId === run.id && live(c))) return;
   if (listAsks(main, { status: "open" }).some((q) => q.runId === run.id)) return;
   if (run.depth === 1 && hasOpenPr(main, run.workspace)) return; // a lead waits for CI and the merge
+  if (run.waiting) return; // it waits on Olaf; checkWaiting reports a wait that goes on too long
   // A Team member may wait for a peer that is still working. When every peer rests too, nobody would wake
   // anybody, so this one is nudged.
   if (teamPeers(main, run).some((p) => !p.resting)) { saveRun(main, { ...run, resting: now() }); return; }
@@ -461,6 +462,50 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   await halt(ctx, r);
   await report(ctx, r, "The session ended twice without `finish`; 0xagent marked it failed.");
   await wakePeers(ctx, r);
+}
+
+// ---- waiting on Olaf ----
+
+// A push turn on a shared CI runner can take hours; past this, Olaf hears once that the run still waits.
+export const WAIT_STALL_MS = 4 * 60 * 60 * 1000;
+
+export function waitOn(ctx: Ctx, runId: string, on: string): Run {
+  const run = getRun(ctx.main, runId);
+  if (!live(run)) throw new Error(`run ${run.id} is ${run.state}`);
+  const r = patchRun(ctx.main, run.id, () => ({ waiting: { on: on.trim(), since: now() }, nudged: false }));
+  emit(ctx.main, { type: "run.waiting", runId: run.id, taskRef: run.taskRef, data: { on: on.trim() } });
+  return r;
+}
+
+// Olaf's words reached the run: it no longer waits, and its next idle turn is judged as usual.
+export const endWaitOnOlaf = (main: string, runId: string): void => { patchRun(main, runId, () => ({ waiting: undefined, nudged: false })); };
+
+async function checkWaiting(ctx: Ctx): Promise<void> {
+  const { main } = ctx;
+  for (const r of listRuns(main).filter((r) => live(r) && r.waiting && !r.waiting.told)) {
+    const waited = Date.now() - Date.parse(r.waiting!.since);
+    if (waited <= WAIT_STALL_MS) continue;
+    const cur = patchRun(main, r.id, (x) => (x.waiting ? { waiting: { ...x.waiting, told: now() } } : {})); // before sending: never twice
+    if (!cur.waiting?.told) continue;
+    await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text: `${r.taskRef ?? r.id}: the ${r.role} ${r.id} has been waiting ${Math.floor(waited / 3600000)} h on: ${r.waiting!.on}. Steer it (\`${command(ctx)} steer ${r.id} "<go-ahead>"\`) or stop it.${r.handle?.link ? ` Thread: ${r.handle.link}` : ""}` }, { since: r.waiting!.since, kind: "waiting" });
+  }
+}
+
+// A run the watcher marked failed (its turns ended without finish) whose session is still there can be
+// brought back by Olaf's words, unless a newer lead has taken its task over.
+export function revivable(main: string, run: Run): string | null {
+  if (run.state !== "failed") return `run ${run.id} has ended (${run.state})`;
+  if (!run.handle) return `run ${run.id} never had a session`;
+  if (!/without finish/.test(String(run.result ?? ""))) return `run ${run.id} failed by its own finish`;
+  const newer = listRuns(main).find((r) => r.id !== run.id && r.workspace === run.workspace && r.depth === run.depth && r.created > run.created && (live(r) || r.state === "done"));
+  if (run.depth === 1 && newer) return `run ${newer.id} has taken the task over`;
+  return null;
+}
+
+export function revive(ctx: Ctx, run: Run, why: string): Run {
+  const r = setRunState(ctx.main, run.id, "working", { nudged: false, held: undefined, waiting: undefined, swept: undefined, result: undefined }, "failed");
+  emit(ctx.main, { type: "run.revived", runId: run.id, taskRef: run.taskRef, data: { why } });
+  return r;
 }
 
 // A run that has waited for input this long is a stall: Olaf hears of it once per wait. A permission
@@ -574,6 +619,7 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
 
   await checkStalls(ctx); // after the events, so a turn they settle is not handled twice
   await checkHeld(ctx);
+  await checkWaiting(ctx);
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);

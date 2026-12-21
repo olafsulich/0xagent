@@ -6,7 +6,7 @@ import type { TestContext } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
 import { loadConfig, userConfigDir } from "./config.ts";
 import { handle } from "./hook.ts";
-import { claimed, claimsOverlap, finish, globToRegExp, MAX_RESUME_ITEMS, MAX_RESUMES, resume, spawn, stop, sweep, watchOnce } from "./runs.ts";
+import { WAIT_STALL_MS, claimed, claimsOverlap, finish, globToRegExp, MAX_RESUME_ITEMS, MAX_RESUMES, resume, spawn, stop, sweep, watchOnce } from "./runs.ts";
 import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import { createT3Runtime } from "./runtime.ts";
@@ -452,6 +452,57 @@ test("cli: steer sends Olaf's words to a live run now or queued, records it, and
   } finally {
     useRuntime(null);
   }
+});
+
+test("tasks/0007: a lead that waits on Olaf (a push turn) rests instead of failing; a long wait is told once; steer wakes it", async () => {
+  const { repo, f, ctx, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  useRuntime(f.rt);
+  try {
+    process.env.OXAGENT_RUN = lead.id;
+    assert.equal(await cli(["wait", "push turn from the Chief of Staff", "--cwd", repo]), 0);
+  } finally { delete process.env.OXAGENT_RUN; useRuntime(null); }
+  for (let i = 0; i < 3; i++) { f.settle("t1"); await watchOnce(ctx, w, 1); }
+  assert.equal(getRun(repo, lead.id).state, "working", "never nudged into failure while it waits");
+  assert.ok(!f.sent.some((s) => /not finished/.test(s.text)));
+  assert.ok(readEvents(repo).some((e) => e.type === "run.waiting" && e.data?.on === "push turn from the Chief of Staff"));
+  saveRun(repo, { ...getRun(repo, lead.id), waiting: { on: "push turn", since: new Date(Date.now() - WAIT_STALL_MS - 60000).toISOString() } });
+  await watchOnce(ctx, w, 1);
+  await watchOnce(ctx, w, 1);
+  const told = inbox(repo, {}).filter((i) => /waiting 4 h on: push turn/.test(i.text));
+  assert.equal(told.length, 1, "told once");
+  useRuntime(f.rt);
+  try { assert.equal(await cli(["steer", lead.id, "your turn: push", "--cwd", repo, "--no-watch"]), 0); }
+  finally { useRuntime(null); }
+  assert.equal(getRun(repo, lead.id).waiting, undefined, "Olaf's words end the wait");
+  f.settle("t1");
+  await watchOnce(ctx, w, 1);
+  assert.match(f.sent.at(-1)!.text, /not finished[\s\S]*0xagent wait/, "the next idle turn is nudged, and the nudge names wait");
+});
+
+test("tasks/0007: steer brings back a lead the watcher marked failed; not one that finished itself or was replaced", async () => {
+  const { repo, f, ctx, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  f.settle("t1"); await watchOnce(ctx, w, 1);
+  f.settle("t1"); await watchOnce(ctx, w, 1);
+  assert.equal(getRun(repo, lead.id).state, "failed");
+  useRuntime(f.rt);
+  try {
+    assert.equal(await cli(["steer", lead.id, "you were waiting for your push turn: push now", "--cwd", repo, "--no-watch"]), 0);
+    const back = getRun(repo, lead.id);
+    assert.equal(back.state, "working");
+    assert.equal(back.nudged, false);
+    assert.equal(f.sent.at(-1)!.text, "[0xagent] From Olaf: you were waiting for your push turn: push now");
+    assert.ok(readEvents(repo).some((e) => e.type === "run.revived" && e.runId === lead.id));
+    await finish(ctx, lead.id, "failed", "gave up");
+    await assert.rejects(cli(["steer", lead.id, "again", "--cwd", repo, "--no-watch"]), /failed by its own finish/);
+  } finally { useRuntime(null); }
+  const second = await setup();
+  saveRun(second.repo, { ...getRun(second.repo, second.lead.id), state: "failed", result: "ended without finish" });
+  await spawn(second.ctx, { template: "lead", handoff: "again", taskRef: "tasks/0001", workspace: second.lead.workspace, startedBy: { kind: "cli", name: "t" } });
+  useRuntime(second.f.rt);
+  try { await assert.rejects(cli(["steer", second.lead.id, "go", "--cwd", second.repo, "--no-watch"]), /has taken the task over/); }
+  finally { useRuntime(null); }
 });
 
 test("swarm: queued tasks start at most max at a time; the next starts when a lead ends", async () => {

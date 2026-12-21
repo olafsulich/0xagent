@@ -11,7 +11,7 @@ import type { Ask, Starter } from "./store.ts";
 import { assemble, lint, listTemplates, loadTemplate, PROJECT_DIR, renderMarked } from "./templates.ts";
 import { defaultBranch, mainWorktree, taskSource } from "./tasks.ts";
 import { execFileSync } from "node:child_process";
-import { currentRunId, ensureWatcher, finish, message, resume, spawn, stop, sweep, watchLoop } from "./runs.ts";
+import { currentRunId, endWaitOnOlaf, ensureWatcher, finish, message, resume, revivable, revive, spawn, stop, sweep, waitOn, watchLoop } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import { runtimeFor } from "./runtime.ts";
 import { harnessFor } from "./runtimes.ts";
@@ -103,7 +103,10 @@ const USAGE = `0xagent ${toolVersion()}
                                      queue independent tasks; the watcher starts them a few at a time
   message <run-id> <text> | message --to-claim <path> <text>
                                      talk to your parent, a child, or a Team peer (the holder of that path)
-  steer <run-id> <text> [--queue]    send Olaf's words into a live run's session (--queue: after its turn)
+  steer <run-id> <text> [--queue]    send Olaf's words into a live run's session (--queue: after its turn);
+                                     a run the watcher marked failed for ending its turns is brought back
+  wait <what for>                    the calling run waits on Olaf or his front door (a push turn, a go-ahead):
+                                     its turns may end without finish until Olaf's words reach it
   stop <run-id> [--reason text]      stop a run and its Workers
   status [--task ref] [--all]        runs and their state
   sweep                              free what ended runs left running
@@ -284,6 +287,14 @@ export async function main(argv: string[]): Promise<number> {
     return run.state === "failed" ? 1 : 0;
   }
 
+  if (cmd === "wait") {
+    const on = [sub, ...rest].filter(Boolean).join(" ");
+    if (!on.trim()) throw new Error('wait needs what the run waits for: wait "<push turn from the Chief of Staff>"');
+    const run = waitOn(ctx(), me(), on);
+    out(json ? run : `${run.id} waits on: ${run.waiting!.on}. End your turn; Olaf's next words wake you.`, json);
+    return 0;
+  }
+
   if (cmd === "resume") {
     const handoffFile = flag(a, "handoff-file");
     const handoff = handoffFile ? readFileSync(handoffFile, "utf8") : flag(a, "handoff") ?? rest.join(" ");
@@ -337,13 +348,19 @@ export async function main(argv: string[]): Promise<number> {
   if (cmd === "steer") {
     const text = rest.join(" ");
     if (!sub || !text.trim()) throw new Error("steer needs a run id and the text: steer <run-id> <text> [--queue]");
-    const run = getRun(repo, sub);
-    if (TERMINAL.includes(run.state)) throw new Error(`run ${run.id} has ended (${run.state}); there is no session to steer. Start the task again or comment on its PR.`);
+    let run = getRun(repo, sub);
+    if (TERMINAL.includes(run.state)) {
+      const why = revivable(repo, run);
+      if (why) throw new Error(`${why}; there is no session to steer. Start the task again or comment on its PR.`);
+      run = revive(ctx(), run, "steered by Olaf");
+    }
     if (!run.handle) throw new Error(`run ${run.id} is ${run.state} and has no session yet; steer it once it starts`);
     // steer lands in the current turn; --queue waits until the turn ends.
     const delivery = bool(a, "queue") ? "queue" : "steer";
     const r = await ctx().runtime.send(run.handle, `[0xagent] From Olaf: ${text}`, delivery);
     if (!r.delivered) throw new Error(`could not reach run ${run.id}: ${r.error ?? "not delivered"}`);
+    endWaitOnOlaf(repo, run.id);
+    watch();
     emit(repo, { type: "run.steered", runId: run.id, taskRef: run.taskRef, data: { delivery, text } });
     out(json ? { runId: run.id, delivery } : `${delivery === "steer" ? "steered" : "queued for"} ${run.id}`, json);
     return 0;
@@ -442,6 +459,7 @@ export async function main(argv: string[]): Promise<number> {
       if (ask.runId) {
         try {
           const r = getRun(repo, ask.runId);
+          if (r.handle && !TERMINAL.includes(r.state)) endWaitOnOlaf(repo, r.id);
           if (r.handle && !TERMINAL.includes(r.state)) await ctx().runtime.send(r.handle, `[0xagent] Olaf answered ${ask.id} ("${ask.question}"): ${ask.answer}`, "queue");
         } catch { /* the run is gone; the answer is on the task */ }
       }

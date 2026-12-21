@@ -157,6 +157,8 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
     if (!n.ok) throw new Error(`a ${pt.name} cannot start a ${t.name}: it would widen ${n.widened.join(", ")}`);
   }
   const depth = parent ? parent.depth + 1 : 1;
+  // The light template is a whole task's only agent, started by `task start`; it never works under a lead.
+  if (t.role === "light" && depth > 1) throw new Error(`a light run owns a whole light task and is never a Worker. To send a fix to a builder that ended, use \`${command(ctx)} resume <run-id> --handoff ...\`; otherwise spawn a builder`);
   if (depth > cfg.project.maxDepth) throw new Error(`depth ${depth} is over maxDepth ${cfg.project.maxDepth}`);
   // A sub-lead owns one area of the task with a fixed number of Workers (§3.2 spawn rules).
   if (t.can.includes("spawn") && t.role === "lead" && depth > 1 && !(o.budget && o.budget > 0)) throw new Error("a lead under a lead is a sub-lead: give it --budget <number of Workers it may start>");

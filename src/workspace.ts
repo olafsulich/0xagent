@@ -1,13 +1,15 @@
 // A task's workspace: one git worktree on branch 0xagent/<task>, its hooks, and the runtime's group
 // (a T3 project). Workspaces belong to the task, not to a run: a run ending never removes one.
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stateDir } from "./config.ts";
 import { readJson, writeJson } from "./fsx.ts";
 import type { Runtime } from "./runtime.ts";
 import { now } from "./store.ts";
+// @ts-ignore -- plain JS module carried over from the old runner's T3 client
+import { projectRemove } from "./t3/cli.mjs";
 import { kill, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
 
@@ -74,20 +76,56 @@ export function ensureIgnored(main: string): void {
   appendFileSync(exclude, `${text && !text.endsWith("\n") ? "\n" : ""}.0xagent/\n`);
 }
 
+// The branch of a worktree a failed start left at `worktree` without a record, or null.
+function leftoverBranch(worktree: string, key: string): string | null {
+  try {
+    if (git(worktree, ["rev-parse", "--show-toplevel"]) !== realpathSync(worktree)) return null;
+    const branch = git(worktree, ["symbolic-ref", "--short", "HEAD"]);
+    return branch === `0xagent/${key}` || branch.startsWith(`0xagent/${key}-`) ? branch : null;
+  } catch { return null; }
+}
+
+// `t3 project add` can time out after T3 added the project, and T3 refuses a second project for a path:
+// drop whatever is there and try once more. Only the project of this task's own worktree is touched, and
+// `remove` without --force refuses one that has threads.
+async function addProject(runtime: Runtime, worktree: string, title: string): Promise<string> {
+  const add = async (): Promise<string> => (await runtime.openWorkspace({ worktree, title })).projectId;
+  const drop = async (): Promise<boolean> => runtime.name === "t3" && projectRemove(worktree).then(() => true, () => false);
+  try { return await add(); }
+  catch (first) {
+    if (!(await drop())) throw first;
+    try { return await add(); }
+    catch (e) { await drop(); throw e; }
+  }
+}
+
 export async function openWorkspace(main: string, taskRef: string, title: string, runtime: Runtime | null, base = "HEAD"): Promise<Workspace> {
   ensureIgnored(main);
   const key = workspaceKey(taskRef);
   const found = getWorkspace(main, key);
   if (found && existsSync(found.worktree)) return found;
   const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 5).join("-");
-  const branch = `0xagent/${key}${slug ? `-${slug}` : ""}`;
   const worktree = join(stateDir(main), "worktrees", key);
-  const baseSha = git(main, ["rev-parse", base]);
+  let baseSha = git(main, ["rev-parse", base]);
+  const leftover = existsSync(worktree) ? leftoverBranch(worktree, key) : null;
+  const branch = leftover ?? `0xagent/${key}${slug ? `-${slug}` : ""}`;
   const exists = (() => { try { git(main, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]); return true; } catch { return false; } })();
-  git(main, ["worktree", "add", "--quiet", ...(exists ? [worktree, branch] : ["-b", branch, worktree, baseSha])]);
+  if (leftover) {
+    // Move it to the fresh base where that loses nothing; otherwise it stays as it is.
+    try { git(worktree, ["merge", "--quiet", "--ff-only", baseSha]); } catch { /* own commits or edits */ }
+    baseSha = git(worktree, ["merge-base", "HEAD", baseSha]);
+  } else git(main, ["worktree", "add", "--quiet", ...(exists ? [worktree, branch] : ["-b", branch, worktree, baseSha])]);
   writeHooks(main, worktree);
   const ws: Workspace = { key, taskRef, branch, worktree, base: baseSha, runtime: runtime?.name ?? "none", created: now() };
-  if (runtime) ws.projectId = (await runtime.openWorkspace({ worktree, title: `0xagent ${taskRef}: ${title}` })).projectId;
+  if (runtime) {
+    try { ws.projectId = await addProject(runtime, worktree, `0xagent ${taskRef}: ${title}`); }
+    catch (e) {
+      // Leave nothing that blocks the next start. Only what this call made goes.
+      if (!leftover) git(main, ["worktree", "remove", "--force", worktree]);
+      if (!leftover && !exists) git(main, ["branch", "--quiet", "-D", branch]);
+      throw e;
+    }
+  }
   writeJson(wsFile(main, key), ws);
   return ws;
 }

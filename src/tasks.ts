@@ -6,8 +6,8 @@
 // branch moves the task forward (active, then done with its Result at PR time) and regenerates the
 // index with tasks.index, so the merge itself makes the task done on main.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative } from "node:path";
 import { stateDir } from "./config.ts";
 import type { ProjectConfig } from "./config.ts";
 import { parseHeaderDoc, readJson, withLock, writeJson } from "./fsx.ts";
@@ -24,6 +24,8 @@ export interface TaskSource {
   // Set when the PR must carry the task's done state: `pr` then needs the result rows.
   readonly needsResult?: boolean;
   close?(ref: string, result: string): void;
+  // Around the PR's push: until the returned release runs, nothing else commits to the task branch.
+  holdBranch?(ref: string): () => void;
   // The project's own task check on the task branch, run before a PR is pushed; null when it passes.
   checkBranch?(ref: string): string | null;
   // Bring the task branch up to date with the base; an index-only conflict is regenerated, never hand-merged.
@@ -92,9 +94,51 @@ export function replaceSection(text: string, section: string, body: string): str
   return `${lines.join("\n")}\n`;
 }
 
+// ---- a push in a task worktree ----
+// A pre-push gate runs for many minutes and refuses the push when HEAD moved meanwhile, so nothing may
+// commit in the worktree then. Two signs of a push: the marker `pr` holds from its first change to the
+// branch until the push is over (it covers the steps around `git push` too), and, for a push anyone
+// else started, a live `git push` or pre-push process whose cwd is inside the worktree.
+
+const PUSHING = "a push is running in the task worktree";
+const MARKER_MAX_MS = 2 * 3600 * 1000; // a killed `pr` leaves its marker behind, and pids are reused
+const pushMarker = (main: string, worktree: string): string => join(stateDir(main), "pushing", `${basename(worktree)}.json`);
+
+function isPush(argv: string[]): boolean {
+  if (argv.some((a) => /(^|\/)pre-push$/.test(a))) return true;
+  if (basename(argv[0] ?? "") !== "git") return false;
+  let i = 1;
+  while (argv[i]?.startsWith("-")) i += /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env)$/.test(argv[i]) ? 2 : 1;
+  return argv[i] === "push";
+}
+
+// Linux only; elsewhere there is no /proc and only the marker counts.
+function pushProcess(worktree: string): boolean {
+  if (!existsSync("/proc")) return false;
+  const root = realpathSync(worktree);
+  return readdirSync("/proc").some((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      const cwd = readlinkSync(`/proc/${pid}/cwd`);
+      return (cwd === root || cwd.startsWith(`${root}/`)) && isPush(readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"));
+    } catch { return false; } // gone, or not ours to read
+  });
+}
+
+const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+function pushRunning(main: string, worktree: string): boolean {
+  const mark = readJson<{ pid: number; since: string } | null>(pushMarker(main, worktree), null);
+  if (mark && Date.now() - Date.parse(mark.since) < MARKER_MAX_MS && alive(mark.pid)) return true;
+  return pushProcess(worktree);
+}
+
 // ---- local files ----
 
 type Op = { ref: string; kind: "start"; runId: string } | { ref: string; kind: "comment"; text: string } | { ref: string; kind: "finish"; outcome: Outcome };
+
+// The branch commit's subject after the task number.
+const LABEL: Record<Op["kind"], string> = { start: "active", comment: "notes", finish: "done" };
 
 export class LocalTasks implements TaskSource {
   readonly main: string;
@@ -153,8 +197,8 @@ export class LocalTasks implements TaskSource {
       .filter((t) => !filter.status || t.status === filter.status);
   }
 
-  start(ref: string, runId: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "start", runId }, "active") : this.apply({ ref, kind: "start", runId }); }
-  comment(ref: string, text: string): void { this.writes === "branch" ? this.onBranch(ref, { ref, kind: "comment", text }, "notes") : this.apply({ ref, kind: "comment", text }); }
+  start(ref: string, runId: string): void { this.writes === "branch" ? this.onQuietBranch({ ref, kind: "start", runId }) : this.apply({ ref, kind: "start", runId }); }
+  comment(ref: string, text: string): void { this.writes === "branch" ? this.onQuietBranch({ ref, kind: "comment", text }) : this.apply({ ref, kind: "comment", text }); }
   // On a branch-mode project the merged PR already carried the done state; a closed PR leaves main as it was.
   finish(ref: string, outcome: Outcome): void {
     if (this.writes === "main") { this.apply({ ref, kind: "finish", outcome }); return; }
@@ -163,7 +207,59 @@ export class LocalTasks implements TaskSource {
   }
   close(ref: string, result: string): void {
     if (this.writes !== "branch") return;
-    this.onBranch(ref, { ref, kind: "finish", outcome: { status: "done", summary: result } }, "done");
+    this.onBranch({ ref, kind: "finish", outcome: { status: "done", summary: result } });
+  }
+
+  // Held while a branch is checked for a push and committed to, so `pr` cannot start one in between.
+  private pushLock<T>(fn: () => T): T { return withLock(join(stateDir(this.main), "locks", "push"), fn, { waitMs: 60000 }); }
+
+  // Apply on the task branch now, or queue while the branch is being pushed.
+  private onQuietBranch(op: Op): void {
+    this.pushLock(() => {
+      this.drainBranch(); // what already waited goes first
+      const wt = this.worktreeOf(op.ref);
+      if (wt && pushRunning(this.main, wt)) this.queue(op, PUSHING);
+      else if (wt && this.pending().some((p) => this.worktreeOf(p.op.ref) === wt)) this.queue(op, "an earlier update of this task is still waiting");
+      else this.onBranch(op);
+    });
+  }
+
+  // Each task's queued updates in order; a task still being pushed does not hold up the others.
+  private drainBranch(): { applied: number; waiting: number; why?: string } {
+    let applied = 0;
+    let waiting = 0;
+    let why: string | undefined;
+    const blocked = new Set<string>();
+    for (const { file, op } of this.pending()) {
+      const task = this.worktreeOf(op.ref) ?? op.ref;
+      if (!blocked.has(task)) {
+        try {
+          const wt = this.worktreeOf(op.ref);
+          if (wt && pushRunning(this.main, wt)) throw new Error(PUSHING);
+          this.onBranch(op);
+          rmSync(file);
+          applied++;
+          continue;
+        } catch (e) { why = (e as Error).message; blocked.add(task); }
+      }
+      waiting++;
+    }
+    return { applied, waiting, ...(why ? { why } : {}) };
+  }
+
+  holdBranch(ref: string): () => void {
+    const wt = this.worktreeOf(ref);
+    if (this.writes !== "branch" || !wt) return () => {};
+    const marker = pushMarker(this.main, wt);
+    this.pushLock(() => {
+      if (pushRunning(this.main, wt)) throw new Error(`a push is already running in ${wt} and its pre-push gate checks HEAD; wait for it to end, then run \`pr\` again`);
+      this.drainBranch(); // so this push carries what waited
+      writeJson(marker, { pid: process.pid, since: now() });
+    });
+    return () => this.pushLock(() => {
+      rmSync(marker, { force: true });
+      this.drainBranch();
+    });
   }
 
   syncBranch(ref: string, base: string): string | null {
@@ -201,10 +297,10 @@ export class LocalTasks implements TaskSource {
   }
 
   // Edit the task on its own branch, regenerate the index there, and commit only the tasks folder.
-  private onBranch(ref: string, op: Op, label: string): void {
-    const wt = this.worktreeOf(ref);
+  private onBranch(op: Op): void {
+    const wt = this.worktreeOf(op.ref);
     if (!wt) return; // no branch yet: nothing to move
-    const src = this.fileOf(ref);
+    const src = this.fileOf(op.ref);
     const file = join(wt, this.dir, basename(src));
     if (!existsSync(file)) { mkdirSync(join(wt, this.dir), { recursive: true }); copyFileSync(src, file); }
     let text = readFileSync(file, "utf8");
@@ -217,7 +313,7 @@ export class LocalTasks implements TaskSource {
       try {
         git(wt, ["add", "--", this.dir]);
         if (!git(wt, ["status", "--porcelain", "--", this.dir])) return;
-        git(wt, ["commit", "--quiet", "--no-verify", "-m", `${id}: ${label}`, "--", this.dir]);
+        git(wt, ["commit", "--quiet", "--no-verify", "-m", `${id}: ${LABEL[op.kind]}`, "--", this.dir]);
         return;
       } catch (e) {
         if (i >= 5 || !/index\.lock/.test(String((e as any).stderr ?? (e as Error).message))) throw e;
@@ -228,22 +324,33 @@ export class LocalTasks implements TaskSource {
 
   create(draft: Draft): string {
     return withLock(join(stateDir(this.main), "locks", "main"), () => {
-      // Numbers already taken: main's files (Olaf's uncommitted drafts too), 0xagent's drafts, the remote's main.
-      const names = [this.abs(), this.drafts()].flatMap((d) => (existsSync(d) ? readdirSync(d) : []));
-      try { names.push(...git(this.main, ["ls-tree", "--name-only", `origin/${this.branch}`, `${this.dir}/`]).split("\n").map((f) => basename(f))); } catch { /* no remote */ }
-      const ids = names.map((f) => Number(f.match(/^(\d+)-/)?.[1] ?? 0));
-      const id = String(Math.max(0, ...ids) + 1).padStart(4, "0");
+      const id = this.claimNumber();
       const slug = draft.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 6).join("-");
       const text = `# ${draft.title}\n\nStatus: draft\nCreated: ${today()}\nUpdated: ${today()}\n\n${draft.body.trim()}\n`;
-      if (this.writes === "branch") {
-        mkdirSync(this.drafts(), { recursive: true });
-        writeFileSync(join(this.drafts(), `${id}-${slug}.md`), text);
-      } else {
-        mkdirSync(this.abs(), { recursive: true });
-        this.commitFile(join(this.abs(), `${id}-${slug}.md`), text, `tasks: ${id} draft`, true);
-      }
+      const file = join(this.writes === "branch" ? this.drafts() : this.abs(), `${id}-${slug}.md`);
+      mkdirSync(dirname(file), { recursive: true });
+      if (this.writes === "branch") writeFileSync(file, text, { flag: "wx" });
+      else this.commitFile(file, text, `tasks: ${id} draft`, true);
       return `${this.dir}/${id}`;
     });
+  }
+
+  // The lock alone does not keep numbers apart: a holder that looks stuck loses it. A number is taken
+  // by creating its marker file exclusively, so two creators never get the same one.
+  private claimNumber(): string {
+    // Numbers already taken: main's files (Olaf's uncommitted drafts too), 0xagent's drafts, task files
+    // written in any worktree (a planner's branch), the remote's main.
+    const worktrees = git(this.main, ["worktree", "list", "--porcelain"]).split("\n").filter((l) => l.startsWith("worktree ")).map((l) => join(l.slice("worktree ".length), this.dir));
+    const names = [this.abs(), this.drafts(), ...worktrees].flatMap((d) => (existsSync(d) ? readdirSync(d) : []));
+    try { names.push(...git(this.main, ["ls-tree", "--name-only", `origin/${this.branch}`, `${this.dir}/`]).split("\n").map((f) => basename(f))); } catch { /* no remote */ }
+    const taken = join(stateDir(this.main), "task-numbers", this.dir);
+    mkdirSync(taken, { recursive: true });
+    let n = Math.max(0, ...names.map((f) => Number(f.match(/^(\d+)-/)?.[1] ?? 0)), ...readdirSync(taken).map(Number));
+    for (;;) {
+      const id = String(++n).padStart(4, "0");
+      try { writeFileSync(join(taken, id), "", { flag: "wx" }); return id; }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e; }
+    }
   }
 
   private edit(text: string, op: Op): string {
@@ -276,7 +383,7 @@ export class LocalTasks implements TaskSource {
 
   private commitFile(file: string, text: string, message: string, isNew: boolean): void {
     const rel = relative(this.main, file);
-    writeFileSync(file, text);
+    writeFileSync(file, text, { flag: isNew ? "wx" : "w" }); // a new file never replaces one
     if (isNew) git(this.main, ["add", "--", rel]);
     // `git commit -- <path>` commits only this path, whatever else is staged.
     git(this.main, ["commit", "--quiet", "--no-verify", "-m", message, "--", rel]);
@@ -296,6 +403,7 @@ export class LocalTasks implements TaskSource {
 
   // Retry queued updates in order; stop at the first one that is still unsafe, to keep the order.
   flush(): { applied: number; waiting: number; why?: string } {
+    if (this.writes === "branch") return this.pushLock(() => this.drainBranch());
     let applied = 0;
     const items = this.pending();
     for (const item of items) {

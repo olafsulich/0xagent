@@ -17,7 +17,8 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 **While it runs**
 - `0xagent status` lists runs with their T3 links. `0xagent events --last 20` shows what happened.
 - Asks and outcomes arrive as `[0xagent] ...` messages: to the door that started the task, else the one used last. A webhook body is JSON: `source`, `repo`, `kind` (`ask` or `tell`), `taskRef`, `askId` for an ask, `pageId` for a decision page, and `text`. A missed message is still in `0xagent inbox`.
-- When Olaf wants to change course mid-run: `0xagent steer <run-id> "<his words>"` puts them into the run's current turn; add `--queue` to wait until the turn ends. A run that has ended cannot be steered.
+- When Olaf wants to change course mid-run: `0xagent steer <run-id> "<his words>"` puts them into the run's current turn; add `--queue` to wait until the turn ends. A lead the watcher marked failed because its turns ended without `finish` (it was only waiting) comes back when you steer it; do not restart it with `task start`. A run that finished itself, was stopped, or whose task a newer lead took over cannot be steered.
+- A lead you tell to wait (a push turn on a shared CI runner, a go-ahead) runs `0xagent wait "<what for>"` and rests instead of being failed; your next steer wakes it. A wait longer than 4 hours reaches you once.
 - To stop a task: `0xagent stop <lead-run-id> --reason "<why>"`.
 - `0xagent capabilities` shows what the project can do now: whether the runtime is reachable, the model per template, free memory and live runs, the verification tools and the merge rule per tier.
 

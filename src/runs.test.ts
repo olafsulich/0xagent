@@ -77,6 +77,11 @@ test("spawn starts a lead with the model, prompt and thread map; a child narrows
   await assert.rejects(spawn(ctx, { template: "lead", handoff: "x", parentId: b.id, startedBy: { kind: "run", name: b.id } }), /cannot start Workers/);
 });
 
+test("a lead cannot start the light template as a Worker: it points to resume", async () => {
+  const { ctx, lead } = await setup();
+  await assert.rejects(spawn(ctx, { template: "light", handoff: "fix CI", parentId: lead.id, claims: ["src/quiz/a.ts"], startedBy: { kind: "run", name: lead.id } }), /never a Worker[\s\S]*resume <run-id>/);
+});
+
 test("depth is capped by maxDepth", async () => {
   const { ctx, lead } = await setup();
   await assert.rejects(spawn(ctx, { template: "lead", handoff: "x", parentId: lead.id, startedBy: { kind: "run", name: lead.id } }), /sub-lead: give it --budget/);

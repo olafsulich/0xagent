@@ -31,6 +31,11 @@ export type ModelClass = "strong" | "fast" | "independent";
 export const MODEL_CLASSES: ModelClass[] = ["strong", "fast", "independent"];
 export type Tier = "composes" | "extends" | "oneWayDoor";
 export type MergeRule = "auto" | "auto-after-review" | "human";
+export const MERGE_RULES: MergeRule[] = ["auto", "auto-after-review", "human"];
+export const TIER_NAMES: Tier[] = ["composes", "extends", "oneWayDoor"];
+// A declarative override of the flat `merge` map: it applies to a PR file when every key it sets matches.
+// branch: a glob on the PR's base branch; tier: the PR's tier; paths: globs on the file. Last match wins per file.
+export interface MergeRuleEntry { branch?: string; paths?: string[]; tier?: Tier; rule: MergeRule }
 // verifier: a verifier run must pass before a PR merges itself. ci-and-review: no verifier; CI and an independent review at the head are the gate.
 export type Verify = "verifier" | "ci-and-review";
 
@@ -49,6 +54,7 @@ export interface ProjectConfig {
   risk: { oneWayDoor: string[] };
   light: { paths: string[]; exclude: string[]; maxLines: number }; // the light lane: what a one-agent task may change (src/lane.ts)
   merge: Record<Tier, MergeRule>;
+  mergeRules?: MergeRuleEntry[]; // optional, in order; see mergeRuleFor in src/mergepolicy.ts
   verify: Verify;
   maxDepth: number;
   push: boolean;
@@ -106,7 +112,22 @@ export function validate(p: ProjectConfig, file: string): void {
   const fail = (msg: string): never => { throw new Error(`${file}: ${msg}`); };
   if (!["t3", "hc", "headless"].includes(p.runtime)) fail(`runtime must be t3, hc or headless, not ${JSON.stringify(p.runtime)}`);
   if (p.merge.oneWayDoor !== "human") fail("merge.oneWayDoor is always \"human\"; it cannot be automatic");
-  for (const [tier, rule] of Object.entries(p.merge)) if (!["auto", "auto-after-review", "human"].includes(rule)) fail(`merge.${tier}: unknown rule ${JSON.stringify(rule)}`);
+  for (const [tier, rule] of Object.entries(p.merge)) if (!MERGE_RULES.includes(rule)) fail(`merge.${tier}: unknown rule ${JSON.stringify(rule)}`);
+  if (p.mergeRules !== undefined) {
+    if (!Array.isArray(p.mergeRules)) fail("mergeRules must be a list of { branch?, paths?, tier?, rule }");
+    for (const [i, e] of (p.mergeRules as unknown[]).entries()) {
+      const at = `mergeRules[${i}]`;
+      if (!e || typeof e !== "object" || Array.isArray(e)) { fail(`${at} must be an object`); continue; }
+      const r = e as Record<string, unknown>;
+      for (const k of Object.keys(r)) if (!["branch", "paths", "tier", "rule"].includes(k)) fail(`${at}: unknown key ${JSON.stringify(k)} (use branch, paths, tier, rule)`);
+      if (!MERGE_RULES.includes(r.rule as MergeRule)) fail(`${at}.rule must be auto, auto-after-review or human, not ${JSON.stringify(r.rule)}`);
+      if (r.branch !== undefined && (typeof r.branch !== "string" || !r.branch.trim())) fail(`${at}.branch must be a glob on the base branch`);
+      if (r.tier !== undefined && !TIER_NAMES.includes(r.tier as Tier)) fail(`${at}.tier must be one of ${TIER_NAMES.join(", ")}, not ${JSON.stringify(r.tier)}`);
+      if (r.paths !== undefined && (!Array.isArray(r.paths) || !r.paths.length || r.paths.some((x) => typeof x !== "string" || !x.trim()))) fail(`${at}.paths must be a non-empty list of globs`);
+      if (r.rule === "auto" && (r.tier === undefined || r.tier === "oneWayDoor")) fail(`${at}: a rule that can apply to oneWayDoor cannot be "auto"; set tier to composes or extends, or use auto-after-review or human`);
+      if (r.rule === "auto" && p.verify === "ci-and-review") fail(`${at}: verify: ci-and-review needs every merge rule to be auto-after-review or human`);
+    }
+  }
   if (p.verify !== "verifier" && p.verify !== "ci-and-review") fail(`verify must be verifier or ci-and-review, not ${JSON.stringify(p.verify)}`);
   if (p.verify === "ci-and-review" && Object.values(p.merge).includes("auto")) fail("verify: ci-and-review needs every merge rule to be auto-after-review or human, so no PR merges itself without an independent review");
   const t = p.tasks as { source?: string; dir?: unknown; writes?: unknown; command?: unknown; repo?: unknown; team?: unknown };

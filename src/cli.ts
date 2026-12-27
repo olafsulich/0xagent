@@ -26,7 +26,7 @@ import { consultQuestion, deciderSettings, PROVIDERS, setDecider, shadowEvent, s
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
-import { holdLeadSummary, openPr, TIERS } from "./pipeline.ts";
+import { heldPrs, holdLeadSummary, holdPr, mergeManually, openPr, TIERS, unholdPr } from "./pipeline.ts";
 import type { Tier } from "./config.ts";
 
 // Tests swap the runtime; the CLI uses the project's.
@@ -86,6 +86,11 @@ const USAGE = `0xagent ${toolVersion()}
   guide                              how the front-door agent (T3 session, Grok Bot) drives 0xagent
   inbox [--all | --digest] [--ack]   what is waiting for Olaf (asks, outcomes) or the digest
   capabilities                       what this project can do now: runtime, models, memory, tools, merge rules
+  merge <pr> --reviewed <sha> --reason "<why>"
+                                     merge a PR yourself, pinned to the head you reviewed (<pr>: number, URL or task ref);
+                                     CI must be green and the PR mergeable; a held PR is refused. Logged as merge.manual
+  hold <pr|task> [--reason "<why>"] | unhold <pr|task>
+                                     keep 0xagent from merging a PR (any rule) until it is unheld; status lists held PRs
   mcp                                the same calls as an MCP server on stdio (for T3 or Claude Code)
   t3 login [--url <t3 server>]       sign in at T3 for the 30-day full-access credential (Olaf approves in the browser)
 
@@ -223,6 +228,7 @@ export async function main(argv: string[]): Promise<number> {
       `tasks     ${t.source === "command" ? `command: ${t.command}` : `files in ${t.dir}/${t.writes ? ` (writes: ${t.writes})` : ""}`}`,
       `forge     ${caps.forge}`,
       `merge     ${Object.entries(caps.merge).map(([k, v]) => `${k}: ${v}`).join(", ")}`,
+      ...(caps.mergeRules.length ? [`rules     ${caps.mergeRules.map((r) => `${[r.branch && `branch ${r.branch}`, r.tier && `tier ${r.tier}`, r.paths && `paths ${r.paths.join(" ")}`].filter(Boolean).join(", ") || "any PR"} -> ${r.rule}`).join("; ")} (last match per file wins, the strictest file decides)`] : []),
       `decider   ${caps.decider.provider}, ${caps.decider.keyConfigured ? `${caps.decider.mode} mode` : "no key"}`,
     ].join("\n"));
     return 0;
@@ -335,7 +341,33 @@ export async function main(argv: string[]): Promise<number> {
     const result = flag(a, "result-file") ? readFileSync(flag(a, "result-file")!, "utf8") : flag(a, "result");
     const pr = await openPr(c, c.forge, me(), { title, body, tier, why: flag(a, "why")!, result });
     watch();
-    out(json ? pr : `${pr.url} tier ${pr.tier}${pr.tier !== tier ? ` (raised by the path floor from ${tier})` : ""}, merge: ${cfg.project.merge[pr.tier]}`, json);
+    out(json ? pr : `${pr.url} tier ${pr.tier}${pr.tier !== tier ? ` (raised by the path floor from ${tier})` : ""}, merge: ${pr.rule ?? cfg.project.merge[pr.tier]}`, json);
+    return 0;
+  }
+
+  if (cmd === "merge" || cmd === "hold" || cmd === "unhold") {
+    // Who is calling, for the audit trail: a run, a door (T3 thread or webhook), or the plain CLI.
+    const runId = currentRunId(repo, flag(a, "run"));
+    const by: Starter = runId ? { kind: "run", name: runId } : callDoor ? { kind: "door", name: callDoor.kind === "webhook" ? callDoor.name : callDoor.kind === "t3" ? `t3:${callDoor.threadId}` : "cli" } : { kind: "cli", name: "cli" };
+    // Merging past the policy and releasing a hold are Olaf's: a run (a Worker or a lead) is what the hold and the policy hold back.
+    if (by.kind === "run" && cmd !== "hold") throw new Error(`${cmd} is for Olaf, from his door or the CLI, not for a run (${by.name}): ${cmd === "merge" ? "the merge policy decides what a run can merge" : "a hold is lifted by Olaf"}. Ask Olaf with \`${cmdName} ask\` instead.`);
+    const ref = sub ?? "";
+    if (!ref) throw new Error(`${cmd} needs a PR (number, URL or task ref)`);
+    if (cmd === "merge") {
+      const c = ctx();
+      if (!c.forge) throw new Error(`forge is "${cfg.project.forge}" in ${cfg.projectFile}; there is no forge to merge on`);
+      const r = mergeManually(c, c.forge, ref, { reviewed: flag(a, "reviewed") ?? "", reason: flag(a, "reason") ?? "", by });
+      watch(); // the watcher closes the task once it sees the PR merged
+      out(json ? { url: r.pr.url, sha: r.sha, by } : `merged ${r.pr.url} at ${r.sha.slice(0, 7)} (logged as merge.manual)`, json);
+      return 0;
+    }
+    if (cmd === "hold") {
+      const pr = holdPr(repo, ref, { reason: flag(a, "reason"), by });
+      out(json ? pr : `held ${pr.url}: ${pr.hold!.reason}. 0xagent will not merge it until \`${cmdName} unhold ${ref}\`.`, json);
+      return 0;
+    }
+    const { pr, was } = unholdPr(repo, ref, { by });
+    out(json ? { url: pr.url, was } : was ? `released ${pr.url}; its merge rule applies again` : `${pr.url} was not held`, json);
     return 0;
   }
 
@@ -370,11 +402,13 @@ export async function main(argv: string[]): Promise<number> {
     const task = flag(a, "task");
     const runs = listRuns(repo).filter((r) => (!task || r.taskRef === task) && (bool(a, "all") || !TERMINAL.includes(r.state) || Date.now() - Date.parse(r.updated) < 86400000));
     const credential = (await ctx().runtime.credential?.().catch(() => null)) ?? null;
-    if (json) { out({ credential, runs }, true); return 0; }
+    const held = heldPrs(repo).filter((h) => !task || h.taskRef === task);
+    if (json) { out({ credential, runs, held: held.map((h) => ({ taskRef: h.taskRef, url: h.pr.url, ...h.pr.hold })) }, true); return 0; }
     if (credential) console.log(`t3 sign-in: ${credential.ceiling}${credential.expiresAt ? `, expires ${credential.expiresAt}` : ""}`);
     if (credential?.warning) console.log(`warning: ${credential.warning}`);
     const on = { permission: " [T3 permission prompt]", user_input: " [question]" };
     for (const r of runs) console.log(`${"  ".repeat(r.depth - 1)}${r.id} ${r.role.padEnd(10)} ${r.state.padEnd(11)} ${r.taskRef ?? ""} ${r.stamp.model}${r.inputWait?.kind ? on[r.inputWait.kind] : ""}${r.handle?.link ? ` ${r.handle.link}` : ""}`);
+    for (const h of held) console.log(`HELD ${h.taskRef} ${h.pr.url}: ${h.pr.hold!.reason} (${h.pr.hold!.by.kind} ${h.pr.hold!.by.name}, ${h.pr.hold!.at})`);
     return 0;
   }
 
@@ -612,6 +646,7 @@ export async function capabilities(repo: string, cfg: Config, runtime: () => Run
     tasks: p.tasks,
     forge: p.forge,
     merge: p.merge,
+    mergeRules: p.mergeRules ?? [],
     decider: { provider: j.provider, keyConfigured: Boolean(j.key), mode: j.mode, model: j.model, threshold: j.threshold },
   };
 }

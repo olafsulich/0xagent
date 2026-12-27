@@ -4,7 +4,7 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 
 **Start of a session:** run `0xagent inbox` in the project's repo and tell Olaf about anything waiting: decisions first, then outcomes.
 
-**Where you run it:** in the project's repo on the VPS (`cd ~/projects/<repo>`, or pass `--cwd <repo>`). From T3 or Claude Code you may use the MCP server instead of the CLI: `0xagent mcp --cwd <repo>` over stdio. Its tools (`task_new`, `task_start`, `status`, `steer`, `stop`, `asks`, `answer`, `inbox`, `guide`, `capabilities`, `events`, `swarm`, `decider`) run the same commands, so everything below holds for both. A Grok Bot bot adds `--door <bot>` to `task new` and `task start` (e.g. `--door course-platform`): that task's asks and outcomes are then POSTed to the bot's webhook from `~/.config/<bot>-finish-wake.env`. A T3 session needs no flag.
+**Where you run it:** in the project's repo on the VPS (`cd ~/projects/<repo>`, or pass `--cwd <repo>`). From T3 or Claude Code you may use the MCP server instead of the CLI: `0xagent mcp --cwd <repo>` over stdio. Its tools (`task_new`, `task_start`, `status`, `steer`, `stop`, `asks`, `answer`, `inbox`, `merge`, `hold`, `unhold`, `guide`, `capabilities`, `events`, `swarm`, `decider`) run the same commands, so everything below holds for both. A Grok Bot bot adds `--door <bot>` to `task new` and `task start` (e.g. `--door course-platform`): that task's asks and outcomes are then POSTed to the bot's webhook from `~/.config/<bot>-finish-wake.env`. A T3 session needs no flag.
 
 **Starting work**
 - A ready task file: `0xagent task start tasks/0062`. Add `--note "<what Olaf said>"` when he added context.
@@ -15,6 +15,7 @@ You are the agent Olaf talks to (a T3 Code session, Grok Bot). You do not build 
 - `0xagent task list --status ready` shows what is ready.
 
 **While it runs**
+- `0xagent hold <pr|task> --reason "..."` keeps 0xagent from merging a PR until `0xagent unhold <pr|task>`; `status` lists held PRs. `0xagent merge <pr> --reviewed <sha> --reason "..."` merges a PR yourself, pinned to the head Olaf reviewed, when CI is green and the PR is mergeable (it refuses a held PR); it is logged in the events. `merge` and `unhold` are yours, never a Worker's (a run is refused); a Worker may `hold`.
 - `0xagent status` lists runs with their T3 links. `0xagent events --last 20` shows what happened.
 - Asks and outcomes arrive as `[0xagent] ...` messages: to the door that started the task, else the one used last. A webhook body is JSON: `source`, `repo`, `kind` (`ask` or `tell`), `taskRef`, `askId` for an ask, `pageId` for a decision page, and `text`. A missed message is still in `0xagent inbox`.
 - When Olaf wants to change course mid-run: `0xagent steer <run-id> "<his words>"` puts them into the run's current turn; add `--queue` to wait until the turn ends. A lead the watcher marked failed because its turns ended without `finish` (it was only waiting) comes back when you steer it; do not restart it with `task start`. A run that finished itself, was stopped, or whose task a newer lead took over cannot be steered.

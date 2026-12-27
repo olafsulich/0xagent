@@ -1,6 +1,6 @@
 # Phase 1 PR #1: declarative merge policy + pinned, logged merge controls (generic
 
-Status: active
+Status: done
 Created: 2026-12-27
 Updated: 2026-12-27
 Owner: 0xagent:r20261227165302759peim
@@ -34,3 +34,9 @@ Done when:
 
 PR https://github.com/olafsulich/0xagent/pull/13 (tier oneWayDoor: Loosens the invariant that oneWayDoor merges are always human and changes merge authority (the factory's trust boundary); Olaf should merge.).
 PR https://github.com/olafsulich/0xagent/pull/13 (tier oneWayDoor: Loosens the invariant that oneWayDoor merges are always human and changes merge authority (the factory's trust boundary); Olaf should merge.).
+
+## Result
+
+PR #13 merged
+
+PR: https://github.com/olafsulich/0xagent/pull/13

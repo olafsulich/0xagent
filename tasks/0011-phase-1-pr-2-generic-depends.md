@@ -1,6 +1,6 @@
 # Phase 1 PR #2: generic depends_on auto-start queue + /proc/pressure/cpu some avg
 
-Status: active
+Status: done
 Created: 2026-12-27
 Updated: 2026-12-27
 Owner: 0xagent:r20261227182321249co64
@@ -33,3 +33,9 @@ Done when:
 ## Notes
 
 PR https://github.com/olafsulich/0xagent/pull/14 (tier extends: Changes the watcher's behaviour in the core engine: it starts tasks by itself and defers lead starts on CPU pressure. Reversible through config, with no data migration, so not a one-way door.).
+
+## Result
+
+PR #14 merged
+
+PR: https://github.com/olafsulich/0xagent/pull/14

@@ -221,15 +221,17 @@ export function cpuBlock(ctx: Ctx): { some60: number; max: number } | null {
   return some60 !== null && some60 >= max ? { some60, max } : null;
 }
 
-// Starts a queued run when there is memory and CPU for it; otherwise leaves it queued for `watch`.
+// Starts a queued run when there is memory (and, for a task's lead, CPU) for it; otherwise leaves it queued for `watch`.
+// CPU pressure holds only new leads (depth 1): a Worker belongs to a lead already running, which may be waiting on it.
 export async function tryStart(ctx: Ctx, run: Run): Promise<Run> {
   const { main } = ctx;
+  const busy = run.depth === 1 ? cpuBlock(ctx) : null;
+  if (!busy && run.cpuWait) run = patchRun(main, run.id, () => ({ cpuWait: undefined })); // the wait is over: the next one is told again
   const free = (ctx.memMb ?? availableMb)();
   if (free < ctx.cfg.project.minFreeMb) {
     emit(main, { type: "run.waiting-for-memory", runId: run.id, taskRef: run.taskRef, data: { freeMb: free, needMb: ctx.cfg.project.minFreeMb } });
     return run;
   }
-  const busy = cpuBlock(ctx);
   if (busy) {
     if (run.cpuWait) return run; // told already; the run waits for a later tick
     emit(main, { type: "run.waiting-for-cpu", runId: run.id, taskRef: run.taskRef, data: busy });

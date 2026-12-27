@@ -1,6 +1,6 @@
 import "./testkit.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import { watchOnce } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import type { Runtime } from "./runtime.ts";
 import { autoStartTick } from "./autostart.ts";
-import { getRun, listRuns, readEvents } from "./store.ts";
+import { getRun, listRuns, readEvents, setRunState } from "./store.ts";
 import { LocalTasks, parseDepends } from "./tasks.ts";
 import { scratchRepo } from "./testkit.ts";
 
@@ -187,4 +187,56 @@ test("auto-start: an unknown or failed prerequisite leaves the task waiting and 
   assert.deepEqual(events("task.dependency-failed")[0].data, { dependency: "tasks/0001" });
   assert.equal(events("task.dependency-unknown").length, 2, "one per unknown ref");
   assert.equal(listRuns(repo).length, 0);
+});
+
+test("the CPU gate holds a task's lead but never a Worker of a running lead", async () => {
+  const { repo, f, ctx, state, events } = setup({ "tasks/0001-a.md": task("A", "ready") });
+  const { startTask } = await import("./start.ts");
+  const { spawn } = await import("./runs.ts");
+  const lead = await startTask(ctx, "tasks/0001");
+  assert.equal(lead.state, "working");
+  state.cpu = 95;
+  const worker = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/**"], startedBy: { kind: "run", name: lead.id } });
+  assert.equal(worker.state, "working", "a Worker is not held by CPU pressure");
+  assert.equal(events("run.waiting-for-cpu").length, 0);
+  writeFileSync(join(repo, "tasks/0002-b.md"), task("B", "ready"));
+  const other = await startTask(ctx, "tasks/0002");
+  assert.equal(other.state, "queued", "a new lead is held");
+  assert.equal(events("run.waiting-for-cpu").length, 1);
+  assert.equal(f.started.length, 2);
+});
+
+test("a second CPU wait is told again once a tick found the pressure below the ceiling", async () => {
+  const { ctx, state, events } = setup({ "tasks/0001-a.md": task("A", "ready") });
+  const { startTask } = await import("./start.ts");
+  const { tryStart } = await import("./runs.ts");
+  state.cpu = 95;
+  const run = await startTask(ctx, "tasks/0001");
+  assert.equal(events("run.waiting-for-cpu").length, 1);
+  state.cpu = 10;
+  state.mem = 100; // below the ceiling, but memory still holds it
+  assert.equal((await tryStart(ctx, getRun(ctx.main, run.id))).state, "queued");
+  state.cpu = 95;
+  state.mem = 9000;
+  await tryStart(ctx, getRun(ctx.main, run.id));
+  assert.equal(events("run.waiting-for-cpu").length, 2);
+});
+
+test("auto-start: a task whose file still reads ready after its start is never started a second time", async () => {
+  const files = { "tasks/0001-a.md": task("A", "done"), "tasks/0002-b.md": task("B", "ready", "0001") };
+  // Branch mode: the task moves on its own branch, so main's file keeps reading ready.
+  const project = { tasks: { source: "files", dir: "tasks", writes: "branch" } };
+  for (const forget of ["state", "runs"] as const) {
+    const { repo, f, ctx } = setup(files, project);
+    await autoStartTick(ctx);
+    assert.equal(f.started.length, 1);
+    assert.equal(new LocalTasks(repo, "tasks", { writes: "branch" }).get("0002").status, "ready", "main still reads ready");
+    const [run] = listRuns(repo);
+    setRunState(repo, run.id, "done"); // the lead ended: no live lead is left to stop a second start
+    if (forget === "state") rmSync(join(repo, ".0xagent/autostart.json")); // only the run record remains
+    else rmSync(join(repo, ".0xagent/runs", run.id), { recursive: true }); // only autostart.json remains
+    await autoStartTick(ctx);
+    await autoStartTick(ctx);
+    assert.equal(f.started.length, 1, `not started again (kept: ${forget === "state" ? "run record" : "autostart.json"})`);
+  }
 });

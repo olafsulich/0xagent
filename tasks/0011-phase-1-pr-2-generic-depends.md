@@ -29,3 +29,7 @@ Done when:
 ## Done when
 
 - (the lead turns this into an agreement first)
+
+## Notes
+
+PR https://github.com/olafsulich/0xagent/pull/14 (tier extends: Changes the watcher's behaviour in the core engine: it starts tasks by itself and defers lead starts on CPU pressure. Reversible through config, with no data migration, so not a one-way door.).

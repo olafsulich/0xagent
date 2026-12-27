@@ -79,3 +79,25 @@ test("mcp: initialize, tools/list and tool calls that run the CLI", async () => 
   }
   assert.deepEqual(s.stray, []);
 });
+
+test("mcp: merge and unhold are refused when the server runs inside a run; hold is not", async () => {
+  const repo = scratchRepo({ "tasks/0001-quiz.md": TASK });
+  process.env.OXAGENT_RUN = "r-a-worker"; // what a run's session carries; the server and its CLI calls inherit it
+  const s = server(repo);
+  try {
+    await s.request("initialize", { protocolVersion: "2025-06-18" });
+    const call = async (name: string, args: Record<string, unknown>) => (await s.request("tools/call", { name, arguments: args })).result;
+    const merge = await call("merge", { pr: "7", reviewed: "abcdef1", reason: "because" });
+    assert.equal(merge.isError, true);
+    assert.match(merge.content[0].text, /merge is for Olaf.*not for a run \(r-a-worker\)/);
+    const unhold = await call("unhold", { pr: "7" });
+    assert.equal(unhold.isError, true);
+    assert.match(unhold.content[0].text, /unhold is for Olaf/);
+    const hold = await call("hold", { pr: "7" });
+    assert.equal(hold.isError, true);
+    assert.match(hold.content[0].text, /no open PR for "7"/); // it got past the caller check
+  } finally {
+    delete process.env.OXAGENT_RUN;
+    await s.close();
+  }
+});

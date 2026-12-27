@@ -11,7 +11,8 @@ export interface PrState {
   ci: "green" | "red" | "pending" | "none";
   failing: string[];
   mergeable: boolean | null;
-  files: string[];
+  files: string[]; // gh may list only the first 100 of a large PR
+  changedFiles?: number; // how many files the PR changes; more than files.length means the list is cut short
   head?: string; // the PR's head commit
   base?: string; // the branch the PR merges into
 }
@@ -69,11 +70,12 @@ export function github(): Forge {
       run(worktree, "gh", ["pr", "edit", String(number), "--body", body]);
     },
     pr(worktree, number) {
-      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files,headRefOid,baseRefName"]));
+      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files,headRefOid,baseRefName,changedFiles"]));
       return {
         number: j.number, url: j.url, state: j.state, mergedAt: j.mergedAt ?? null, ...ciOf(j.statusCheckRollup ?? []),
         mergeable: j.mergeable === "MERGEABLE" ? true : j.mergeable === "CONFLICTING" ? false : null,
         files: (j.files ?? []).map((f: any) => f.path),
+        changedFiles: typeof j.changedFiles === "number" ? j.changedFiles : undefined,
         head: j.headRefOid ?? undefined,
         base: j.baseRefName ?? undefined,
       };

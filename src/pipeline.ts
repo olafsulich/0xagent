@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stateDir } from "./config.ts";
-import type { MergeRule, Tier, Verify } from "./config.ts";
+import type { MergeRule, ProjectConfig, Tier, Verify } from "./config.ts";
 import { coveredBy } from "./coverage.ts";
 import type { Forge, PrState } from "./forge.ts";
 import { mergeRuleFor } from "./mergepolicy.ts";
@@ -375,6 +375,14 @@ async function forgeFailed(ctx: Ctx, ws: Workspace, error: string): Promise<void
   if (tell) await stall(ctx.main, ctx.runtime, { taskRef: ws.taskRef, text: `${ws.taskRef}: checking PR ${pr.url} has failed ${fails.count} times in a row, so 0xagent cannot merge or close it. ${error.slice(0, 600)}` }, { pr: pr.url, failures: fails.count, error });
 }
 
+// The merge rule for a PR as the forge reports it. When the forge cut the file list short and some rule is scoped by
+// path, a file that is not listed could change which rule applies, so the PR fails closed to human.
+export function ruleOf(project: Pick<ProjectConfig, "merge" | "mergeRules">, tier: Tier, base: string, s: Pick<PrState, "files" | "changedFiles">): MergeRule {
+  const cut = s.changedFiles !== undefined && s.changedFiles > s.files.length;
+  if (cut && (project.mergeRules ?? []).some((r) => r.paths)) return "human";
+  return mergeRuleFor(project, { tier, base, files: s.files });
+}
+
 // Why this PR cannot merge right now, from what the forge says about its CI and mergeability; null when it can.
 // One definition for the watcher's auto-merge and the manual override.
 export function mergeGate(s: PrState, pr: PrRecord): string | null {
@@ -409,7 +417,7 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     open++;
     const head = s.head ?? pr.head;
     const base = s.base ?? pr.base ?? defaultBranch(main);
-    const rule = mergeRuleFor(cfg.project, { tier: pr.tier, base, files: s.files });
+    const rule = ruleOf(cfg.project, pr.tier, base, s);
     if (needsReview(pr.tier, rule)) ensureCoverage(ctx, ws, pr, head, base);
     await settleReviews(ctx, forge, ws, pr, head, rule);
     // A note is sent once per occurrence: clear it once its condition is gone, so a second red CI or

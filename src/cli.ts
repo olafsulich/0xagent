@@ -349,6 +349,8 @@ export async function main(argv: string[]): Promise<number> {
     // Who is calling, for the audit trail: a run, a door (T3 thread or webhook), or the plain CLI.
     const runId = currentRunId(repo, flag(a, "run"));
     const by: Starter = runId ? { kind: "run", name: runId } : callDoor ? { kind: "door", name: callDoor.kind === "webhook" ? callDoor.name : callDoor.kind === "t3" ? `t3:${callDoor.threadId}` : "cli" } : { kind: "cli", name: "cli" };
+    // Merging past the policy and releasing a hold are Olaf's: a run (a Worker or a lead) is what the hold and the policy hold back.
+    if (by.kind === "run" && cmd !== "hold") throw new Error(`${cmd} is for Olaf, from his door or the CLI, not for a run (${by.name}): ${cmd === "merge" ? "the merge policy decides what a run can merge" : "a hold is lifted by Olaf"}. Ask Olaf with \`${cmdName} ask\` instead.`);
     const ref = sub ?? "";
     if (!ref) throw new Error(`${cmd} needs a PR (number, URL or task ref)`);
     if (cmd === "merge") {

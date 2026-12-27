@@ -10,7 +10,7 @@ import { setDecider } from "./decider.ts";
 import { deliver, inbox, noteDoor } from "./delivery.ts";
 import { ciOf, github } from "./forge.ts";
 import type { Forge, PrState } from "./forge.ts";
-import { checkPrs, getPr, heldPrs, holdPr, mergeManually, openPr, pathFloor, unholdPr } from "./pipeline.ts";
+import { checkPrs, getPr, heldPrs, holdPr, mergeManually, openPr, pathFloor, ruleOf, unholdPr } from "./pipeline.ts";
 import { main as cli, useRuntime } from "./cli.ts";
 import { finish, spawn } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
@@ -573,7 +573,7 @@ test("branch mode: `pr` does not start while another push of the task runs", asy
 test("forge: merge runs gh pr merge with --match-head-commit <sha>, and pr reads the base branch", async () => {
   const dir = mkdtempSync(join(tmpdir(), "0xa-gh-"));
   const log = join(dir, "args");
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> '${log}'\nif [ "$2" = view ]; then echo '{"number":7,"url":"u","state":"OPEN","mergeable":"MERGEABLE","files":[],"headRefOid":"abc123","baseRefName":"trunk"}'; fi\n`);
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> '${log}'\nif [ "$2" = view ]; then echo '{"number":7,"url":"u","state":"OPEN","mergeable":"MERGEABLE","files":[],"changedFiles":150,"headRefOid":"abc123","baseRefName":"trunk"}'; fi\n`);
   chmodSync(join(dir, "gh"), 0o755);
   const path = process.env.PATH;
   process.env.PATH = `${dir}:${path}`;
@@ -581,6 +581,7 @@ test("forge: merge runs gh pr merge with --match-head-commit <sha>, and pr reads
     const s = github().pr(tmpdir(), 7);
     assert.equal(s.base, "trunk");
     assert.equal(s.head, "abc123");
+    assert.equal(s.changedFiles, 150);
     github().merge(tmpdir(), 7, "abc123");
   } finally { process.env.PATH = path; }
   const calls = readFileSync(log, "utf8").trim().split("\n");
@@ -782,4 +783,51 @@ test("cli: merge, hold, unhold and status work end to end, with a non-zero exit 
   const ev = readEvents(repo).find((e) => e.type === "merge.manual")!;
   assert.equal((ev.data as any).caller.kind, "cli");
   assert.equal((ev.data as any).reason, "ok");
+});
+
+test("a file list the forge cut short fails closed: with path rules the PR is human, however the listed files match", async () => {
+  const rules = { risk: { oneWayDoor: ["src/quiz/**"] }, mergeRules: [{ branch: "stage", tier: "oneWayDoor", paths: ["src/quiz/**"], rule: "auto-after-review" }] };
+  const listed = Array.from({ length: 100 }, (_, i) => `src/quiz/f${i}.ts`);
+  const project = loadConfig(scratchRepo({ "0xagent.json": JSON.stringify(rules) })).project;
+  assert.equal(ruleOf(project, "oneWayDoor", "stage", { files: listed }), "auto-after-review"); // an unknown count is not a cut
+  assert.equal(ruleOf(project, "oneWayDoor", "stage", { files: listed, changedFiles: 100 }), "auto-after-review");
+  assert.equal(ruleOf(project, "oneWayDoor", "stage", { files: listed, changedFiles: 150 }), "human");
+  // with no path-scoped rule the files cannot change the rule, so the default behaviour is kept
+  const flat = loadConfig(scratchRepo({ "0xagent.json": JSON.stringify({ mergeRules: [{ branch: "stage", tier: "composes", rule: "auto-after-review" }] }) })).project;
+  assert.equal(ruleOf(flat, "composes", "stage", { files: listed, changedFiles: 150 }), "auto-after-review");
+  assert.equal(ruleOf(loadConfig(scratchRepo()).project, "composes", "main", { files: listed, changedFiles: 150 }), "auto");
+
+  // end to end: the same PR merges after a review when the list is complete, never when 150 files changed and 100 are listed
+  for (const [changedFiles, merges] of [[100, true], [150, false]] as const) {
+    const t = await setup(rules);
+    const pr = await openPr(t.ctx, t.fg.forge, t.lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+    const v = await spawn(t.ctx, { template: "verifier", handoff: "x", parentId: t.lead.id, startedBy: t.by });
+    await finish(t.ctx, v.id, "done", "ok", "pass");
+    await finish(t.ctx, reviewers(t.repo)[0].id, "done", "PASS", "pass");
+    t.fg.set({ head: pr.head, base: "stage", files: listed.map((f) => f), changedFiles });
+    // the builders claim src/quiz/**, so the claims check passes for every listed file
+    await checkPrs(t.ctx, t.fg.forge);
+    assert.deepEqual(t.fg.merged, merges ? [pr.head] : [], `changedFiles ${changedFiles}`);
+  }
+});
+
+test("cli: merge and unhold refuse a caller that is a run; the hold stays, nothing merges, nothing is logged; hold is allowed", async () => {
+  const { repo, f, fg, ctx, lead, ws } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  fg.set({ head: pr.head, base: "main" });
+  useRuntime(f.rt, fg.forge);
+  const log = console.log;
+  console.log = () => {};
+  try {
+    assert.equal(await cli(["hold", "7", "--reason", "by a worker", "--run", lead.id, "--cwd", repo]), 0); // anyone may hold
+    assert.equal(getPr(repo, ws.key)!.hold?.by.kind, "run");
+    const before = readEvents(repo).length;
+    await assert.rejects(cli(["unhold", "7", "--run", lead.id, "--cwd", repo]), /unhold is for Olaf.*not for a run/);
+    await assert.rejects(cli(["merge", "7", "--reviewed", pr.head!, "--reason", "ok", "--run", lead.id, "--cwd", repo, "--no-watch"]), /merge is for Olaf.*not for a run/);
+    assert.ok(getPr(repo, ws.key)!.hold, "the hold is still there");
+    assert.deepEqual(fg.merged, []);
+    assert.equal(readEvents(repo).length, before);
+    assert.equal(await cli(["unhold", "7", "--cwd", repo]), 0); // Olaf, from the plain CLI
+    assert.equal(getPr(repo, ws.key)!.hold, undefined);
+  } finally { console.log = log; useRuntime(null); }
 });

@@ -16,7 +16,7 @@ import { GitHubIssues, LinearIssues } from "./tasksources.ts";
 import type { Runner } from "./tasksources.ts";
 import { getWorkspace, workspaceKey } from "./workspace.ts";
 
-export interface Task { ref: string; title: string; body: string; url: string; status: string; file?: string }
+export interface Task { ref: string; title: string; body: string; url: string; status: string; file?: string; depends?: string[] }
 export interface Outcome { status: "done" | "failed"; summary: string; pr?: string }
 export interface Draft { title: string; body: string }
 
@@ -36,6 +36,13 @@ export interface TaskSource {
   finish(ref: string, outcome: Outcome): void;
   list(filter?: { status?: string }): Task[];
   create(draft: Draft): string;
+}
+
+// A task's "Depends:" header: refs of the tasks that must be done first, separated by commas or spaces.
+// "-", empty or missing means none. 0xagent only stores and enforces it; who depends on what is the project's call.
+export function parseDepends(value: string | undefined): string[] {
+  const refs = (value ?? "").split(/[\s,]+/).filter((r) => r && !/^[-–—]+$/.test(r));
+  return [...new Set(refs)];
 }
 
 const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -185,7 +192,7 @@ export class LocalTasks implements TaskSource {
     const file = this.fileOf(ref);
     const text = readFileSync(file, "utf8");
     const doc = parseHeaderDoc(text);
-    return { ref: this.refOf(file), title: doc.title, body: text, url: `${this.dir}/${basename(file)}`, status: doc.header.Status ?? "", file };
+    return { ref: this.refOf(file), title: doc.title, body: text, url: `${this.dir}/${basename(file)}`, status: doc.header.Status ?? "", file, depends: parseDepends(doc.header.Depends) };
   }
 
   list(filter: { status?: string } = {}): Task[] {

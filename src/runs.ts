@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { resolveModel, stateDir } from "./config.ts";
 import type { Config, ModelClass, Runtime as RuntimeName } from "./config.ts";
 import { appendJsonl, readJson, writeJson } from "./fsx.ts";
-import { availableMb, kill, ownedBy, processes } from "./resources.ts";
+import { availableMb, cpuPressureSome60, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
 import type { InputKind, Runtime, SessionEvent } from "./runtime.ts";
 import { emit, getRun, listAsks, listRuns, newId, now, patchRun, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
@@ -20,12 +20,14 @@ import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
 import { taskSource } from "./tasks.ts";
 import { deliver, stall, warnCredential } from "./delivery.ts";
 import { swarmTick } from "./swarm.ts";
+import { autoStartTick } from "./autostart.ts";
 
 export interface Ctx {
   main: string; // the primary worktree; all state lives under its .0xagent/
   cfg: Config;
   runtime: Runtime;
   memMb?: () => number;
+  cpuPct?: () => number | null; // CPU pressure some avg60; null = unknown (never blocks)
   procs?: () => Proc[];
   forge?: Forge | null;
 }
@@ -211,17 +213,33 @@ export async function spawn(ctx: Ctx, o: SpawnOpts): Promise<Run> {
   return tryStart(ctx, run);
 }
 
-// Starts a queued run when there is memory for it; otherwise leaves it queued for `watch`.
+// The CPU gate: the measured pressure and the ceiling when a start must wait, else null. It never fails anything.
+export function cpuBlock(ctx: Ctx): { some60: number; max: number } | null {
+  const max = ctx.cfg.project.maxCpuPressureSome60;
+  if (!max) return null; // 0 or null: off
+  const some60 = (ctx.cpuPct ?? cpuPressureSome60)();
+  return some60 !== null && some60 >= max ? { some60, max } : null;
+}
+
+// Starts a queued run when there is memory (and, for a task's lead, CPU) for it; otherwise leaves it queued for `watch`.
+// CPU pressure holds only new leads (depth 1): a Worker belongs to a lead already running, which may be waiting on it.
 export async function tryStart(ctx: Ctx, run: Run): Promise<Run> {
   const { main } = ctx;
+  const busy = run.depth === 1 ? cpuBlock(ctx) : null;
+  if (!busy && run.cpuWait) run = patchRun(main, run.id, () => ({ cpuWait: undefined })); // the wait is over: the next one is told again
   const free = (ctx.memMb ?? availableMb)();
   if (free < ctx.cfg.project.minFreeMb) {
     emit(main, { type: "run.waiting-for-memory", runId: run.id, taskRef: run.taskRef, data: { freeMb: free, needMb: ctx.cfg.project.minFreeMb } });
     return run;
   }
+  if (busy) {
+    if (run.cpuWait) return run; // told already; the run waits for a later tick
+    emit(main, { type: "run.waiting-for-cpu", runId: run.id, taskRef: run.taskRef, data: busy });
+    return patchRun(main, run.id, () => ({ cpuWait: now() }));
+  }
   const ws = getWorkspace(main, run.workspace ?? "");
   if (!ws?.projectId) return setRunState(main, run.id, "failed", { result: `workspace ${run.workspace} has no ${ctx.runtime.name} project` });
-  setRunState(main, run.id, "starting");
+  setRunState(main, run.id, "starting", { cpuWait: undefined });
   try {
     const h = await ctx.runtime.start({
       projectId: ws.projectId,
@@ -625,13 +643,17 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);
-    if (r.state === "queued") break; // still no memory; keep the order
+    // No memory is global, so the order is kept: nothing behind it can start either. A lead held by CPU
+    // alone is skipped: a Worker behind it is not CPU-gated, and later leads read the same pressure.
+    if (r.state === "queued" && (ctx.memMb ?? availableMb)() < ctx.cfg.project.minFreeMb) break;
   }
   await sweep(ctx);
   const swarmWaiting = await swarmTick(ctx).catch((e) => { emit(main, { type: "swarm.error", data: { error: (e as Error).message } }); return 0; });
   const openPrs = ctx.forge && Date.now() - (w.prsChecked ?? 0) > 45000 ? ((w.prsChecked = Date.now()), (w.openPrs = await checkPrs(ctx, ctx.forge))) : w.openPrs ?? 0;
+  // After checkPrs: a merge is what makes a prerequisite done, and the watcher may exit right after the last one.
+  const autoWaiting = await autoStartTick(ctx).catch((e) => { emit(main, { type: "autostart.error", data: { error: (e as Error).message } }); return 0; });
   const all = listRuns(main);
-  return { live: all.filter((r) => live(r) && r.state !== "queued").length + openPrs, queued: all.filter((r) => r.state === "queued").length + swarmWaiting };
+  return { live: all.filter((r) => live(r) && r.state !== "queued").length + openPrs, queued: all.filter((r) => r.state === "queued").length + swarmWaiting + autoWaiting };
 }
 
 // ---- the background watcher ----

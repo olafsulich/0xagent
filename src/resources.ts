@@ -4,6 +4,7 @@
 // survives a daemon detaching from the agent.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { freemem } from "node:os";
+import { env } from "./config.ts";
 
 const RESOURCE = /(^|[\/\s-])(chrome|chromium|chromium-browser|google-chrome|headless_shell|chrome-devtools-mcp|agent-browser)(\s|$|[-.])|ms-playwright|playwright[^\s]*\/(cli|driver)|playwright-mcp|next(-server| dev)|vite(\s|$)|wrangler(\s+dev|$)|webpack(-dev-server| serve)|(npm|pnpm|yarn|bun) (run )?(dev|start|preview)\b/i;
 
@@ -50,4 +51,18 @@ export function availableMb(meminfo = "/proc/meminfo"): number {
     if (m) return Math.floor(Number(m[1]) / 1024);
   } catch {}
   return Math.floor(freemem() / 1024 / 1024);
+}
+
+// The "some" avg60 percentage of CPU stall time from /proc/pressure/cpu (PSI): the share of the last
+// 60 seconds in which at least one task waited for a CPU. null when there is no such file (non-Linux,
+// a kernel without PSI), it cannot be read or it does not parse, so a missing signal never blocks a start.
+// OXAGENT_CPU_PRESSURE_FILE points it at another file (tests).
+export function cpuPressureSome60(file: string = env("CPU_PRESSURE_FILE") ?? "/proc/pressure/cpu"): number | null {
+  try {
+    const line = readFileSync(file, "utf8").split("\n").find((l) => /^some\s/.test(l));
+    const m = line && /\bavg60=(\d+(?:\.\d+)?)(?=\s|$)/.exec(line);
+    if (!m) return null;
+    const v = Number(m[1]);
+    return Number.isFinite(v) ? v : null;
+  } catch { return null; }
 }

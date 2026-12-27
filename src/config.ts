@@ -59,6 +59,10 @@ export interface ProjectConfig {
   maxDepth: number;
   push: boolean;
   minFreeMb: number; // a run starts only when this much memory is available; otherwise it queues
+  // A run starts only while the CPU's "some" avg60 pressure (/proc/pressure/cpu, percent) is below this; otherwise it queues.
+  // 0 or null turns the gate off. A machine without that file is never held back.
+  maxCpuPressureSome60: number | null;
+  maxLiveTasks?: number; // auto-start (a task's Depends header) starts no task while this many tasks have a live lead; unset = no limit
 }
 
 export type DecisionProvider = "jev" | "openai" | "gemini";
@@ -93,6 +97,7 @@ export const DEFAULTS: ProjectConfig = {
   maxDepth: 3,
   push: false,
   minFreeMb: 1500,
+  maxCpuPressureSome60: 70,
 };
 
 export interface Config { repo: string; project: ProjectConfig; user: UserConfig; projectFile: string; userFile: string }
@@ -145,6 +150,10 @@ export function validate(p: ProjectConfig, file: string): void {
   if (!Array.isArray(p.light.paths) || p.light.paths.some((x) => typeof x !== "string" || !x.trim())) fail("light.paths must be a list of globs");
   if (!Array.isArray(p.light.exclude) || p.light.exclude.some((x) => typeof x !== "string" || !x.trim())) fail("light.exclude must be a list of globs");
   if (!Number.isInteger(p.light.maxLines) || p.light.maxLines < 1) fail("light.maxLines must be a positive whole number");
+  const cpu = p.maxCpuPressureSome60 as unknown;
+  if (cpu !== null && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0 || cpu > 100)) fail(`maxCpuPressureSome60 must be a number from 0 to 100 (0 or null turns the gate off), not ${JSON.stringify(cpu)}`);
+  const cap = p.maxLiveTasks as unknown;
+  if (cap !== undefined && cap !== null && (!Number.isInteger(cap) || (cap as number) < 1)) fail(`maxLiveTasks must be a positive whole number, not ${JSON.stringify(cap)}`);
   if (!Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 3) fail("maxDepth must be 1, 2 or 3");
 }
 

@@ -1,8 +1,9 @@
 # Phase 1 PR #3: engine reliability (run/session state sync, safe sweep) + generic
 
-Status: draft
+Status: active
 Created: 2026-12-27
 Updated: 2026-12-27
+Owner: 0xagent:r202612272220199724aqh
 
 ## What
 

@@ -36,6 +36,10 @@ export const useRuntime = (r: RuntimeImpl | null, f?: Forge | null): void => { r
 
 interface Args { _: string[]; flags: Record<string, string[]> }
 
+// Flags that are switches. They never take the next argument as their value, so a switch placed before
+// the free text (`ask --human Should we drop it?`) cannot swallow it. `--name=value` still sets a value.
+export const SWITCHES = new Set(["ack", "all", "batch", "changes-decided", "digest", "failed", "help", "human", "irreversible", "json", "needs-authority", "no-watch", "once", "one-way-door", "propose", "queue", "quiet", "ready", "team", "tell"]);
+
 export function parseArgs(argv: string[]): Args {
   const out: Args = { _: [], flags: {} };
   for (let i = 0; i < argv.length; i++) {
@@ -44,7 +48,7 @@ export function parseArgs(argv: string[]): Args {
     if (a === "--") { out._.push(...argv.slice(i + 1)); break; }
     if (a.startsWith("--")) {
       const [k, v] = a.slice(2).split(/=(.*)/s, 2);
-      const val = v !== undefined ? v : argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
+      const val = v !== undefined ? v : !SWITCHES.has(k) && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[++i] : "true";
       (out.flags[k] ??= []).push(val);
     } else out._.push(a);
   }

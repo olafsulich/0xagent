@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { scratchRepo, TASK } from "./testkit.ts";
 import { loadConfig, userConfigDir } from "./config.ts";
-import { adviseShape, consultQuestion, decide, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowQuestion, shadowReport } from "./decider.ts";
+import { adviseShape, consultQuestion, mergeApproval, decide, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowQuestion, shadowReport } from "./decider.ts";
 import type { DecisionRecord } from "./decider.ts";
 import type { Fetch } from "./decider.ts";
 import { answerAsk, saveAsk } from "./store.ts";
@@ -219,7 +219,7 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
       [{ human: true }, /--human/],
       [{ category: "copy" }, /category copy/],
       [{ category: "merge" }, /merge approval/],
-      [{ question: "Should I merge the pull request now?" }, /asks to merge a PR/],
+      [{ question: "Should I merge the pull request now?" }, /asks for a merge/],
     ];
     for (const [i, [over, why]] of cases.entries()) {
       const q = ask(`h${i}`, over);
@@ -249,4 +249,19 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
     writeFileSync(join(userConfigDir(), "jev.key"), "");
     setDecider(loadConfig(scratchRepo()), { mode: undefined });
   }
+});
+
+test("tasks/0012: merge approvals are recognised by shape: approvals match, technical uses of the word do not", () => {
+  const approvals = [
+    "Is it OK to merge to main?", "Should this be merged?", "Can this PR land on main now?", "Merge the PR for this task?",
+    "Should I merge the pull request now?", "Ready to merge into the release branch?", "Can I merge?", "Is it safe to merge this?",
+    "Please approve the PR", "Should I merge the config module into main?", "Is the PR OK to be merged now?",
+  ];
+  const technical = [
+    "Should the PR use squash merge or a merge commit?", "Do I merge the two config helpers into one module in this PR?",
+    "How should I resolve the merge conflict in the PR: take theirs or ours?", "Should the deep-merge of config keep arrays or replace them? (affects this PR)",
+    "Merge the two helpers into one?", "Should I merge these duplicate functions?", "Which marker?", "Inline the helper or keep it?",
+  ];
+  for (const q of approvals) assert.ok(mergeApproval(q), q);
+  for (const q of technical) assert.ok(!mergeApproval(q), q);
 });

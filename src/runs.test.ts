@@ -11,9 +11,9 @@ import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import { createT3Runtime } from "./runtime.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
-import { getRun, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
+import { getRun, listAsks, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
-import { main as cli, useRuntime } from "./cli.ts";
+import { main as cli, parseArgs, SWITCHES, useRuntime } from "./cli.ts";
 
 function fakeRuntime() {
   const sent: { threadId: string; text: string; delivery: string }[] = [];
@@ -1359,7 +1359,7 @@ test("tasks/0012: cli ask: a human-only ask (marker, configured category, merge 
     assert.match(recs[0].optOut, /--human/);
     assert.match(recs[1].optOut, /category copy/);
     assert.match(recs[2].optOut, /merge approval/);
-    assert.match(recs[4].optOut, /asks to merge a PR/);
+    assert.match(recs[4].optOut, /asks for a merge/);
     const raised = readEvents(repo).filter((e) => e.type === "ask.raised");
     assert.ok(raised.every((e) => (e.data as any).optOut));
     assert.ok(!readEvents(repo).some((e) => e.type === "decided.for.you"));
@@ -1375,4 +1375,80 @@ test("tasks/0012: cli ask: a human-only ask (marker, configured category, merge 
     setDecider(cfg, { mode: undefined });
     writeFileSync(join(userConfigDir(), "jev.key"), "");
   }
+});
+
+test("tasks/0012: switches never take the next argument as a value; --name=value and valued flags still work", () => {
+  for (const k of SWITCHES) {
+    const a = parseArgs([`--${k}`, "free text", "--task", "tasks/0001"]);
+    assert.deepEqual(a.flags[k], ["true"], `--${k}`);
+    assert.deepEqual(a._, ["free text"], `--${k} leaves the text alone`);
+    assert.deepEqual(a.flags.task, ["tasks/0001"], "a valued flag still takes its value");
+  }
+  assert.deepEqual(parseArgs(["--human=true", "q"]).flags.human, ["true"]);
+  assert.deepEqual(parseArgs(["--human=false", "q"]).flags.human, ["false"]);
+  assert.deepEqual(parseArgs(["finish", "--failed", "gave up"])._, ["finish", "gave up"]);
+  assert.deepEqual(parseArgs(["--note", "--human"]).flags, { note: ["true"], human: ["true"] });
+});
+
+test("tasks/0012: cli ask: --human keeps its opt-out in every form of the command line", async () => {
+  const { repo, f, lead } = await setup();
+  const { setDecider } = await import("./decider.ts");
+  const { noteDoor } = await import("./delivery.ts");
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  const cfg = loadConfig(repo);
+  setDecider(cfg, { mode: "live" });
+  const realFetch = globalThis.fetch;
+  let modelCalls = 0;
+  globalThis.fetch = (async () => { modelCalls++; return { ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "lead", confidence: 0.99, probabilities: {} } } }), text: async () => "" }; }) as any;
+  useRuntime(f.rt);
+  const opts = ["--option", "a=yes", "--option", "b=no", "--recommend", "a"];
+  const tail = ["--run", lead.id, "--cwd", repo];
+  const forms: Record<string, string[]> = {
+    A: ["ask", "--human", "Drop the legacy API?", ...opts, ...tail],
+    B: ["ask", "Drop the legacy API?", ...opts, "--human", ...tail],
+    C: ["ask", ...opts, ...tail, "--human", "Drop the legacy API?"],
+    D: ["ask", "Drop the legacy API?", ...opts, "--human=true", ...tail],
+    E: ["ask", "Drop the legacy API?", "--human", ...opts, ...tail],
+    F: ["ask", "--human", "Should", "we", "drop", "the", "legacy", "API", ...opts, ...tail],
+    G: ["ask", "Drop the legacy API?", ...opts, ...tail, "--human", "only Olaf decides"],
+    H: ["ask", "--human", ...opts, ...tail, "--", "Drop the legacy API?"],
+  };
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    for (const [name, argv] of Object.entries(forms)) {
+      assert.equal(await cli(argv), 0, name);
+      const q = listAsks(repo).at(-1)!;
+      assert.equal(q.human, true, `${name}: marked human`);
+      assert.match(q.optOut ?? "", /--human/, name);
+      assert.match(q.question, /legacy API/, name);
+      assert.equal(q.status, "open", `${name}: not answered by the model`);
+    }
+    assert.equal(listAsks(repo).length, 8);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 8, "every ask reached Olaf");
+    assert.equal(modelCalls, 0);
+    assert.ok(!readEvents(repo).some((e) => e.type === "decided.for.you"));
+  } finally {
+    globalThis.fetch = realFetch;
+    useRuntime(null);
+    setDecider(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+});
+
+test("tasks/0012: a lead whose session errored is not failed when its last Worker's report brings its session back", async () => {
+  const { ctx, f, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1);
+  assert.ok(getRun(ctx.main, lead.id).held);
+  const send = f.rt.send;
+  f.rt.send = async (h, text, d) => { if (h.threadId === "t1") f.states.t1 = "working"; return send(h, text, d); }; // T3 takes the message as a new turn
+  await finish(ctx, b.id, "done", "built");
+  f.states.t2 = "settled";
+  for (let i = 0; i < 3; i++) await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+  assert.equal(getRun(ctx.main, lead.id).held, undefined);
 });

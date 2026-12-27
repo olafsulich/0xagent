@@ -158,6 +158,28 @@ async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts"
 }
 const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
+// Does a question ask whether something may be merged or landed? Built to over-match: a false positive
+// costs a person one question, a false negative lets the model approve a merge. Technical uses of the
+// word (a merge conflict, a deep-merge, squash merge or merge commit, merging helpers or modules) do not count.
+const MERGE_TECH = /\b(merge[- ]conflicts?|deep[- ]?merge|squash[- ]merge|merge[- ]commits?|merge[- ]strateg(y|ies)|merge[- ](driver|key|sort|tool|base|queue))\b/gi;
+const MERGE_OBJECT = /^\W*(?:\w+\W+){0,4}?(helpers?|modules?|functions?|files?|types?|components?|classes|tables?|schemas?|configs?|keys|objects|arrays|lists|utils?|handlers?|tests?|docs?|sections?|duplicates?|methods?|interfaces|fields|columns|migrations?|dependencies|options)\b/i;
+const BRANCH_TARGET = /^[^?.!]{0,40}?\b(to|into|onto|in|on)\s+(the\s+)?(main|master|trunk|develop|production|prod|release|default|base|[\w./-]+\s+branch)\b/i;
+const PR_AFTER = /^\W*(?:\w+\W+){0,2}?(this|it|that|these|pr|prs|pull[ -]?requests?|my|our)\b/i;
+const SUBJECT_BEFORE = /\b(this|it|that|these|pr|prs|pull[ -]?requests?|changes?|branch|work|diff|patch|fix)\b[^?.!]{0,30}$/i;
+const MODAL_BEFORE = /\b(ok|okay|safe|fine|ready|approve|approved|approval|permission|allowed|go ahead|should|shall|can|could|may|might|want|like|need)\b[^?.!]{0,30}$/i;
+export function mergeApproval(question: string): boolean {
+  const q = question.replace(MERGE_TECH, " ");
+  for (const m of q.matchAll(/\bmerg(?:e|es|ed|ing)\b/gi)) {
+    const before = q.slice(Math.max(0, m.index! - 45), m.index!);
+    const after = q.slice(m.index! + m[0].length);
+    if (BRANCH_TARGET.test(after)) return true;
+    if (MERGE_OBJECT.test(after)) continue;
+    if (PR_AFTER.test(after) || SUBJECT_BEFORE.test(before) || MODAL_BEFORE.test(before)) return true;
+  }
+  // "Can this PR land on main?": the same question without the word.
+  return /\b(prs?|pull[ -]?requests?)\b[^?.!]{0,30}\b(land|lands|landed|ship|ships|shipped)\b/i.test(q) || /\b(land|ship)\b[^?.!]{0,20}\b(on|to|into)\s+(the\s+)?(main|master|trunk|production|prod)\b/i.test(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
+}
+
 // Why the decision model must not answer this ask, or null. Only a human answers: an ask the asker
 // marked `--human`, one in a category the repo lists in `humanCategories`, and every merge approval
 // (category "merge", or a question that asks to merge a PR). Over-matching is safe: it only sends the ask to a person.
@@ -166,7 +188,7 @@ export function humanOptOut(cfg: Config, a: { human?: boolean; category?: string
   const category = a.category?.trim().toLowerCase();
   if (category === "merge") return "merge approval (category merge)";
   if (category && cfg.project.humanCategories.some((c) => c.toLowerCase() === category)) return `human-only category ${category}`;
-  if (/\bmerg(e|es|ing)\b/i.test(a.question) && /\b(PRs?|pull[ -]requests?)\b/i.test(a.question)) return "merge approval (the question asks to merge a PR)";
+  if (mergeApproval(a.question)) return "merge approval (the question asks for a merge)";
   return null;
 }
 

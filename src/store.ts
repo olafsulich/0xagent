@@ -82,6 +82,7 @@ export interface Run {
   // The run said it waits on Olaf or his front door (`0xagent wait`): a push turn, a go-ahead. Its turns
   // may end without finish until Olaf's next words (steer, answer) reach it.
   waiting?: { on: string; since: string; told?: string };
+  cpuWait?: string; // since when the start waits for CPU pressure to drop (the event is told once per wait)
   nudged?: boolean; // reminded once to run `finish` after ending a turn without it
   swept?: string; // when its resources were freed and its session archived
   resumes?: number; // how many times its lead sent it back for a fix in the same session

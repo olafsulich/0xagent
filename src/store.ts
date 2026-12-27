@@ -78,7 +78,7 @@ export interface Run {
   resting?: string; // a Team member that ended its turn to wait for a peer; a message or the peer's end wakes it
   // A turn ended and the run is not judged yet: its session awaits a background command (or could not be
   // read). The watcher looks again each tick. idle: since when nothing is awaited but no turn has started.
-  held?: { since: string; idle?: string; told?: string };
+  held?: { since: string; idle?: string; told?: string; below?: boolean }; // below: held because work below the run goes on
   // The run said it waits on Olaf or his front door (`0xagent wait`): a push turn, a go-ahead. Its turns
   // may end without finish until Olaf's next words (steer, answer) reach it.
   waiting?: { on: string; since: string; told?: string };

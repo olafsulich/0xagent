@@ -158,26 +158,33 @@ async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts"
 }
 const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
-// Does a question ask whether something may be merged or landed? Built to over-match: a false positive
-// costs a person one question, a false negative lets the model approve a merge. Technical uses of the
-// word (a merge conflict, a deep-merge, squash merge or merge commit, merging helpers or modules) do not count.
-const MERGE_TECH = /\b(merge[- ]conflicts?|deep[- ]?merge|squash[- ]merge|merge[- ]commits?|merge[- ]strateg(y|ies)|merge[- ](driver|key|sort|tool|base|queue))\b/gi;
-const MERGE_OBJECT = /^\W*(?:\w+\W+){0,4}?(helpers?|modules?|functions?|files?|types?|components?|classes|tables?|schemas?|configs?|keys|objects|arrays|lists|utils?|handlers?|tests?|docs?|sections?|duplicates?|methods?|interfaces|fields|columns|migrations?|dependencies|options)\b/i;
-const BRANCH_TARGET = /^[^?.!]{0,40}?\b(to|into|onto|in|on)\s+(the\s+)?(main|master|trunk|develop|production|prod|release|default|base|[\w./-]+\s+branch)\b/i;
-const PR_AFTER = /^\W*(?:\w+\W+){0,2}?(this|it|that|these|pr|prs|pull[ -]?requests?|my|our)\b/i;
-const SUBJECT_BEFORE = /\b(this|it|that|these|pr|prs|pull[ -]?requests?|changes?|branch|work|diff|patch|fix)\b[^?.!]{0,30}$/i;
-const MODAL_BEFORE = /\b(ok|okay|safe|fine|ready|approve|approved|approval|permission|allowed|go ahead|should|shall|can|could|may|might|want|like|need)\b[^?.!]{0,30}$/i;
+// Does a question ask about a merge? Built to over-match, the other way round from a keyword list: any
+// merge/merged/merging/mergeable is taken as an approval question UNLESS it is clearly technical. A false
+// positive costs a person one question; a false negative lets the model approve a merge.
+// Technical: a merge conflict, deep-merge, merge sort/strategy/driver/base, a three-way merge, a choice
+// between squash and merge commit, or a technical object right after the word (merge the two helpers,
+// merge state, merge the two loops) with no PR, a PR before that object. "Should I squash-merge?"
+// is an approval: nothing technical follows.
+const MERGE_TECH = /\b(merge[- ]conflicts?|deep[- ]?merge|three[- ]way merge|merge[- ](strateg(y|ies)|driver|key|sort|tool|base|queue|order)|merge commits?)\b/gi;
+const MERGE_CHOICE = /\b(squash(?:[- ]and)?[- ]?merge|merge commit|rebase(?:[- ]and[- ]merge)?)\b[^?.!]{0,40}\b(or|vs\.?|versus)\b[^?.!]{0,40}\b(squash|merge commit|rebase)/i;
+const MERGE_SQUASH = /\b(squash(?:[- ]and)?[- ]?merge|rebase(?:[- ]and[- ]merge)?)\b/gi;
+const MERGE_INTO_MINE = /\bmerg(e|ing)\s+(main|master|trunk|develop)\s+into\s+(my|our|your)\s+(\w+\s+)?branch\b/gi;
+const MERGE_OBJECT = /^(\W*(?:\w+\W+){0,4}?)(helpers?|modules?|functions?|files?|types?|components?|classes|tables?|schemas?|configs?|configuration|keys|objects|arrays?|dicts?|dictionaries|maps?|sets?|lists?|state|values?|utils?|handlers?|reducers?|loops?|caches|cache|tests?|docs?|sections?|duplicates?|methods?|interfaces|fields|columns|migrations?|dependencies|options|claims|workers?|steps|results|if[- ]branch(?:es)?|else[- ]branch(?:es)?)\b/i;
+const MERGE_TARGET = /^[^?.!]{0,50}?\b(to|into|onto)\s+(the\s+)?(main|master|trunk|develop|production|prod|release|default|base|[\w./-]+\s+branch)\b/i;
+const PR_WORDS = /\b(prs?|pull[ -]?requests?)\b/i;
 export function mergeApproval(question: string): boolean {
-  const q = question.replace(MERGE_TECH, " ");
-  for (const m of q.matchAll(/\bmerg(?:e|es|ed|ing)\b/gi)) {
-    const before = q.slice(Math.max(0, m.index! - 45), m.index!);
+  let q = question.replace(MERGE_INTO_MINE, " ");
+  if (MERGE_CHOICE.test(q)) q = q.replace(MERGE_SQUASH, " ");
+  q = q.replace(MERGE_TECH, " ");
+  for (const m of q.matchAll(/\bmerg(?:e|es|ed|ing|eable)\b/gi)) {
     const after = q.slice(m.index! + m[0].length);
-    if (BRANCH_TARGET.test(after)) return true;
-    if (MERGE_OBJECT.test(after)) continue;
-    if (PR_AFTER.test(after) || SUBJECT_BEFORE.test(before) || MODAL_BEFORE.test(before)) return true;
+    if (MERGE_TARGET.test(after)) return true; // merge ... into main, whatever is merged
+    const obj = MERGE_OBJECT.exec(after);
+    if (obj && !PR_WORDS.test(obj[1])) continue; // merging helpers, state, loops...
+    return true;
   }
-  // "Can this PR land on main?": the same question without the word.
-  return /\b(prs?|pull[ -]?requests?)\b[^?.!]{0,30}\b(land|lands|landed|ship|ships|shipped)\b/i.test(q) || /\b(land|ship)\b[^?.!]{0,20}\b(on|to|into)\s+(the\s+)?(main|master|trunk|production|prod)\b/i.test(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
+  // "Can this PR land on main?" and "Can I land this?": the same question without the word.
+  return /\b(prs?|pull[ -]?requests?)\b[^?.!]{0,30}\b(land|lands|landed|ship|ships|shipped)\b/i.test(q) || /\b(land|ship)\b[^?.!]{0,20}\b(on|to|into)\s+(the\s+)?(main|master|trunk|production|prod)\b/i.test(q) || /\b(land|ship)\s+(this|it|that|the\s+(prs?|pull[ -]?requests?|changes?|branch|fix))\b/i.test(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
 }
 
 // Why the decision model must not answer this ask, or null. Only a human answers: an ask the asker

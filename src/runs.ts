@@ -538,7 +538,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
   const below = await workingBelow(ctx, run);
   if (below) {
     if (!run.held && (outcome === "failed" || outcome === "interrupted")) emit(main, { type: "run.kept", runId: run.id, taskRef: run.taskRef, data: { outcome, why: below } });
-    patchRun(main, run.id, (r) => ({ held: { ...r.held, since: r.held?.since ?? now(), idle: undefined } }));
+    patchRun(main, run.id, (r) => ({ held: { ...r.held, since: r.held?.since ?? now(), idle: undefined, below: true } }));
     return;
   }
   if (run.held) run = patchRun(main, run.id, () => ({ held: undefined }));
@@ -682,6 +682,12 @@ async function checkHeld(ctx: Ctx): Promise<void> {
       const text = `${r.taskRef ?? r.id}: the ${r.role} ${r.id} ${what} ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}`;
       await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text }, { since: cur.held.since, kind: "background" });
     } else if (s.state === "working") patchRun(main, r.id, () => ({ held: undefined }));
+    else if (cur.held.below) {
+      // Held for work below it: the grace for its own session to wake starts when the last Worker rests,
+      // not while the Worker still works (a report sent at the Worker's end needs time to start a turn).
+      const still = await workingBelow(ctx, cur);
+      patchRun(main, r.id, (x) => (x.held ? { held: { ...x.held, ...(still ? { idle: undefined } : { below: undefined, idle: now() }) } } : {}));
+    }
     else if (!cur.held.idle) patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: now() } }));
     else if (Date.now() - Date.parse(cur.held.idle) >= WAKE_GRACE_MS) await onSettled(ctx, cur, OUTCOME[s.state]);
   }

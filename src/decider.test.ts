@@ -251,17 +251,31 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
   }
 });
 
-test("tasks/0012: merge approvals are recognised by shape: approvals match, technical uses of the word do not", () => {
+test("tasks/0012: any merge question is an approval unless it is clearly technical", () => {
   const approvals = [
+    // round 0 and 1
     "Is it OK to merge to main?", "Should this be merged?", "Can this PR land on main now?", "Merge the PR for this task?",
     "Should I merge the pull request now?", "Ready to merge into the release branch?", "Can I merge?", "Is it safe to merge this?",
     "Please approve the PR", "Should I merge the config module into main?", "Is the PR OK to be merged now?",
+    // the verifier's probe phrasings
+    "Good to merge?", "Merge?", "Merge it?", "Should we go ahead and merge?", "Do you want me to merge PR #42?", "Merge #42 now?",
+    "Is the branch ready to be merged?", "Approve merging tasks-0012 into main?", "Merging now unless you object, OK?", "Should I squash and merge?",
+    "Squash merge the PR?", "Can I squash-merge this PR?", "Do I hit the merge button?", "Time to merge?", "Merge when green?",
+    "Should I enable auto-merge on the PR?", "OK if I merge?", "LGTM to merge?", "Can I land this?", "Ship it to main?", "All checks pass. Merge?",
+    "Shall I merge the branch?", "May I merge the changes?", "Merge tasks/0012?", "Is this mergeable?", "Do we merge now or wait for review?",
+    // more: nothing technical follows, or a PR sits before the technical word
+    "Should I squash-merge?", "Merge the PR and the helpers?", "Rebase and merge the PR?", "Can I merge it in?",
   ];
   const technical = [
     "Should the PR use squash merge or a merge commit?", "Do I merge the two config helpers into one module in this PR?",
     "How should I resolve the merge conflict in the PR: take theirs or ours?", "Should the deep-merge of config keep arrays or replace them? (affects this PR)",
     "Merge the two helpers into one?", "Should I merge these duplicate functions?", "Which marker?", "Inline the helper or keep it?",
+    "Should I merge the two migrations into one?", "Should the reducer merge state shallowly or deeply?", "Does Object.assign merge nested keys?",
+    "Should I merge the user and account tables?", "Can we merge the two loops for performance?", "Should merge sort or quicksort be used here?",
+    "Should the config merge order be user over project?", "Is a three-way merge needed for the lockfile?", "How should git merge-base be computed in the sweep?",
+    "Should the PR description mention the merge of the two caches?", "Should I rebase or merge main into my branch?", "Can I merge the two if-branches in parse()?",
+    "Should mergeConfig keep the user's value?", "Should we merge the overlapping claims into one Worker?",
   ];
-  for (const q of approvals) assert.ok(mergeApproval(q), q);
-  for (const q of technical) assert.ok(!mergeApproval(q), q);
+  for (const q of approvals) assert.ok(mergeApproval(q), `approval: ${q}`);
+  for (const q of technical) assert.ok(!mergeApproval(q), `technical: ${q}`);
 });

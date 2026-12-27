@@ -11,7 +11,7 @@ import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import { createT3Runtime } from "./runtime.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
-import { getRun, listAsks, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
+import { getRun, listAsks, listRuns, patchRun, readEvents, saveAsk, saveRun } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
 import { main as cli, parseArgs, SWITCHES, useRuntime } from "./cli.ts";
 
@@ -1451,4 +1451,26 @@ test("tasks/0012: a lead whose session errored is not failed when its last Worke
   for (let i = 0; i < 3; i++) await watchOnce(ctx, w, 1);
   assert.equal(getRun(ctx.main, lead.id).state, "working");
   assert.equal(getRun(ctx.main, lead.id).held, undefined);
+});
+
+test("tasks/0012: a held lead whose session errored gets its grace from the moment its last Worker rests", async () => {
+  const { ctx, f, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1); // held: the Worker works
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).held?.idle, undefined, "no grace runs while a Worker works");
+  patchRun(ctx.main, lead.id, (x) => ({ held: { ...x.held!, idle: new Date(Date.now() - 61_000).toISOString() } })); // as if the clock had run all along
+  await finish(ctx, b.id, "done", "built"); // its report goes to the lead; T3 starts the lead's turn one tick later
+  f.states.t2 = "settled";
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working", "not failed in the tick the Worker rested");
+  assert.ok(getRun(ctx.main, lead.id).held?.idle, "its grace starts now");
+  f.states.t1 = "working"; // the turn the report started
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+  assert.equal(getRun(ctx.main, lead.id).held, undefined);
+  assert.deepEqual(f.stops, []);
 });

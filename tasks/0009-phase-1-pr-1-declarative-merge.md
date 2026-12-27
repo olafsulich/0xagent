@@ -1,8 +1,9 @@
 # Phase 1 PR #1: declarative merge policy + pinned, logged merge controls (generic
 
-Status: draft
+Status: active
 Created: 2026-12-27
 Updated: 2026-12-27
+Owner: 0xagent:r20261227165302759peim
 
 ## What
 

@@ -13,6 +13,7 @@ export interface PrState {
   mergeable: boolean | null;
   files: string[];
   head?: string; // the PR's head commit
+  base?: string; // the branch the PR merges into
 }
 
 export interface Forge {
@@ -21,7 +22,7 @@ export interface Forge {
   openPr(o: { worktree: string; branch: string; base: string; title: string; body: string }): { number: number; url: string };
   updatePr(worktree: string, number: number, body: string): void;
   pr(worktree: string, number: number): PrState;
-  merge(worktree: string, number: number): void;
+  merge(worktree: string, number: number, sha: string): void; // fails when the PR's head is no longer sha
   comment(worktree: string, number: number, body: string): void;
 }
 
@@ -68,16 +69,17 @@ export function github(): Forge {
       run(worktree, "gh", ["pr", "edit", String(number), "--body", body]);
     },
     pr(worktree, number) {
-      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files,headRefOid"]));
+      const j = JSON.parse(run(worktree, "gh", ["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,mergeable,files,headRefOid,baseRefName"]));
       return {
         number: j.number, url: j.url, state: j.state, mergedAt: j.mergedAt ?? null, ...ciOf(j.statusCheckRollup ?? []),
         mergeable: j.mergeable === "MERGEABLE" ? true : j.mergeable === "CONFLICTING" ? false : null,
         files: (j.files ?? []).map((f: any) => f.path),
         head: j.headRefOid ?? undefined,
+        base: j.baseRefName ?? undefined,
       };
     },
-    merge(worktree, number) {
-      run(worktree, "gh", ["pr", "merge", String(number), "--merge"]);
+    merge(worktree, number, sha) {
+      run(worktree, "gh", ["pr", "merge", String(number), "--merge", "--match-head-commit", sha]);
     },
     comment(worktree, number, body) {
       run(worktree, "gh", ["pr", "comment", String(number), "--body", body]);

@@ -64,6 +64,24 @@ export const TOOLS: Tool[] = [
     args: (p) => ["stop", need(p, "run"), ...opt("reason", p.reason ?? "stopped from the MCP front door")],
   },
   {
+    name: "merge",
+    description: "Merge a PR yourself, pinned to the head you reviewed. CI must be green and the PR mergeable; a held PR is refused. Logged in the events with your reason.",
+    inputSchema: schema({ pr: str("PR number, URL or task ref"), reviewed: str("the head commit you reviewed (full sha or a prefix of at least 7)"), reason: str("why: it goes in the audit log") }, ["pr", "reviewed", "reason"]),
+    args: (p) => ["merge", need(p, "pr"), `--reviewed=${need(p, "reviewed")}`, `--reason=${need(p, "reason")}`],
+  },
+  {
+    name: "hold",
+    description: "Keep 0xagent from merging a PR, whatever its merge rule says, until it is released with unhold.",
+    inputSchema: schema({ pr: str("PR number, URL or task ref"), reason: str("why it is held") }, ["pr"]),
+    args: (p) => ["hold", need(p, "pr"), ...opt("reason", p.reason)],
+  },
+  {
+    name: "unhold",
+    description: "Release a held PR: its merge rule applies again.",
+    inputSchema: schema({ pr: str("PR number, URL or task ref") }, ["pr"]),
+    args: (p) => ["unhold", need(p, "pr")],
+  },
+  {
     name: "asks",
     description: "Open questions waiting for Olaf.",
     inputSchema: schema({ all: boolean("answered ones too"), ...JSON_OUT }),

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { spawn as spawnProcess } from "node:child_process";
+import { execFileSync, spawn as spawnProcess } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,8 @@ import { setDecider } from "./decider.ts";
 import { deliver, inbox, noteDoor } from "./delivery.ts";
 import { ciOf, github } from "./forge.ts";
 import type { Forge, PrState } from "./forge.ts";
-import { checkPrs, getPr, openPr, pathFloor } from "./pipeline.ts";
+import { checkPrs, getPr, heldPrs, holdPr, mergeManually, openPr, pathFloor, unholdPr } from "./pipeline.ts";
+import { main as cli, useRuntime } from "./cli.ts";
 import { finish, spawn } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
 import type { Runtime } from "./runtime.ts";
@@ -19,6 +20,7 @@ import { getWorkspace, openWorkspace } from "./workspace.ts";
 
 function fakeForge() {
   const calls: string[] = [];
+  const merged: string[] = []; // the sha each merge was pinned to
   let state: PrState = { number: 7, url: "https://gh/pr/7", state: "OPEN", mergedAt: null, ci: "green", failing: [], mergeable: true, files: ["src/quiz/a.ts"] };
   const forge: Forge = {
     name: "fake",
@@ -26,10 +28,10 @@ function fakeForge() {
     openPr(o) { calls.push(`open ${o.title}`); state.files = o.body ? state.files : state.files; return { number: 7, url: "https://gh/pr/7" }; },
     updatePr() { calls.push("update"); },
     pr() { return state; },
-    merge() { calls.push("merge"); state = { ...state, state: "MERGED", mergedAt: "now" }; },
+    merge(_w, _n, sha) { calls.push("merge"); merged.push(sha); state = { ...state, state: "MERGED", mergedAt: "now" }; },
     comment(_w, _n, body) { calls.push(`comment ${body}`); },
   };
-  return { forge, calls, set: (s: Partial<PrState>) => { state = { ...state, ...s }; } };
+  return { forge, calls, merged, set: (s: Partial<PrState>) => { state = { ...state, ...s }; } };
 }
 
 function fakeRuntime() {
@@ -564,4 +566,220 @@ test("branch mode: `pr` does not start while another push of the task runs", asy
   } finally { writeFileSync(join(dir, "release"), ""); }
   await done;
   await openPr(ctx, fg.forge, lead.id, PR);
+});
+
+// ---- declarative policy, pinned merges, coverage, manual merge, hold ----
+
+test("forge: merge runs gh pr merge with --match-head-commit <sha>, and pr reads the base branch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "0xa-gh-"));
+  const log = join(dir, "args");
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\necho "$*" >> '${log}'\nif [ "$2" = view ]; then echo '{"number":7,"url":"u","state":"OPEN","mergeable":"MERGEABLE","files":[],"headRefOid":"abc123","baseRefName":"trunk"}'; fi\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${dir}:${path}`;
+  try {
+    const s = github().pr(tmpdir(), 7);
+    assert.equal(s.base, "trunk");
+    assert.equal(s.head, "abc123");
+    github().merge(tmpdir(), 7, "abc123");
+  } finally { process.env.PATH = path; }
+  const calls = readFileSync(log, "utf8").trim().split("\n");
+  assert.match(calls[0], /^pr view 7 --json .*baseRefName/);
+  assert.equal(calls[1], "pr merge 7 --merge --match-head-commit abc123");
+});
+
+test("auto-merge is pinned to the head that was checked, and the event records it", async () => {
+  const { repo, fg, ctx, lead, by } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "composes", why: "small" });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  fg.set({ head: pr.head });
+  await checkPrs(ctx, fg.forge);
+  assert.deepEqual(fg.merged, [pr.head]);
+  assert.equal((readEvents(repo).find((e) => e.type === "merge.auto")!.data as any).sha, pr.head);
+});
+
+test("mergeRules decide by the PR's base branch from the forge and its files; the flat map is the default", async () => {
+  const rules = { risk: { oneWayDoor: ["src/quiz/**"] }, mergeRules: [{ branch: "stage", tier: "oneWayDoor", paths: ["src/quiz/**"], rule: "auto-after-review" }, { branch: "prod", rule: "human" }] };
+  // one-way-door path on `stage`: relaxed to auto-after-review, so it merges after a review pass
+  const a = await setup(rules);
+  const pa = await openPr(a.ctx, a.fg.forge, a.lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  assert.equal(pa.tier, "oneWayDoor");
+  assert.equal(pa.rule, "human"); // opened against the default branch, where no rule relaxes it
+  const v = await spawn(a.ctx, { template: "verifier", handoff: "x", parentId: a.lead.id, startedBy: a.by });
+  await finish(a.ctx, v.id, "done", "ok", "pass");
+  a.fg.set({ head: pa.head, base: "stage" });
+  await finish(a.ctx, reviewers(a.repo)[0].id, "done", "PASS", "pass");
+  await checkPrs(a.ctx, a.fg.forge);
+  assert.deepEqual(a.fg.merged, [pa.head]);
+  // the same PR against `main` (no rule) and against `prod` (human for everything) never merges itself
+  for (const base of ["main", "prod"]) {
+    const b = await setup(rules);
+    const pb = await openPr(b.ctx, b.fg.forge, b.lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+    const vb = await spawn(b.ctx, { template: "verifier", handoff: "x", parentId: b.lead.id, startedBy: b.by });
+    await finish(b.ctx, vb.id, "done", "ok", "pass");
+    b.fg.set({ head: pb.head, base });
+    await finish(b.ctx, reviewers(b.repo)[0].id, "done", "PASS", "pass");
+    await checkPrs(b.ctx, b.fg.forge);
+    assert.deepEqual(b.fg.merged, [], base);
+  }
+  // a composes PR on `prod` is human too, although the flat map says auto
+  const c = await setup(rules);
+  const pc = await openPr(c.ctx, c.fg.forge, c.lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  assert.equal(pc.tier, "oneWayDoor");
+  const d = await setup({ mergeRules: [{ branch: "prod", rule: "human" }] });
+  const pd = await openPr(d.ctx, d.fg.forge, d.lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  const vd = await spawn(d.ctx, { template: "verifier", handoff: "x", parentId: d.lead.id, startedBy: d.by });
+  await finish(d.ctx, vd.id, "done", "ok", "pass");
+  d.fg.set({ head: pd.head, base: "prod" });
+  await checkPrs(d.ctx, d.fg.forge);
+  assert.deepEqual(d.fg.merged, []);
+  d.fg.set({ base: "main" });
+  await checkPrs(d.ctx, d.fg.forge);
+  assert.deepEqual(d.fg.merged, [pd.head]);
+});
+
+// A clean merge-in of the target into the task branch. The target lives in its own "origin" repo, as on a forge:
+// the main checkout's own commits (task notes) are not the target.
+const origins = new Map<string, string>();
+function mergeInTarget(repo: string, ws: { worktree: string }, file = "db/migrations/1.sql"): string {
+  let origin = origins.get(repo);
+  if (!origin) {
+    origin = mkdtempSync(join(tmpdir(), "0xa-origin-"));
+    execFileSync("git", ["clone", "--quiet", repo, origin], { stdio: "ignore" });
+    for (const [k, v] of [["user.email", "t@example.com"], ["user.name", "t"], ["commit.gpgsign", "false"]]) git(origin, "config", k, v);
+    git(repo, "remote", "add", "origin", origin);
+    origins.set(repo, origin);
+  }
+  writeFileSync(join(origin, file), `-- moved on trunk ${Date.now()}\n`);
+  git(origin, "commit", "-qam", "trunk moved");
+  git(ws.worktree, "fetch", "--quiet", "origin", "main");
+  git(ws.worktree, "merge", "--quiet", "--no-edit", "FETCH_HEAD");
+  return git(ws.worktree, "rev-parse", "HEAD");
+}
+
+test("a clean merge-in of the target keeps the review's coverage: no new reviewer, and the auto-merge goes ahead pinned to the new head", async () => {
+  const { repo, fg, ctx, ws, lead, by } = await setup({ merge: { composes: "auto", extends: "auto-after-review", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  await finish(ctx, reviewers(repo)[0].id, "done", "PASS", "pass");
+  const H = mergeInTarget(repo, ws);
+  assert.notEqual(H, pr.head);
+  // the lead runs `pr` again after merging: no second reviewer
+  const again = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  assert.equal(again.head, H);
+  assert.equal(reviewers(repo).length, 1);
+  fg.set({ head: H });
+  await checkPrs(ctx, fg.forge);
+  assert.deepEqual(fg.merged, [H]);
+  assert.equal(getPr(repo, ws.key)!.covered?.by, pr.head);
+  assert.ok(readEvents(repo).some((e) => e.type === "review.covered"));
+  assert.match(getPr(repo, ws.key)!.notes.auto, /covers via/);
+});
+
+test("a head with extra code on top of the merge-in is not covered: it waits for its own review", async () => {
+  const { repo, fg, ctx, ws, lead, by } = await setup({ merge: { composes: "auto", extends: "auto-after-review", oneWayDoor: "human" } });
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  await finish(ctx, reviewers(repo)[0].id, "done", "PASS", "pass");
+  mergeInTarget(repo, ws);
+  writeFileSync(join(ws.worktree, "src/quiz/a.ts"), "sneaked in\n");
+  git(ws.worktree, "commit", "-qam", "extra change after the merge-in");
+  const H = git(ws.worktree, "rev-parse", "HEAD");
+  fg.set({ head: H });
+  await checkPrs(ctx, fg.forge);
+  assert.deepEqual(fg.merged, []);
+  assert.equal(getPr(repo, ws.key)!.covered, undefined);
+  await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "extends", why: "w" });
+  assert.equal(reviewers(repo).length, 2); // a fresh reviewer on the new head
+});
+
+const caller = { kind: "cli" as const, name: "cli" };
+
+test("manual merge: pins the reviewed head, checks CI and mergeability, and writes an audit event", async () => {
+  const { repo, fg, ctx, lead, ws } = await setup({ merge: { composes: "human", extends: "human", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  fg.set({ head: pr.head, base: "main" });
+  const bad = (reviewed: string, reason = "looked fine"): Promise<unknown> => Promise.resolve().then(() => mergeManually(ctx, fg.forge, "7", { reviewed, reason, by: caller }));
+  await assert.rejects(bad(""), /needs --reviewed/);
+  await assert.rejects(bad(pr.head!, "  "), /needs --reason/);
+  await assert.rejects(bad("zzzzzzz"), /not a commit sha/);
+  await assert.rejects(bad("0123456"), /not the head of PR #7/);
+  await assert.rejects(bad(pr.head!.slice(0, 5)), /not a commit sha \(7 to 40/); // too short to be unambiguous
+  await assert.rejects(Promise.resolve().then(() => mergeManually(ctx, fg.forge, "999", { reviewed: pr.head!, reason: "x", by: caller })), /no open PR for "999"/);
+  for (const [state, why] of [[{ ci: "red", failing: ["lint"] }, /CI failed: lint/], [{ ci: "pending" }, /still running/], [{ mergeable: false }, /conflicts/], [{ mergeable: null }, /not computed/], [{ ci: "none" }, /no CI checks yet/]] as const) {
+    fg.set({ ci: "green", mergeable: true, failing: [], ...state });
+    await assert.rejects(bad(pr.head!), why);
+  }
+  assert.deepEqual(fg.merged, []);
+  assert.ok(!readEvents(repo).some((e) => e.type === "merge.manual"));
+  fg.set({ ci: "green", mergeable: true, failing: [] });
+  const done = mergeManually(ctx, fg.forge, ws.taskRef, { reviewed: pr.head!.slice(0, 9).toUpperCase(), reason: "reviewed by hand", by: { kind: "door", name: "t3:thread-1" } });
+  assert.equal(done.sha, pr.head);
+  assert.deepEqual(fg.merged, [pr.head]); // the full sha, pinned
+  const ev = readEvents(repo).find((e) => e.type === "merge.manual")!;
+  assert.deepEqual({ ...(ev.data as any), ci: undefined, tier: undefined }, { pr: "https://gh/pr/7", number: 7, sha: pr.head, reason: "reviewed by hand", caller: { kind: "door", name: "t3:thread-1" }, ci: undefined, tier: undefined });
+  assert.ok(ev.ts);
+  assert.equal(ev.taskRef, "tasks/0001");
+});
+
+test("manual merge: no CI after the grace period counts as green, as for the watcher", async () => {
+  const { fg, ctx, lead, ws, repo } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  fg.set({ head: pr.head, ci: "none" });
+  await assert.rejects(Promise.resolve().then(() => mergeManually(ctx, fg.forge, "7", { reviewed: pr.head!, reason: "x", by: caller })), /no CI checks yet/);
+  const rec = getPr(repo, ws.key)!;
+  writeFileSync(join(repo, ".0xagent/prs", `${ws.key}.json`), JSON.stringify({ ...rec, pushed: new Date(Date.now() - 20 * 60 * 1000).toISOString() }));
+  mergeManually(ctx, fg.forge, "7", { reviewed: pr.head!, reason: "x", by: caller });
+  assert.deepEqual(fg.merged, [pr.head]);
+});
+
+test("hold: a held PR is never auto-merged nor manually merged; unhold restores the policy; status lists it", async () => {
+  const { repo, fg, ctx, lead, ws, by } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  const v = await spawn(ctx, { template: "verifier", handoff: "x", parentId: lead.id, startedBy: by });
+  await finish(ctx, v.id, "done", "ok", "pass");
+  fg.set({ head: pr.head });
+  await assert.rejects(Promise.resolve().then(() => holdPr(repo, "tasks/9999", { by: caller })), /no open PR/);
+  const held = holdPr(repo, ws.taskRef, { reason: "wait for the copy review", by: caller });
+  assert.equal(held.hold?.reason, "wait for the copy review");
+  assert.deepEqual(heldPrs(repo).map((h) => h.taskRef), [ws.taskRef]);
+  await checkPrs(ctx, fg.forge); // green CI, verifier passed, composes = auto
+  assert.deepEqual(fg.merged, []);
+  assert.ok(getPr(repo, ws.key)!.hold, "a watcher pass keeps the hold");
+  await assert.rejects(Promise.resolve().then(() => mergeManually(ctx, fg.forge, "7", { reviewed: pr.head!, reason: "x", by: caller })), /is held \(wait for the copy review, by cli cli\); run unhold first/);
+  const { was } = unholdPr(repo, "7", { by: caller });
+  assert.equal(was?.reason, "wait for the copy review");
+  assert.deepEqual(heldPrs(repo), []);
+  await checkPrs(ctx, fg.forge);
+  assert.deepEqual(fg.merged, [pr.head]);
+  const types = readEvents(repo).map((e) => e.type);
+  assert.ok(types.includes("pr.hold") && types.includes("pr.unhold"));
+  assert.ok(types.indexOf("pr.hold") < types.indexOf("pr.unhold") && types.indexOf("pr.unhold") < types.indexOf("merge.auto"));
+});
+
+test("cli: merge, hold, unhold and status work end to end, with a non-zero exit (a thrown error) on a refusal", async () => {
+  const { repo, f, fg, ctx, lead, ws } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, { title: "t", body: "b", tier: "composes", why: "w" });
+  fg.set({ head: pr.head, base: "main" });
+  useRuntime(f.rt, fg.forge);
+  const lines: string[] = [];
+  const log = console.log;
+  console.log = (...a: unknown[]) => { lines.push(a.join(" ")); };
+  try {
+    assert.equal(await cli(["hold", "7", "--reason", "wait for Olaf", "--cwd", repo]), 0);
+    assert.equal(await cli(["status", "--cwd", repo]), 0);
+    assert.ok(lines.some((l) => /^HELD tasks\/0001 https:\/\/gh\/pr\/7: wait for Olaf \(cli cli/.test(l)), lines.join("\n"));
+    await assert.rejects(cli(["merge", "7", "--reviewed", pr.head!, "--reason", "ok", "--cwd", repo, "--no-watch"]), /is held/);
+    assert.equal(await cli(["unhold", ws.taskRef, "--cwd", repo]), 0);
+    await assert.rejects(cli(["merge", "7", "--reviewed", pr.head!, "--cwd", repo, "--no-watch"]), /needs --reason/);
+    await assert.rejects(cli(["merge", "7", "--reviewed", "1234567", "--reason", "ok", "--cwd", repo, "--no-watch"]), /not the head/);
+    assert.equal(await cli(["merge", "7", "--reviewed", pr.head!.slice(0, 8), "--reason", "ok", "--cwd", repo, "--no-watch"]), 0);
+  } finally { console.log = log; useRuntime(null); }
+  assert.deepEqual(fg.merged, [pr.head]);
+  const ev = readEvents(repo).find((e) => e.type === "merge.manual")!;
+  assert.equal((ev.data as any).caller.kind, "cli");
+  assert.equal((ev.data as any).reason, "ok");
 });

@@ -233,7 +233,7 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
       assert.match(last(repo).optOut!, why);
     }
     assert.equal(sure.calls.length, 0, "the provider was never called");
-    // defaults: no marker, another category, or a question that never says merge, land or ship is decided as before
+    // defaults: no marker, another category, or a question that never asks to merge, land or ship is decided as before
     for (const over of [{}, { category: "naming" }, { question: "Combine the two helpers into one?" }]) {
       const q = ask("d", over);
       const r = await consultQuestion(repo, cfg, q, true, sure.f);
@@ -251,7 +251,7 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
   }
 });
 
-test("tasks/0012: any merg*/land/ship word makes an ask human-only; only a short list of compound technical terms is exempt", () => {
+test("tasks/0012: any merg* word, or a land/ship word in approval position, makes an ask human-only; only a short list of compound technical terms is exempt", () => {
   // every approval phrasing the three verifier rounds and the builder tried
   const approvals = [
     "Should I squash-merge?",
@@ -327,6 +327,25 @@ test("tasks/0012: any merg*/land/ship word makes an ask human-only; only a short
     "Merge the cache fix?",
     "Approve and merge?",
     "Hit merge?",
+    "Land this PR?",
+    "Can we ship now?",
+    "Should I land it?",
+    "Ship the PR?",
+    "Land the branch?",
+    "Can I land into main?",
+    "Ship to master?",
+    "Ship this to a branch?",
+    "All green. Ship!",
+  ];
+  // land/ship as product words, not in approval position: they go to the model
+  const productWords = [
+    "Can we update the landing page copy?",
+    "What shipping cost should the test use?",
+    "Should I ship the feature flag default on?",
+    "Which shipping address field is required?",
+    "Should the landing hero use the dark theme?",
+    "Does the shipped config include the defaults?",
+    "Should the ships table have an index?",
   ];
   // exempt: merge conflict, deep-merge, three-way merge, merge strategy/driver/tool/base, merge commit against squash/rebase
   const exempt = [
@@ -343,7 +362,7 @@ test("tasks/0012: any merg*/land/ship word makes an ask human-only; only a short
     "Which marker?",
     "Inline the helper or keep it?",
   ];
-  // technical, but they say merge, land or ship: they go to Olaf (the accepted cost)
+  // technical, but they say merge: they go to Olaf (the accepted cost)
   const technical = [
     "Do I merge the two config helpers into one module in this PR?",
     "Should I merge the two migrations into one?",
@@ -366,12 +385,12 @@ test("tasks/0012: any merg*/land/ship word makes an ask human-only; only a short
     "Merge the two CSS rules?",
     "Should we merge the overlapping date ranges?",
     "Can the parser merge adjacent tokens?",
-    "Should I ship the feature flag default on?",
     "Which merge strategy does git use for octopus merges?",
     "Should the two Map instances merge on key collision by last-wins?",
   ];
   for (const q of approvals) assert.ok(mergeApproval(q), `approval: ${q}`);
   for (const q of exempt) assert.ok(!mergeApproval(q), `exempt: ${q}`);
+  for (const q of productWords) assert.ok(!mergeApproval(q), `product word, goes to the model: ${q}`);
   for (const q of technical) assert.ok(mergeApproval(q), `human by design: ${q}`);
   assert.ok(mergeApproval("Should I squash-merge or use a merge commit when I merge this?"), "a merge word outside the choice still counts");
 });

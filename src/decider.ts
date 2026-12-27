@@ -39,6 +39,7 @@ export interface DecisionRecord {
   answer?: DecisionAnswer;
   would?: string; // the answer after the confidence threshold (the fallback below it)
   applied?: boolean; // live mode, and this answer changed what happened
+  optOut?: string; // the model was not asked: why only a human answers this (marker, category, merge approval)
   error?: string;
 }
 
@@ -157,10 +158,30 @@ async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts"
 }
 const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
+// Why the decision model must not answer this ask, or null. Only a human answers: an ask the asker
+// marked `--human`, one in a category the repo lists in `humanCategories`, and every merge approval
+// (category "merge", or a question that asks to merge a PR). Over-matching is safe: it only sends the ask to a person.
+export function humanOptOut(cfg: Config, a: { human?: boolean; category?: string; question: string }): string | null {
+  if (a.human) return "marked human-only (--human)";
+  const category = a.category?.trim().toLowerCase();
+  if (category === "merge") return "merge approval (category merge)";
+  if (category && cfg.project.humanCategories.some((c) => c.toLowerCase() === category)) return `human-only category ${category}`;
+  if (/\bmerg(e|es|ing)\b/i.test(a.question) && /\b(PRs?|pull[ -]requests?)\b/i.test(a.question)) return "merge approval (the question asks to merge a PR)";
+  return null;
+}
+
 // A question the agent raised. `open` means no rule settled it (the rules' last line sends it to Olaf).
 // Live: a confident "lead" settles it with the recommended option, so `decided`
 // is that option; otherwise the rules' route stands. Below the threshold the answer is "olaf".
 export async function consultQuestion(main: string, cfg: Config, ask: Ask, open: boolean, fetchImpl?: Fetch): Promise<{ decided?: string; rec: DecisionRecord | null }> {
+  // A human-only ask goes to the human door as the rules route it: the model is not called, and the
+  // record says so. With the decision model off there is no record to keep (the ask holds its optOut).
+  const optOut = ask.optOut ?? humanOptOut(cfg, ask);
+  if (optOut) {
+    const s = deciderSettings(cfg);
+    if (s.mode === "off") return { rec: null };
+    return { rec: log(main, { ts: now(), kind: "question", provider: s.provider, mode: s.mode, id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route, would: "olaf", applied: false, optOut }) };
+  }
   const state = { ...projectState(main, cfg, ask.taskRef), question: { text: ask.question, options: ask.options, recommended: ask.recommended ?? null, reason: ask.reason, reversible: ask.reversible } };
   const rec = await consult(main, cfg, { kind: "question", id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route }, state, QUESTION, QUESTION_CRITERIA, "olaf", fetchImpl);
   if (!rec) return { rec };
@@ -202,7 +223,8 @@ export function shadowReport(main: string): string {
   const asks = new Map(listAsks(main, {}).map((q) => [q.id, q]));
   const lines: string[] = [];
   const events = recs.filter((r) => r.kind === "event" && r.would);
-  const questions = recs.filter((r) => r.kind === "question" && r.would);
+  const questions = recs.filter((r) => r.kind === "question" && r.would && !r.optOut);
+  const optedOut = recs.filter((r) => r.kind === "question" && r.optOut).length;
   const errors = recs.filter((r) => r.error).length;
   const wakeRules = events.filter((r) => r.rules === "now").length;
   const wakeModel = events.filter((r) => r.would === "now").length;
@@ -214,6 +236,7 @@ export function shadowReport(main: string): string {
   const settled = questions.filter((r) => r.would !== "olaf" && asks.get(r.id ?? "")?.status === "answered");
   const overruled = settled.filter((r) => { const q = asks.get(r.id ?? "")!; return q.recommended && !String(q.answer ?? "").trim().toLowerCase().startsWith(q.recommended.toLowerCase()); });
   if (settled.length) lines.push(`Of the ${settled.length} the model would have left to the lead, Olaf answered against the recommendation ${overruled.length} times${overruled.length ? `: ${overruled.map((r) => r.id).join(", ")}` : ""}.`);
+  if (optedOut) lines.push(`Human-only: ${optedOut} asks went to Olaf without the model being asked.`);
   const shapes = recs.filter((r) => r.kind === "shape" && r.would && r.would !== "-");
   if (shapes.length) lines.push(`Shape advice: ${shapes.length} (${[...new Set(shapes.map((r) => r.would))].map((w) => `${w} ${shapes.filter((r) => r.would === w).length}`).join(", ")}).`);
   const applied = recs.filter((r) => r.applied).length;

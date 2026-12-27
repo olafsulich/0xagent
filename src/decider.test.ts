@@ -206,3 +206,47 @@ test("decider: a question is a 2-way choice, lead or Olaf, so Jev's confidence i
     writeFileSync(join(userConfigDir(), "jev.key"), "");
   }
 });
+
+test("tasks/0012: a human-only ask is never sent to the model: marker, configured category, merge approval; the record says why", async () => {
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  try {
+    const repo = scratchRepo({ "0xagent.json": JSON.stringify({ humanCategories: ["Copy"] }) });
+    const cfg = loadConfig(repo);
+    setDecider(cfg, { mode: "live" });
+    const sure = fakeModel("lead", 0.99);
+    const cases: [Partial<Ask>, RegExp][] = [
+      [{ human: true }, /--human/],
+      [{ category: "copy" }, /category copy/],
+      [{ category: "merge" }, /merge approval/],
+      [{ question: "Should I merge the pull request now?" }, /asks to merge a PR/],
+    ];
+    for (const [i, [over, why]] of cases.entries()) {
+      const q = ask(`h${i}`, over);
+      saveAsk(repo, q);
+      const r = await consultQuestion(repo, cfg, q, true, sure.f);
+      assert.equal(r.decided, undefined, "never decided for the human");
+      assert.match(r.rec!.optOut!, why);
+      assert.equal(r.rec!.would, "olaf");
+      assert.equal(r.rec!.applied, false);
+      assert.equal(last(repo).id, `h${i}`);
+      assert.match(last(repo).optOut!, why);
+    }
+    assert.equal(sure.calls.length, 0, "the provider was never called");
+    // defaults: no marker, another category, or a question that only says "merge" is decided as before
+    for (const over of [{}, { category: "naming" }, { question: "Merge the two helpers into one?" }]) {
+      const q = ask("d", over);
+      const r = await consultQuestion(repo, cfg, q, true, sure.f);
+      assert.equal(r.decided, "a");
+    }
+    assert.equal(sure.calls.length, 3);
+    assert.match(shadowReport(repo), /Human-only: 4 asks went to Olaf without the model being asked/);
+    assert.match(shadowReport(repo), /Questions: 3\./, "opt-outs stay out of the model-vs-rules numbers");
+    // the model switched off keeps no record, and still never answers
+    setDecider(cfg, { mode: "off" });
+    assert.deepEqual(await consultQuestion(repo, cfg, ask("o", { human: true }), true, sure.f), { rec: null });
+  } finally {
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+    setDecider(loadConfig(scratchRepo()), { mode: undefined });
+  }
+});

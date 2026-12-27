@@ -157,6 +157,9 @@ export interface Ask {
   recommended?: string;
   reason: string;
   reversible: boolean;
+  category?: string; // what the asker says the question is about (`ask --category`); a repo may list some as human-only
+  human?: boolean; // `ask --human`: only a human answers; the decision model is never asked
+  optOut?: string; // why the decision model was kept out (marker, category or merge approval); set when it was
   route: "now" | "digest" | "log";
   routeWhy: string;
   actions?: Record<string, { createTask?: { title: string; body: string } }>; // what an option does once chosen

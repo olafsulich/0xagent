@@ -22,7 +22,7 @@ import { forgeFor } from "./forge.ts";
 import { escalate, startTask } from "./start.ts";
 import { proposeRules, renderAudit, saveAudit } from "./audit.ts";
 import { getSwarm, swarmAdd, swarmStop } from "./swarm.ts";
-import { consultQuestion, deciderSettings, PROVIDERS, setDecider, shadowEvent, shadowReport } from "./decider.ts";
+import { consultQuestion, deciderSettings, humanOptOut, PROVIDERS, setDecider, shadowEvent, shadowReport } from "./decider.ts";
 import { availableMb } from "./resources.ts";
 import { answerPage, isPageId, makePage, openAsksFor, parseBeforeAfter, renderPage } from "./pages.ts";
 import type { Forge } from "./forge.ts";
@@ -73,6 +73,7 @@ const USAGE = `0xagent ${toolVersion()}
   task create <text> [--title t] [--body-file f]   file a ready-to-start task without starting it
   ask <question> --option a=... --option b=... [--recommend a] [--reason r] [--task ref] [--run id]
       [--irreversible] [--one-way-door] [--changes-decided] [--needs-authority]
+      [--human: only a human answers, the decision model is not asked] [--category name: a merge approval is category "merge"]
       [--before-after "row|before|after"]... [--proof text] [--link url]... [--batch: hold it for the next page]
   answer <ask-id> <answer> | answer <page-id> "1b, 2a" [--door name]
   asks [--all]
@@ -443,19 +444,23 @@ export async function main(argv: string[]): Promise<number> {
       needsAuthority: bool(a, "needs-authority"),
       reversible: !bool(a, "irreversible"),
     });
+    const category = flag(a, "category")?.trim() || undefined;
+    // A human-only ask is never open to the decision model, whatever the rules left unsettled.
+    const optOut = humanOptOut(cfg, { human: bool(a, "human"), category, question });
     const ask: Ask = {
       id: newId("q"), taskRef: flag(a, "task") ?? callerTask(), runId: currentRunId(repo, flag(a, "run")) ?? undefined, question, options,
       recommended: flag(a, "recommend"), reason: flag(a, "reason") ?? "", reversible: !bool(a, "irreversible"),
-      route: routed.route, routeWhy: routed.why, status: "open", created: now(),
+      ...(category ? { category } : {}), ...(bool(a, "human") ? { human: true } : {}), ...(optOut ? { optOut } : {}),
+      route: routed.route, routeWhy: optOut && routed.open ? `${optOut}; only a human answers` : routed.why, status: "open", created: now(),
     };
     saveAsk(repo, ask);
-    emit(repo, { type: "ask.raised", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, route: ask.route } });
+    emit(repo, { type: "ask.raised", runId: ask.runId, taskRef: ask.taskRef, data: { askId: ask.id, route: ask.route, ...(optOut ? { optOut } : {}) } });
     if (ask.taskRef) {
       const opts = ask.options.map((o) => `${o.key}) ${o.label}${o.key === ask.recommended ? " (recommended)" : ""}`).join("; ");
       taskSource(repo, cfg.project).comment(ask.taskRef, `Q (${ask.id}): ${ask.question} Options: ${opts}.${ask.reason ? ` Why: ${ask.reason}` : ""}`);
     }
     // The decision model settles what no rule did, in live mode, with the recommended option.
-    const { decided, rec } = await consultQuestion(repo, cfg, ask, Boolean(routed.open)).catch(() => ({ decided: undefined, rec: null }));
+    const { decided, rec } = await consultQuestion(repo, cfg, ask, Boolean(routed.open) && !optOut).catch(() => ({ decided: undefined, rec: null }));
     if (decided && rec) {
       const done = answerAsk(repo, ask.id, decided, `decision-model:${rec.provider}`);
       if (done.taskRef) taskSource(repo, cfg.project).comment(done.taskRef, `A (${done.id}, ${done.answeredBy}, confidence ${rec.answer?.confidence.toFixed(2)}): ${decided}`);

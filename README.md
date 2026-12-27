@@ -54,7 +54,7 @@ Every Worker is a **separate session** that 0xagent starts and tracks. 0xagent n
 Every event goes through an attention router:
 
 1. **Rules decide what must reach you:** one-way-door merges, credentials, irreversible actions, conflicting acceptance, changes to the vision or an accepted ADR.
-2. **A fast decision model (Jev, or OpenAI's or Gemini's Decisions API) judges the rest** against what the project has already decided and against your `focus.md`. If the question is already answered or cheap to undo, the lead decides, and the decision shows up in your digest under "decided for you".
+2. **A fast decision model (Jev, or OpenAI's or Gemini's Decisions API) judges the rest** against what the project has already decided and against your `focus.md`. If the question is already answered or cheap to undo, the lead decides, and the decision shows up in your digest under "decided for you". An ask marked `--human` (or `--category <name>` for a category the repo lists in `humanCategories`) skips the model and comes to you; merge approvals always do.
 3. **Code routes the result:** ask now, add to the digest, or log only.
 
 Agents reach you only through `0xagent ask` (a decision) and `0xagent tell` (an outcome). Each ask is one short decision page with numbered options and a recommendation. Several front doors can serve one project: an answer from any of them resolves the ask everywhere, and delivery follows the one you used last.
@@ -92,6 +92,10 @@ Each repo commits a `0xagent.json` (comments allowed): the runtime, model classe
   - The tier is raised by a path floor computed from the diff.
   - composes auto-merges after a verifier pass and green CI. With `verify: ci-and-review` no verifier is needed: CI and a review passed at the PR's head are the gate, so every tier must be `auto-after-review` or `human`. A verifier that ran and failed on the current build still holds the merge.
   - `merge` is the rule per tier. Optional `mergeRules` (`{ branch?, paths?, tier?, rule }`, last match per file wins, strictest file decides) scope it by target branch and file globs; see `docs/design/phase-1.md`. Every merge 0xagent makes is pinned to the head it checked. `0xagent merge <pr> --reviewed <sha> --reason "..."` is the logged manual override; `0xagent hold <pr|task>` stops any merge until `unhold`. `merge` and `unhold` are Olaf's (door or CLI); a run is refused. A PR whose file list the forge cut short is `human` when a rule is scoped by paths.
+- **Reliability and noise (optional `0xagent.json` keys, defaults keep today's behaviour):**
+  - A run is not failed while its session works, awaits a command, or has a Worker below it that works; `resume` queues a fix behind a session that works. Cleanup frees a finished run's browsers and test runs only once its session (and its Workers') rest; `stop` frees at once, and `resources.freed` names the run, the task and the commands.
+  - `claimIgnorePaths` (globs, default `[]`): a claim inside them raises no cross-task collision warning. A task's `Paths:` header narrows its claims to those paths when two tasks' claims meet.
+  - `humanCategories` (names, default `[]`): asks in these categories (`ask --category <name>`) are only for a human; see `docs/design/phase-1.md`.
 - **Your door:** asks and outcomes go to the door you used last (a T3 session or a webhook), and an answer goes back to the run that asked.
 
 A front-door agent starts with `0xagent guide`. `0xagent steer <run-id> "<text>"` changes a live run's course, and `0xagent capabilities` shows what the project can do right now (runtime, models, memory, tools, merge rules).

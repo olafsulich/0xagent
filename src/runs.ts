@@ -643,7 +643,9 @@ export async function watchOnce(ctx: Ctx, w: WatchState, timeoutMs = 20000): Pro
 
   for (const q of listRuns(main).filter((r) => r.state === "queued")) {
     const r = await tryStart(ctx, q);
-    if (r.state === "queued") break; // still no memory; keep the order
+    // No memory is global, so the order is kept: nothing behind it can start either. A lead held by CPU
+    // alone is skipped: a Worker behind it is not CPU-gated, and later leads read the same pressure.
+    if (r.state === "queued" && (ctx.memMb ?? availableMb)() < ctx.cfg.project.minFreeMb) break;
   }
   await sweep(ctx);
   const swarmWaiting = await swarmTick(ctx).catch((e) => { emit(main, { type: "swarm.error", data: { error: (e as Error).message } }); return 0; });

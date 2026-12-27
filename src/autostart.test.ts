@@ -240,3 +240,31 @@ test("auto-start: a task whose file still reads ready after its start is never s
     assert.equal(f.started.length, 1, `not started again (kept: ${forget === "state" ? "run record" : "autostart.json"})`);
   }
 });
+
+test("watcher tick: a lead held by CPU at the head of the queue does not block a Worker queued behind it", async () => {
+  const { repo, f, ctx, state } = setup({ "tasks/0001-a.md": task("A", "ready"), "tasks/0002-b.md": task("B", "ready") });
+  const { startTask } = await import("./start.ts");
+  const { spawn } = await import("./runs.ts");
+  const lead = await startTask(ctx, "tasks/0001");
+  state.mem = 100; // the Worker queues on memory
+  const worker = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/**"], startedBy: { kind: "run", name: lead.id } });
+  assert.equal(worker.state, "queued");
+  state.mem = 9000;
+  state.cpu = 95;
+  const head = await startTask(ctx, "tasks/0002"); // queued on CPU, created after the Worker
+  assert.equal(head.state, "queued");
+  // The lead ahead of the Worker in listRuns order: age it past the Worker.
+  const { patchRun } = await import("./store.ts");
+  patchRun(repo, head.id, () => ({ created: "2000-01-01T00:00:00.000Z" }));
+  assert.deepEqual(listRuns(repo).filter((r) => r.state === "queued").map((r) => r.id), [head.id, worker.id]);
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.equal(getRun(repo, worker.id).state, "working", "the Worker starts");
+  assert.equal(getRun(repo, head.id).state, "queued", "the lead stays queued, not failed");
+  assert.equal(f.started.length, 2);
+  // Memory short still keeps the order: nothing behind a run waiting for memory starts.
+  state.cpu = null;
+  state.mem = 100;
+  const w2 = await spawn(ctx, { template: "builder", handoff: "y", parentId: lead.id, claims: ["docs/**"], startedBy: { kind: "run", name: lead.id } });
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.deepEqual([getRun(repo, head.id).state, getRun(repo, w2.id).state], ["queued", "queued"]);
+});

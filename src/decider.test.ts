@@ -336,6 +336,16 @@ test("tasks/0012: any merg* word, or a land/ship word in approval position, make
     "Ship to master?",
     "Ship this to a branch?",
     "All green. Ship!",
+    // land/ship that name an object (verifier round 1)
+    "Land it?", "Ship this?", "Land?", "OK to land the PR?", "Should I land the branch on main?", "Ready to ship the PR to main?",
+    "Can I land this now, or wait for CI?", "Ship it now?", "Shall we ship the changes?", "Land tasks-0012 on main?",
+    "Everything is green and reviewed; should I go ahead and land this into main today?", "Merge PR 17?", "Can this be merged into master?",
+    "Should I ship this to main now that tests pass?", "Okay to land the pull request?", "Ship to main?", "Can we land the change now?",
+    "Merge or wait?", "Squash, merge?", "Want me to merge?",
+    "Ship tasks/0012 to main?", "Land PR #42?", "Ship #42?", "Land Worker 2's branch?", "Ship the fix?", "Land the fix?",
+    "Should I land the docs PR?", "Ship the release branch?", "Can I land my PR?", "Land the PR for tasks/0012?",
+    "Should we ship the hotfix to prod?", "Land it on main?", "Ship v1.2?", "Land this PR after CI?",
+    "Ready to ship today?", "Go ahead and land, please?",
   ];
   // land/ship as product words, not in approval position: they go to the model
   const productWords = [
@@ -346,6 +356,10 @@ test("tasks/0012: any merg* word, or a land/ship word in approval position, make
     "Should the landing hero use the dark theme?",
     "Does the shipped config include the defaults?",
     "Should the ships table have an index?",
+    "Should I ship the flag default on?", "Which landing page variant should the A/B test show?", "Is the shipping address field required?",
+    "Should the landing page hero use the new image?", "What free shipping threshold should the cart enforce?", "Do we show shipping estimates on checkout?",
+    "Should the plane landing animation loop?", "Does the landing route need auth?", "Should shipping options be sorted by price?",
+    "Which ship class should the game spawn first?", "Should the landing gear sound play on load?",
   ];
   // exempt: merge conflict, deep-merge, three-way merge, merge strategy/driver/tool/base, merge commit against squash/rebase
   const exempt = [

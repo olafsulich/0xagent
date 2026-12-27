@@ -163,21 +163,31 @@ const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl
 // human-only, and so does a land/ship word (land, lands, landed, landing, ship, ships, shipped, shipping)
 // in approval position. A technical question that says "merge" goes to a person too; that is the accepted
 // cost, a false negative would let the model approve a merge. The bare words land and ship are also product
-// words ("landing page", "shipping cost"), so they count only in approval position: at the end of the
-// question, or followed by it/this/that/now, the PR/the branch/the change, or to/into/on main/master/a branch.
-// "Can we update the landing page copy?" and "Should I ship the feature flag default on?" go to the model;
-// "Ready to land?", "Can we ship?", "Ship it?" and "Land this PR?" go to a person.
-// The only exemptions are a short fixed list of compound technical terms: merge conflict(s), deep-merge,
-// three-way merge, merge strategy/driver/tool/base, and "merge commit" (with squash or rebase) only when
-// they are set against each other as a choice. "Should I squash-merge?" is an approval.
+// words ("landing page", "shipping cost"), so they count only in approval position: when the word ends the
+// question (at most one word and a filler like today/again after it), OR when a delivery cue comes anywhere
+// after it in the same sentence: it/this/that/now, my, PR/pull request, #<digits>, branch, main/master,
+// prod/production, release, fix/hotfix, patch, change(s), diff, commit, version, v<digit>, or a task ref
+// shaped tasks/NNNN or tasks-NNNN (by shape only, never a project name). "Land PR #42?", "Ship the fix?" and
+// "Ready to land?" go to a person; "Can we update the landing page copy?", "What shipping cost should the
+// test use?" and "Should I ship the feature flag default on?" go to the model.
 const MERGE_TERMS = /\b(merge[- ]conflicts?|deep[- ]?merge|three[- ]way merge|merge[- ](strateg(?:y|ies)|driver|tool|base))\b/gi;
 const MERGE_CHOICE = /\b(squash(?:[- ]and)?(?:[- ]?merge)?|merge commit|rebase(?:[- ]and[- ]merge)?)\b[^?.!]{0,40}\b(or|vs\.?|versus)\b[^?.!]{0,40}\b(squash|merge commit|rebase)/i;
 const MERGE_CHOSEN = /\b(squash(?:[- ]and)?[- ]?merge|merge commits?|rebase(?:[- ]and[- ]merge)?)\b/gi;
-const LAND_SHIP_APPROVAL = /\b(?:land|lands|landed|landing|ship|ships|shipped|shipping)\b(?=\s*(?:[?!]|\.*\s*$)|\s+(?:it|this|that|now)\b|\s+the\s+(?:prs?|pull[ -]?requests?|branch|changes?)\b|\s+(?:to|into|on)\s+(?:main|master|a\s+branch)\b)/i;
+const LAND_SHIP_WORD = /\b(?:land|lands|landed|landing|ship|ships|shipped|shipping)\b/gi;
+const LAND_SHIP_END = /^,?(?:\s+[\w'’-]+)?(?:,?\s+(?:today|tomorrow|soon|again|too|yet|already|please|then|later|anyway)){0,2}\s*\.*\s*(?:[?!]|$)/i;
+const DELIVERY_CUE = /\b(?:it|this|that|now|my|prs?|pull[ -]?requests?|branch(?:es)?|main|master|prod|production|release|fix(?:es)?|hotfix(?:es)?|patch(?:es)?|changes?|diff|commits?|versions?)\b|\bv\d|\btasks?[-/]\d|#\d/i;
+function landShipApproval(q: string): boolean {
+  for (const m of q.matchAll(LAND_SHIP_WORD)) {
+    const rest = q.slice(m.index + m[0].length);
+    if (LAND_SHIP_END.test(rest)) return true;
+    if (DELIVERY_CUE.test(rest.split(/[?!]/, 1)[0])) return true;
+  }
+  return false;
+}
 export function mergeApproval(question: string): boolean {
   let q = question.replace(MERGE_TERMS, " ");
   if (MERGE_CHOICE.test(q)) q = q.replace(MERGE_CHOSEN, " ");
-  return /\bmerg/i.test(q) || LAND_SHIP_APPROVAL.test(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
+  return /\bmerg/i.test(q) || landShipApproval(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
 }
 
 // Why the decision model must not answer this ask, or null. Only a human answers: an ask the asker

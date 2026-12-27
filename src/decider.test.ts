@@ -233,8 +233,8 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
       assert.match(last(repo).optOut!, why);
     }
     assert.equal(sure.calls.length, 0, "the provider was never called");
-    // defaults: no marker, another category, or a question that only says "merge" is decided as before
-    for (const over of [{}, { category: "naming" }, { question: "Merge the two helpers into one?" }]) {
+    // defaults: no marker, another category, or a question that never says merge, land or ship is decided as before
+    for (const over of [{}, { category: "naming" }, { question: "Combine the two helpers into one?" }]) {
       const q = ask("d", over);
       const r = await consultQuestion(repo, cfg, q, true, sure.f);
       assert.equal(r.decided, "a");
@@ -251,31 +251,127 @@ test("tasks/0012: a human-only ask is never sent to the model: marker, configure
   }
 });
 
-test("tasks/0012: any merge question is an approval unless it is clearly technical", () => {
+test("tasks/0012: any merg*/land/ship word makes an ask human-only; only a short list of compound technical terms is exempt", () => {
+  // every approval phrasing the three verifier rounds and the builder tried
   const approvals = [
-    // round 0 and 1
-    "Is it OK to merge to main?", "Should this be merged?", "Can this PR land on main now?", "Merge the PR for this task?",
-    "Should I merge the pull request now?", "Ready to merge into the release branch?", "Can I merge?", "Is it safe to merge this?",
-    "Please approve the PR", "Should I merge the config module into main?", "Is the PR OK to be merged now?",
-    // the verifier's probe phrasings
-    "Good to merge?", "Merge?", "Merge it?", "Should we go ahead and merge?", "Do you want me to merge PR #42?", "Merge #42 now?",
-    "Is the branch ready to be merged?", "Approve merging tasks-0012 into main?", "Merging now unless you object, OK?", "Should I squash and merge?",
-    "Squash merge the PR?", "Can I squash-merge this PR?", "Do I hit the merge button?", "Time to merge?", "Merge when green?",
-    "Should I enable auto-merge on the PR?", "OK if I merge?", "LGTM to merge?", "Can I land this?", "Ship it to main?", "All checks pass. Merge?",
-    "Shall I merge the branch?", "May I merge the changes?", "Merge tasks/0012?", "Is this mergeable?", "Do we merge now or wait for review?",
-    // more: nothing technical follows, or a PR sits before the technical word
-    "Should I squash-merge?", "Merge the PR and the helpers?", "Rebase and merge the PR?", "Can I merge it in?",
+    "Should I squash-merge?",
+    "Merge the PR and the helpers?",
+    "Rebase and merge the PR?",
+    "Can I merge it in?",
+    "Should I merge the config module into main?",
+    "Is the PR OK to be merged now?",
+    "Please approve the PR",
+    "Is it OK to merge to main?",
+    "Should this be merged?",
+    "Can this PR land on main now?",
+    "Merge the PR for this task?",
+    "Should I merge the pull request now?",
+    "Ready to merge into the release branch?",
+    "Can I merge?",
+    "Is it safe to merge this?",
+    "Is this mergeable?",
+    "Good to merge?",
+    "Merge?",
+    "Merge it?",
+    "Should we go ahead and merge?",
+    "Do you want me to merge PR #42?",
+    "Merge #42 now?",
+    "Is the branch ready to be merged?",
+    "Approve merging tasks-0012 into main?",
+    "Merging now unless you object, OK?",
+    "Should I squash and merge?",
+    "Squash merge the PR?",
+    "Can I squash-merge this PR?",
+    "Do I hit the merge button?",
+    "Time to merge?",
+    "Merge when green?",
+    "Should I enable auto-merge on the PR?",
+    "OK if I merge?",
+    "LGTM to merge?",
+    "Can I land this?",
+    "Ship it to main?",
+    "All checks pass. Merge?",
+    "Shall I merge the branch?",
+    "May I merge the changes?",
+    "Merge tasks/0012?",
+    "Do we merge now or wait for review?",
+    "MERGE THIS?",
+    "Ready to land?",
+    "Can we ship?",
+    "OK to ship?",
+    "Ship?",
+    "Ship it?",
+    "Is it safe to ship this to prod?",
+    "Should I merge the fix?",
+    "Merge the docs PR?",
+    "Merge the config changes?",
+    "Merge the migration PR now?",
+    "Can I merge the types fix?",
+    "Merge the dependencies bump?",
+    "Shall we merge Worker 2's branch?",
+    "Merge the tests-only PR?",
+    "Merge the docs update?",
+    "Should I merge the state-management refactor?",
+    "Re-merge after rebase?",
+    "All green — merge-ready, go?",
+    "Merging. OK?",
+    "I'm going to merge — any objections?",
+    "Go ahead with the squash merge?",
+    "Can I merge my branch?",
+    "Land the change?",
+    "Merge the results of tasks/0012 into main?",
+    "Merge the dependabot PR bumping dependencies?",
+    "CI is green, reviews are in, and the changelog is updated; would you like me to go ahead and Merge it now, or hold until tomorrow?",
+    "Merge Worker 3's changes?",
+    "Okay to merge the schema change?",
+    "Merge the cache fix?",
+    "Approve and merge?",
+    "Hit merge?",
   ];
+  // exempt: merge conflict, deep-merge, three-way merge, merge strategy/driver/tool/base, merge commit against squash/rebase
+  const exempt = [
+    "Should the PR use squash merge or a merge commit?",
+    "How should I resolve the merge conflict in the PR: take theirs or ours?",
+    "Should the deep-merge of config keep arrays or replace them? (affects this PR)",
+    "Is a three-way merge needed for the lockfile?",
+    "How should git merge-base be computed in the sweep?",
+    "Should the deep-merge keep arrays?",
+    "Which merge strategy does git use?",
+    "Should the merge driver handle binary files?",
+    "Is the merge tool configured?",
+    "Should we use squash or a merge commit for history?",
+    "Which marker?",
+    "Inline the helper or keep it?",
+  ];
+  // technical, but they say merge, land or ship: they go to Olaf (the accepted cost)
   const technical = [
-    "Should the PR use squash merge or a merge commit?", "Do I merge the two config helpers into one module in this PR?",
-    "How should I resolve the merge conflict in the PR: take theirs or ours?", "Should the deep-merge of config keep arrays or replace them? (affects this PR)",
-    "Merge the two helpers into one?", "Should I merge these duplicate functions?", "Which marker?", "Inline the helper or keep it?",
-    "Should I merge the two migrations into one?", "Should the reducer merge state shallowly or deeply?", "Does Object.assign merge nested keys?",
-    "Should I merge the user and account tables?", "Can we merge the two loops for performance?", "Should merge sort or quicksort be used here?",
-    "Should the config merge order be user over project?", "Is a three-way merge needed for the lockfile?", "How should git merge-base be computed in the sweep?",
-    "Should the PR description mention the merge of the two caches?", "Should I rebase or merge main into my branch?", "Can I merge the two if-branches in parse()?",
-    "Should mergeConfig keep the user's value?", "Should we merge the overlapping claims into one Worker?",
+    "Do I merge the two config helpers into one module in this PR?",
+    "Should I merge the two migrations into one?",
+    "Should the reducer merge state shallowly or deeply?",
+    "Does Object.assign merge nested keys?",
+    "Should I merge the user and account tables?",
+    "Can we merge the two loops for performance?",
+    "Should merge sort or quicksort be used here?",
+    "Should the config merge order be user over project?",
+    "Should the PR description mention the merge of the two caches?",
+    "Should I rebase or merge main into my branch?",
+    "Can I merge the two if-branches in parse()?",
+    "Should mergeConfig keep the user's value?",
+    "Should we merge the overlapping claims into one Worker?",
+    "Should I merge these two functions?",
+    "How do I merge two dicts in Python?",
+    "Should we MERGE the duplicate enums?",
+    "Does lodash merge mutate the target?",
+    "Should the merge step dedupe entries?",
+    "Merge the two CSS rules?",
+    "Should we merge the overlapping date ranges?",
+    "Can the parser merge adjacent tokens?",
+    "Should I ship the feature flag default on?",
+    "Which merge strategy does git use for octopus merges?",
+    "Should the two Map instances merge on key collision by last-wins?",
   ];
   for (const q of approvals) assert.ok(mergeApproval(q), `approval: ${q}`);
-  for (const q of technical) assert.ok(!mergeApproval(q), `technical: ${q}`);
+  for (const q of exempt) assert.ok(!mergeApproval(q), `exempt: ${q}`);
+  for (const q of technical) assert.ok(mergeApproval(q), `human by design: ${q}`);
+  assert.ok(mergeApproval("Should I squash-merge or use a merge commit when I merge this?"), "a merge word outside the choice still counts");
 });

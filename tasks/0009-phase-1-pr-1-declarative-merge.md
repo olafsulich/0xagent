@@ -29,3 +29,7 @@ Done when:
 ## Done when
 
 - (the lead turns this into an agreement first)
+
+## Notes
+
+PR https://github.com/olafsulich/0xagent/pull/13 (tier oneWayDoor: Loosens the invariant that oneWayDoor merges are always human and changes merge authority (the factory's trust boundary); Olaf should merge.).

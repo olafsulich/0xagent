@@ -1,8 +1,9 @@
 # Phase 1 PR #2: generic depends_on auto-start queue + /proc/pressure/cpu some avg
 
-Status: draft
+Status: active
 Created: 2026-12-27
 Updated: 2026-12-27
+Owner: 0xagent:r20261227182321249co64
 
 ## What
 

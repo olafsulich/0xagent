@@ -10,7 +10,7 @@ import { setDecider } from "./decider.ts";
 import { deliver, inbox, noteDoor } from "./delivery.ts";
 import { ciOf, github } from "./forge.ts";
 import type { Forge, PrState } from "./forge.ts";
-import { checkPrs, getPr, heldPrs, holdPr, mergeManually, openPr, pathFloor, ruleOf, unholdPr } from "./pipeline.ts";
+import { checkPrs, fullSha, getPr, heldPrs, holdPr, isFullSha, MAX_REVIEWS, MAX_TOTAL_REVIEWS, mergeManually, openPr, pathFloor, reviewAt, ruleOf, unholdPr } from "./pipeline.ts";
 import { main as cli, useRuntime } from "./cli.ts";
 import { finish, spawn } from "./runs.ts";
 import type { Ctx } from "./runs.ts";
@@ -184,19 +184,22 @@ test("auto-after-review: merges only after a review passed at the PR's head; a p
   await checkPrs(ctx, fg.forge);
   assert.ok(!fg.calls.includes("merge")); // the reviewer has not finished
   const [r1] = reviewers(repo);
-  // a repair push before the review ends stops the stale reviewer and starts one on the new head
+  // a repair push while the review runs does not stop it: it finishes, and the next check reviews the new head
   writeFileSync(join(ws.worktree, "src/quiz/a.ts"), "c\n");
   git(ws.worktree, "commit", "-qam", "repair");
   const pr2 = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "changes behaviour" });
-  assert.equal(getRun(repo, r1.id).state, "stopped");
-  const r2 = reviewers(repo).find((r) => r.id !== r1.id)!;
-  await finish(ctx, r2.id, "done", "PASS", "pass");
-  fg.set({ head: pr.head }); // GitHub still shows the old head: the pass is for another commit
-  await checkPrs(ctx, fg.forge);
-  assert.ok(!fg.calls.includes("merge"));
+  assert.notEqual(getRun(repo, r1.id).state, "stopped");
+  assert.equal(reviewers(repo).length, 1);
+  await finish(ctx, r1.id, "done", "PASS", "pass");
   fg.set({ head: pr2.head });
   await checkPrs(ctx, fg.forge);
+  const r2 = reviewers(repo).find((r) => r.id !== r1.id)!;
+  await checkPrs(ctx, fg.forge);
+  assert.ok(!fg.calls.includes("merge")); // r1's pass is for the old head; the new head's review is still running
+  await finish(ctx, r2.id, "done", "PASS", "pass");
+  await checkPrs(ctx, fg.forge);
   assert.ok(fg.calls.includes("merge"));
+  assert.deepEqual(fg.merged, [pr2.head]);
   assert.match(getPr(repo, ws.key)!.notes.auto, /review passed/);
 });
 
@@ -213,7 +216,7 @@ test("a FAIL goes to the lead; a second FAIL goes to Olaf; no third reviewer", a
   git(ws.worktree, "commit", "-qam", "repair");
   const pr2 = await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
   const r2 = reviewers(repo).find((r) => r.id !== r1.id)!;
-  assert.match(readFileSync(join(repo, ".0xagent/runs", r2.id, "prompt.md"), "utf8"), /Round 2 of 2/);
+  assert.match(readFileSync(join(repo, ".0xagent/runs", r2.id, "prompt.md"), "utf8"), /Round 2: FAIL 1 of 2 allowed so far, review 2 of at most 5/);
   await finish(ctx, r2.id, "done", "FAIL again", "fail");
   fg.set({ head: pr2.head });
   await checkPrs(ctx, fg.forge);
@@ -223,7 +226,7 @@ test("a FAIL goes to the lead; a second FAIL goes to Olaf; no third reviewer", a
   git(ws.worktree, "commit", "-qam", "third try");
   await openPr(ctx, fg.forge, lead.id, { title: "Quiz", body: "b", tier: "extends", why: "w" });
   assert.equal(reviewers(repo).length, 2);
-  assert.match(inboxText(repo), /changed after its 2 reviews/);
+  assert.match(inboxText(repo), /changed after its 2 failed reviews/);
 });
 
 test("red CI is sent to the lead once; files outside claims block auto-merge; closed PR fails the task", async () => {
@@ -830,4 +833,209 @@ test("cli: merge and unhold refuse a caller that is a run; the hold stays, nothi
     assert.equal(await cli(["unhold", "7", "--cwd", repo]), 0); // Olaf, from the plain CLI
     assert.equal(getPr(repo, ws.key)!.hold, undefined);
   } finally { console.log = log; useRuntime(null); }
+});
+
+// ---- review beside CI, the failure budget and the total cap, full-sha binding ----
+
+const push = (ws: { worktree: string }, text: string): void => {
+  writeFileSync(join(ws.worktree, "src/quiz/a.ts"), `${text}\n`);
+  git(ws.worktree, "commit", "-qam", text);
+};
+const ext = { title: "Quiz", body: "b", tier: "extends" as const, why: "w" };
+
+test("a review starts in parallel with pending CI, and with no CI yet", async () => {
+  for (const ci of ["pending", "none"] as const) {
+    const { repo, fg, ctx, lead } = await setup();
+    fg.set({ ci });
+    await openPr(ctx, fg.forge, lead.id, ext);
+    assert.equal(reviewers(repo).length, 1, `ci ${ci}`);
+  }
+});
+
+test("no review starts on red CI at the head; it starts once CI is no longer red", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup();
+  fg.set({ ci: "red", failing: ["test"] });
+  const pr = await openPr(ctx, fg.forge, lead.id, ext);
+  assert.equal(reviewers(repo).length, 0);
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 0); // still red: still deferred
+  fg.set({ ci: "pending", failing: [] });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  const [rv] = reviewers(repo);
+  assert.equal(reviewers(repo).length, 1); // started once
+  assert.equal(getPr(repo, ws.key)!.reviews![0].sha, pr.head);
+  assert.equal(rv.parentId, lead.id);
+});
+
+test("a forge that cannot be read when the PR opens does not defer the review", async () => {
+  const { repo, fg, ctx, lead } = await setup();
+  const real = fg.forge.pr;
+  fg.forge.pr = () => { throw new Error("gh is down"); };
+  await openPr(ctx, fg.forge, lead.id, ext);
+  fg.forge.pr = real;
+  assert.equal(reviewers(repo).length, 1);
+});
+
+test("red CI that turns up mid-review does not stop the review in flight", async () => {
+  const { repo, f, fg, ctx, ws, lead } = await setup();
+  fg.set({ ci: "pending" });
+  const pr = await openPr(ctx, fg.forge, lead.id, ext);
+  const [rv] = reviewers(repo);
+  fg.set({ ci: "red", failing: ["test"], head: pr.head });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(getRun(repo, rv.id).state, "working");
+  assert.equal(reviewers(repo).length, 1);
+  assert.ok(f.sent.some((s) => /CI failed/.test(s.text))); // the lead is told, the reviewer is left alone
+  await finish(ctx, rv.id, "done", "PASS", "pass");
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewAt(repo, getPr(repo, ws.key)!, pr.head), "pass");
+});
+
+test("PASS verdicts do not use up MAX_REVIEWS: two passes on earlier heads still allow a third review", async () => {
+  const { repo, ws, fg, ctx, lead } = await setup();
+  for (const n of [1, 2]) {
+    const pr = n === 1 ? await openPr(ctx, fg.forge, lead.id, ext) : (push(ws, `p${n}`), await openPr(ctx, fg.forge, lead.id, ext));
+    await finish(ctx, reviewers(repo).at(-1)!.id, "done", "PASS", "pass");
+    fg.set({ head: pr.head });
+    await checkPrs(ctx, fg.forge);
+  }
+  push(ws, "p3");
+  await openPr(ctx, fg.forge, lead.id, ext);
+  assert.equal(reviewers(repo).length, 3);
+  assert.match(readFileSync(join(repo, ".0xagent/runs", reviewers(repo)[2].id, "prompt.md"), "utf8"), /Round 3: FAIL 0 of 2 allowed so far, review 3 of at most 5/);
+  assert.doesNotMatch(inboxText(repo), /changed after/);
+});
+
+test("the fail budget still stops at MAX_REVIEWS FAILs, even among passes, with a message about failed reviews", async () => {
+  const { repo, ws, fg, ctx, lead } = await setup();
+  const verdicts = ["pass", "fail", "fail"] as const;
+  for (const [i, v] of verdicts.entries()) {
+    if (i) push(ws, `v${i}`);
+    await openPr(ctx, fg.forge, lead.id, ext);
+    await finish(ctx, reviewers(repo).at(-1)!.id, "done", v.toUpperCase(), v);
+  }
+  assert.equal(MAX_REVIEWS, 2);
+  push(ws, "again");
+  await openPr(ctx, fg.forge, lead.id, ext);
+  assert.equal(reviewers(repo).length, 3);
+  assert.match(inboxText(repo), /changed after its 2 failed reviews/);
+  assert.doesNotMatch(inboxText(repo), /finished reviews \(PASS and FAIL/);
+});
+
+test("MAX_TOTAL_REVIEWS stops further reviews after five verdicts and tells Olaf once per head", async () => {
+  assert.equal(MAX_TOTAL_REVIEWS, 5);
+  const { repo, ws, fg, ctx, lead } = await setup();
+  for (let i = 0; i < MAX_TOTAL_REVIEWS; i++) {
+    if (i) push(ws, `t${i}`);
+    const pr = await openPr(ctx, fg.forge, lead.id, ext);
+    await finish(ctx, reviewers(repo).at(-1)!.id, "done", "PASS", "pass");
+    fg.set({ head: pr.head });
+    await checkPrs(ctx, fg.forge);
+  }
+  assert.equal(reviewers(repo).length, 5);
+  push(ws, "sixth");
+  const six = await openPr(ctx, fg.forge, lead.id, ext);
+  fg.set({ head: six.head });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 5);
+  assert.equal(inboxText(repo).match(/changed after 5 finished reviews/g)?.length, 1);
+  assert.doesNotMatch(inboxText(repo), /failed reviews, so it needs/); // not the fail-cap text
+  push(ws, "seventh");
+  const seven = await openPr(ctx, fg.forge, lead.id, ext);
+  fg.set({ head: seven.head });
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 5);
+  assert.equal(inboxText(repo).match(/changed after 5 finished reviews/g)?.length, 2); // once per head
+});
+
+test("a head that moves mid-review lets the review finish, then the next check reviews the new head", async () => {
+  const { repo, ws, fg, ctx, lead } = await setup();
+  const first = await openPr(ctx, fg.forge, lead.id, ext);
+  const [r1] = reviewers(repo);
+  push(ws, "moved");
+  const moved = await openPr(ctx, fg.forge, lead.id, ext);
+  assert.notEqual(moved.head, first.head);
+  fg.set({ head: moved.head });
+  await checkPrs(ctx, fg.forge);
+  assert.equal(getRun(repo, r1.id).state, "working"); // not stopped
+  assert.equal(reviewers(repo).length, 1); // and nothing started beside it
+  await finish(ctx, r1.id, "done", "PASS", "pass");
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 2); // one follow-up, not one per pass
+  const stored = getPr(repo, ws.key)!.reviews!;
+  assert.deepEqual(stored.map((r) => r.sha), [first.head, moved.head]);
+  assert.ok(stored.every((r) => /^[0-9a-f]{40}$/.test(r.sha)));
+  assert.match(readFileSync(join(repo, ".0xagent/runs", reviewers(repo)[1].id, "prompt.md"), "utf8"), new RegExp(`at head ${moved.head}`));
+});
+
+test("a failed reviewer run without a verdict is not restarted on every pass", async () => {
+  const { repo, fg, ctx, lead } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, ext);
+  await finish(ctx, reviewers(repo)[0].id, "failed", "crashed");
+  fg.set({ head: pr.head });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 1);
+});
+
+test("full sha: isFullSha and fullSha accept 40 hex characters only, and lowercase them", () => {
+  const sha = "0123456789abcdef0123456789abcdef01234567";
+  assert.ok(isFullSha(sha) && isFullSha(sha.toUpperCase()));
+  for (const bad of ["", "0123456", sha.slice(0, 39), `${sha}0`, `${sha.slice(0, 39)}g`, undefined, null]) assert.equal(isFullSha(bad), false, String(bad));
+  assert.equal(fullSha(sha.toUpperCase()), sha);
+  assert.equal(fullSha("abc1234"), null);
+});
+
+test("full sha: verdicts and coverage bind to the exact 40-character head, never a prefix", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup();
+  const pr = await openPr(ctx, fg.forge, lead.id, ext);
+  await finish(ctx, reviewers(repo)[0].id, "done", "PASS", "pass");
+  const rec = getPr(repo, ws.key)!;
+  assert.equal(rec.reviews![0].sha, pr.head);
+  assert.equal(rec.reviews![0].sha.length, 40);
+  assert.equal(reviewAt(repo, rec, pr.head), "pass");
+  assert.equal(reviewAt(repo, rec, pr.head!.toUpperCase()), "pass"); // the same commit, written in capitals
+  assert.equal(reviewAt(repo, rec, pr.head!.slice(0, 7)), null); // a short sha is never a match
+  assert.equal(reviewAt(repo, rec, pr.head!.slice(0, 39)), null);
+  // a forge that reports a short head gets no review and no coverage, one event, and no throw
+  push(ws, "x");
+  fg.set({ head: "abc1234" });
+  await checkPrs(ctx, fg.forge);
+  await checkPrs(ctx, fg.forge);
+  assert.equal(reviewers(repo).length, 1);
+  assert.equal(readEvents(repo).filter((e) => e.type === "review.error" && /not a full 40-character/.test(String((e.data as any).error))).length, 1);
+  assert.equal(getPr(repo, ws.key)!.covered, undefined);
+});
+
+test("full sha: a covered head is recorded with full shas", async () => {
+  const { repo, fg, ctx, ws, lead } = await setup({ merge: { composes: "auto", extends: "auto-after-review", oneWayDoor: "human" } });
+  const pr = await openPr(ctx, fg.forge, lead.id, ext);
+  await finish(ctx, reviewers(repo)[0].id, "done", "PASS", "pass");
+  const H = mergeInTarget(repo, ws);
+  fg.set({ head: H.toUpperCase() }); // the forge's case does not matter
+  await checkPrs(ctx, fg.forge);
+  const c = getPr(repo, ws.key)!.covered!;
+  assert.equal(c.head, H);
+  assert.equal(c.by, pr.head);
+  assert.ok(isFullSha(c.head) && isFullSha(c.by));
+  assert.equal(reviewers(repo).length, 1);
+});
+
+test("review.failed.twice is emitted once per head across repeated checkPrs passes", async () => {
+  const { repo, ws, fg, ctx, lead } = await setup();
+  let pr = await openPr(ctx, fg.forge, lead.id, ext);
+  await finish(ctx, reviewers(repo)[0].id, "done", "FAIL", "fail");
+  push(ws, "repair");
+  pr = await openPr(ctx, fg.forge, lead.id, ext);
+  await finish(ctx, reviewers(repo)[1].id, "done", "FAIL again", "fail");
+  fg.set({ head: pr.head });
+  for (let i = 0; i < 4; i++) await checkPrs(ctx, fg.forge);
+  const twice = () => readEvents(repo).filter((e) => e.type === "review.failed.twice");
+  assert.equal(twice().length, 1);
+  assert.equal(inboxText(repo).match(/failed review 2 times/g)?.length, 1);
 });

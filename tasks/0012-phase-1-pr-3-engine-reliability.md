@@ -2,7 +2,7 @@
 
 Status: active
 Created: 2026-12-27
-Updated: 2026-12-27
+Updated: 2026-12-28
 Owner: 0xagent:r202612272220199724aqh
 
 ## What
@@ -28,3 +28,7 @@ Done when:
 ## Done when
 
 - (the lead turns this into an agreement first)
+
+## Notes
+
+PR https://github.com/olafsulich/0xagent/pull/15 (tier extends: Changes core engine semantics (when runs fail, when processes are killed) and decider policy (which asks reach Olaf); additive config with unchanged defaults, reversible, so not oneWayDoor).

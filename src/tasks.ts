@@ -45,6 +45,13 @@ export function parseDepends(value: string | undefined): string[] {
   return [...new Set(refs)];
 }
 
+// A task's "Paths:" header: the globs of the files the task means to change, separated by commas.
+// "-", empty or missing means none declared.
+export function parseTaskPaths(body: string): string[] {
+  const value = new RegExp("^Paths:[ \\t]*(.+?)[ \\t]*$", "mi").exec(body)?.[1];
+  return (value ?? "").split(",").map((x) => x.trim()).filter((x) => x && !/^[-–—]+$/.test(x));
+}
+
 const git = (cwd: string, args: string[]): string => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 // The primary worktree: where main is checked out, even when 0xagent runs inside a task worktree.

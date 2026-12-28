@@ -4,6 +4,7 @@
 // (`Lane: light`, or `task start --lane light`) and every path it declares is a light path; at `pr`
 // the diff is checked again by code. Anything else, or anything unsure, takes the full lane.
 import { claimed } from "./runs.ts";
+import { parseTaskPaths } from "./tasks.ts";
 import type { ProjectConfig } from "./config.ts";
 
 export type Lane = "light" | "full";
@@ -18,7 +19,7 @@ export function chooseLane(p: ProjectConfig, body: string, asked?: string): Lane
   if (asked && asked !== "light" && asked !== "full") throw new Error(`--lane ${asked}: use light or full`);
   const wanted = (asked ?? header(body, "Lane") ?? "full").toLowerCase();
   if (wanted !== "light") return { lane: "full", why: asked ? "started with --lane full" : "the task does not ask for the light lane", claims: [] };
-  const paths = (header(body, "Paths") ?? "").split(",").map((x) => x.trim()).filter((x) => x && x !== "-");
+  const paths = parseTaskPaths(body);
   if (!paths.length) return { lane: "full", why: "a light task must declare its Paths", claims: [] };
   const heavy = paths.filter((x) => !isLight(p, x));
   if (heavy.length) return { lane: "full", why: `Paths that are not light (light: ${p.light.paths.join(", ")}; never: ${p.light.exclude.join(", ")}): ${heavy.join(", ")}`, claims: [] };

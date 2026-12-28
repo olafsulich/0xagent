@@ -11,9 +11,9 @@ import { inbox, noteDoor } from "./delivery.ts";
 import type { Ctx } from "./runs.ts";
 import { createT3Runtime } from "./runtime.ts";
 import type { Handle, Runtime, SessionEvent } from "./runtime.ts";
-import { getRun, listRuns, readEvents, saveAsk, saveRun } from "./store.ts";
+import { getRun, listAsks, listRuns, patchRun, readEvents, saveAsk, saveRun } from "./store.ts";
 import { openWorkspace } from "./workspace.ts";
-import { main as cli, useRuntime } from "./cli.ts";
+import { main as cli, parseArgs, SWITCHES, useRuntime } from "./cli.ts";
 
 function fakeRuntime() {
   const sent: { threadId: string; text: string; delivery: string }[] = [];
@@ -1090,4 +1090,387 @@ test("a late finish from a failed lead does not overturn what a newer lead finis
   await finish(ctx, lead.id, "failed", "gave up");
   assert.match(readFileSync(join(repo, "tasks/0001-quiz.md"), "utf8"), /Status: done/);
   assert.equal(readEvents(repo).filter((e) => e.type === "task.failed").length, 0);
+});
+
+// ---- tasks/0012: run/session state sync, safe sweep, claim noise, decider opt-out ----
+
+import { spawn as spawnChild } from "node:child_process";
+import { once } from "node:events";
+import { crossTaskHits, claimIgnored, effectiveClaims } from "./runs.ts";
+import { parseTaskPaths } from "./tasks.ts";
+
+test("tasks/0012: a run whose session works, awaits a command or has a live Worker is not failed by an interrupted or failed turn", async () => {
+  const { ctx, f, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  const by = { kind: "run" as const, name: lead.id };
+  // the lead's own turn is interrupted while its Worker runs
+  const r = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: by });
+  f.settle("t1", "interrupted");
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working", "a live Worker keeps its lead");
+  const kept = readEvents(ctx.main).find((e) => e.type === "run.kept");
+  assert.equal(kept?.runId, lead.id);
+  assert.match(String((kept?.data as any).why), new RegExp(`builder ${r.id} is working`));
+  // the Worker ended with finish, but its session took up more work: the lead is still not failed
+  await finish(ctx, r.id, "done", "built");
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working", "an ended Worker whose session still works keeps its lead");
+  // the Worker's session rests: the next end of the lead's turn is judged as usual
+  f.states.t2 = "settled";
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "failed");
+});
+
+test("tasks/0012: a failed turn of a run awaiting a background command is held, not failed", async () => {
+  const { ctx, f, lead } = await setup();
+  f.awaited.t1 = 1;
+  f.settle("t1", "failed");
+  f.states.t1 = "settled";
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+  assert.ok(getRun(ctx.main, lead.id).held);
+  // a session that works is never judged either, whatever outcome the event carried
+  f.awaited.t1 = 0;
+  f.settle("t1", "interrupted");
+  f.states.t1 = "working";
+  await watchOnce(ctx, { cursor: null, reconciled: true }, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+});
+
+test("tasks/0012: resume is not refused for an ended run whose session works; the fix queues behind its turn", async () => {
+  const { ctx, lead, f } = await setup();
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  await finish(ctx, b.id, "done", "quiz built");
+  f.states.t2 = "working"; // it took up more work after finish
+  const back = await resume(ctx, lead.id, b.id, "lint fails");
+  assert.equal(back.state, "working");
+  const msg = f.sent.filter((s) => s.threadId === "t2").at(-1)!;
+  assert.equal(msg.delivery, "queue");
+  assert.match(msg.text, /lint fails/);
+  await finish(ctx, b.id, "done", "fixed");
+  f.states.t2 = "needs-input";
+  await assert.rejects(resume(ctx, lead.id, b.id, "again"), /waiting for input/);
+});
+
+// A real process the sweep may kill: tagged with the run like a browser a Worker started.
+function tagged(runId: string) {
+  const child = spawnChild(process.execPath, ["-e", "setTimeout(() => {}, 30000)", "vite"], { env: { ...process.env, OXAGENT_RUN: runId }, stdio: "ignore" });
+  const proc = { pid: child.pid!, cmdline: "node node_modules/.bin/vite --port 5173", env: { OXAGENT_RUN: runId } };
+  const alive = (): boolean => { try { process.kill(proc.pid, 0); return child.exitCode === null && child.signalCode === null; } catch { return false; } };
+  return { child, proc, alive };
+}
+
+test("tasks/0012: sweep leaves an ended run's processes while its session works, frees them once it rests, and says whose and what", async () => {
+  for (const busy of ["working", "needs-input", "awaiting"] as const) {
+    const { ctx, lead, f } = await setup();
+    const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+    const p = tagged(b.id);
+    try {
+      ctx.procs = () => [p.proc];
+      await finish(ctx, b.id, "done", "built");
+      if (busy === "awaiting") { f.states.t2 = "settled"; f.awaited.t2 = 1; } else f.states.t2 = busy;
+      for (let i = 0; i < 2; i++) assert.deepEqual(await sweep(ctx), { runs: 0, killed: 0 });
+      assert.ok(p.alive(), `${busy}: its processes are left alone across two sweeps`);
+      assert.equal(getRun(ctx.main, b.id).swept, undefined, "not swept yet");
+      assert.deepEqual(f.archived, []);
+      assert.ok(!readEvents(ctx.main).some((e) => e.type === "resources.freed"));
+
+      f.states.t2 = "settled"; f.awaited.t2 = 0; // it rests
+      assert.deepEqual(await sweep(ctx), { runs: 1, killed: 1 });
+      await once(p.child, "exit");
+      assert.ok(getRun(ctx.main, b.id).swept);
+      assert.deepEqual(f.archived, ["t2"]);
+      assert.deepEqual(await sweep(ctx), { runs: 0, killed: 0 });
+      const freed = readEvents(ctx.main).filter((e) => e.type === "resources.freed");
+      assert.equal(freed.length, 1, "freed once");
+      assert.equal(freed[0].runId, b.id);
+      assert.equal(freed[0].taskRef, "tasks/0001");
+      assert.deepEqual(freed[0].data, { task: "tasks/0001", pids: 1, commands: ["node node_modules/.bin/vite --port 5173"] });
+    } finally { p.child.kill("SIGKILL"); }
+  }
+});
+
+test("tasks/0012: sweep keeps an ended lead's processes while a Worker below it lives or its session works", async () => {
+  const { ctx, lead, f } = await setup();
+  const by = { kind: "run" as const, name: lead.id };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: by });
+  const p = tagged(lead.id);
+  try {
+    ctx.procs = () => [p.proc];
+    saveRun(ctx.main, { ...getRun(ctx.main, lead.id), state: "failed" }); // the lead ended; the session reads settled
+    f.states.t1 = "settled";
+    await sweep(ctx);
+    assert.ok(p.alive(), "a live Worker below it");
+    assert.equal(getRun(ctx.main, lead.id).swept, undefined);
+    await finish(ctx, b.id, "done", "built"); // ended, session still works
+    await sweep(ctx);
+    assert.ok(p.alive(), "an ended Worker whose session works");
+    f.states.t2 = "settled";
+    await sweep(ctx);
+    await once(p.child, "exit");
+    assert.ok(getRun(ctx.main, lead.id).swept);
+  } finally { p.child.kill("SIGKILL"); }
+});
+
+test("tasks/0012: sweep does not touch another run's processes, and a session that cannot be read waits ten minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const { ctx, lead, f } = await setup();
+  const by = { kind: "run" as const, name: lead.id };
+  const a = await spawn(ctx, { template: "builder", handoff: "a", parentId: lead.id, claims: ["src/quiz/**"], startedBy: by });
+  const other = await spawn(ctx, { template: "builder", handoff: "b", parentId: lead.id, claims: ["src/other/**"], startedBy: by });
+  const mine = tagged(a.id), theirs = tagged(other.id);
+  try {
+    ctx.procs = () => [mine.proc, theirs.proc];
+    await finish(ctx, a.id, "done", "built");
+    f.rt.status = async (h) => { if (h.threadId === "t2") throw new Error("T3 is down"); return { state: "working", link: null }; };
+    assert.deepEqual(await sweep(ctx), { runs: 0, killed: 0 });
+    assert.ok(mine.alive(), "unreadable: not now");
+    t.mock.timers.tick(11 * 60 * 1000);
+    assert.deepEqual(await sweep(ctx), { runs: 1, killed: 1 });
+    await once(mine.child, "exit");
+    assert.ok(theirs.alive(), "the other run still works and keeps its browser");
+  } finally { mine.child.kill("SIGKILL"); theirs.child.kill("SIGKILL"); }
+});
+
+test("tasks/0012: stop still frees at once, even while the session works, and names the run", async () => {
+  const { ctx, lead, f } = await setup();
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  const p = tagged(b.id);
+  try {
+    ctx.procs = () => [p.proc];
+    await finish(ctx, b.id, "done", "built");
+    f.states.t2 = "working";
+    await stop(ctx, b.id, "test");
+    await once(p.child, "exit");
+    const freed = readEvents(ctx.main).filter((e) => e.type === "resources.freed");
+    assert.equal(freed.length, 1);
+    assert.equal(freed[0].runId, b.id);
+  } finally { p.child.kill("SIGKILL"); }
+});
+
+test("tasks/0012: claimIgnorePaths and declared Paths: globs, narrowing and the pure collision rule", () => {
+  assert.deepEqual(parseTaskPaths("# T\n\nPaths: src/a/**, docs/x.md ,tasks/NNNN-*\n"), ["src/a/**", "docs/x.md", "tasks/NNNN-*"]);
+  assert.deepEqual(parseTaskPaths("Paths: -\n"), []);
+  assert.deepEqual(parseTaskPaths("no header"), []);
+  assert.ok(claimIgnored(["docs/LOG.md", "**/*.gen"], "docs/LOG.md"));
+  assert.ok(claimIgnored(["docs/LOG.md", "**/*.gen"], "apps/web/x.gen"));
+  assert.ok(!claimIgnored(["docs/LOG.md"], "docs/**"), "a claim wider than the ignored path is not ignored");
+  assert.ok(!claimIgnored([], "docs/LOG.md"));
+  assert.deepEqual(effectiveClaims("src/**", ["src/quiz/**", "docs/**"]), ["src/quiz/**"]);
+  assert.deepEqual(effectiveClaims("src/quiz/a.ts", ["src/quiz/**"]), ["src/quiz/a.ts"]);
+  assert.deepEqual(effectiveClaims("lib/x.ts", ["src/quiz/**"]), ["lib/x.ts"], "outside its declaration, stays as claimed");
+  assert.deepEqual(effectiveClaims("src/**", []), ["src/**"]);
+  const none = { declared: [] as string[] };
+  // defaults: every overlap is told
+  assert.deepEqual(crossTaskHits({ claims: ["src/**"], ...none }, { claims: ["src/a.ts"], ...none }), ["src/** ~ src/a.ts"]);
+  // only the ignored overlap goes
+  assert.deepEqual(crossTaskHits({ claims: ["docs/LOG.md", "src/a/**"], ...none }, { claims: ["docs/LOG.md", "src/a/x.ts"], ...none }, ["docs/LOG.md"]), ["src/a/** ~ src/a/x.ts"]);
+  assert.deepEqual(crossTaskHits({ claims: ["docs/LOG.md"], ...none }, { claims: ["docs/LOG.md"], ...none }, ["docs/LOG.md"]), []);
+  // declared Paths: a broad claim collides only where it meets the task's own Paths
+  assert.deepEqual(crossTaskHits({ claims: ["src/**"], declared: ["src/quiz/**"] }, { claims: ["src/other/x.ts"], declared: ["src/other/**"] }), []);
+  assert.deepEqual(crossTaskHits({ claims: ["src/**"], declared: ["src/quiz/**"] }, { claims: ["src/quiz/x.ts"], declared: ["src/quiz/**"] }), ["src/** ~ src/quiz/x.ts"]);
+  // a task that declares nothing keeps today's rule
+  assert.deepEqual(crossTaskHits({ claims: ["src/**"], declared: ["src/quiz/**"] }, { claims: ["src/other/x.ts"], ...none }), []);
+});
+
+test("tasks/0012: cross-task overlaps wake no lead for ignored paths, and honour each task's declared Paths", async () => {
+  const task = (n: string, paths: string): string => TASK.replace("Paths: apps/web/**", `Paths: ${paths}`).replace("A learner sees a quiz", `Task ${n}`);
+  const mk = async (config: object, pathsA: string, pathsB: string) => {
+    const repo = scratchRepo({ "0xagent.json": JSON.stringify(config), "tasks/0001-a.md": task("a", pathsA), "tasks/0002-b.md": task("b", pathsB) });
+    const f = fakeRuntime();
+    const ctx: Ctx = { main: repo, cfg: loadConfig(repo), runtime: f.rt, memMb: () => 9000, procs: () => [] };
+    const lead = async (ref: string, key: string) => spawn(ctx, { template: "lead", handoff: "x", taskRef: ref, workspace: (await openWorkspace(repo, ref, key, f.rt)).key, startedBy: { kind: "cli", name: "t" } });
+    const l1 = await lead("tasks/0001", "a"), l2 = await lead("tasks/0002", "b");
+    const build = (l: typeof l1, claims: string[]) => spawn(ctx, { template: "builder", handoff: "x", parentId: l.id, claims, startedBy: { kind: "run", name: l.id } });
+    const collisions = () => readEvents(repo).filter((e) => e.type === "claims.overlap");
+    const told = () => f.sent.filter((s) => /Claims collide across tasks/.test(s.text)).length;
+    return { build, l1, l2, collisions, told };
+  };
+  // default (nothing ignored): a shared file collides
+  let t = await mk({}, "src/quiz/**", "src/other/**");
+  await t.build(t.l1, ["src/log.md"]);
+  await t.build(t.l2, ["src/log.md"]);
+  assert.equal(t.collisions().length, 1);
+  assert.equal(t.told(), 2);
+  // claimIgnorePaths: the same overlap is quiet, another one still warns
+  t = await mk({ claimIgnorePaths: ["src/log.md"] }, "src/quiz/**", "src/other/**");
+  await t.build(t.l1, ["src/log.md", "src/shared/**"]);
+  await t.build(t.l2, ["src/log.md"]);
+  assert.equal(t.collisions().length, 0);
+  assert.equal(t.told(), 0);
+  await t.build(t.l2, ["src/shared/x.ts"]);
+  assert.equal(t.collisions().length, 1);
+  assert.deepEqual((t.collisions()[0].data as any).hit, ["src/shared/x.ts ~ src/shared/**"]);
+  // declared Paths: broad claims that meet only each task's own Paths do not collide
+  t = await mk({}, "src/quiz/**", "src/other/**");
+  await t.build(t.l1, ["src/**"]);
+  await t.build(t.l2, ["src/other/x.ts"]);
+  assert.equal(t.collisions().length, 0);
+  t = await mk({}, "src/shared/**", "src/shared/**");
+  await t.build(t.l1, ["src/**"]);
+  await t.build(t.l2, ["src/shared/x.ts"]);
+  assert.equal(t.collisions().length, 1);
+});
+
+test("tasks/0012: config validates claimIgnorePaths and humanCategories; defaults are empty", () => {
+  const repo = scratchRepo();
+  const cfg = loadConfig(repo);
+  assert.deepEqual([cfg.project.claimIgnorePaths, cfg.project.humanCategories], [[], []]);
+  writeFileSync(join(repo, "0xagent.json"), JSON.stringify({ claimIgnorePaths: "x" }));
+  assert.throws(() => loadConfig(repo), /claimIgnorePaths must be a list/);
+  writeFileSync(join(repo, "0xagent.json"), JSON.stringify({ humanCategories: ["ok", "bad name"] }));
+  assert.throws(() => loadConfig(repo), /humanCategories must be a list/);
+  writeFileSync(join(repo, "0xagent.json"), JSON.stringify({ claimIgnorePaths: ["a/**"], humanCategories: ["copy"] }));
+  assert.deepEqual(loadConfig(repo).project.humanCategories, ["copy"]);
+});
+
+test("tasks/0012: cli ask: a human-only ask (marker, configured category, merge approval) is never settled by the decision model", async () => {
+  const { repo, f, lead } = await setup();
+  const { setDecider } = await import("./decider.ts");
+  const { noteDoor } = await import("./delivery.ts");
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  writeFileSync(join(repo, "0xagent.json"), JSON.stringify({ humanCategories: ["copy"] }));
+  const cfg = loadConfig(repo);
+  setDecider(cfg, { mode: "live" });
+  const realFetch = globalThis.fetch;
+  let modelCalls = 0;
+  globalThis.fetch = (async () => { modelCalls++; return { ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "lead", confidence: 0.99, probabilities: {} } } }), text: async () => "" }; }) as any;
+  useRuntime(f.rt);
+  const base = ["--option", "a=yes", "--option", "b=no", "--recommend", "a", "--run", lead.id, "--cwd", repo];
+  const asks = (): any[] => readFileSync(join(repo, ".0xagent/decisions.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    const toOlaf = (): number => f.sent.filter((s) => s.threadId === "olaf-thread").length;
+    for (const [i, extra] of [["--human"], ["--category", "copy"], ["--category", "merge"], ["--category", "Merge"]].entries()) {
+      assert.equal(await cli(["ask", `Question ${i}?`, ...extra, ...base]), 0);
+      assert.equal(toOlaf(), i + 1, `${extra.join(" ")}: went to Olaf`);
+    }
+    assert.equal(await cli(["ask", "Merge the PR for this task?", ...base]), 0); // no flag: a merge approval is still recognised
+    assert.equal(toOlaf(), 5);
+    assert.equal(modelCalls, 0, "the model was never asked");
+    const recs = asks();
+    assert.equal(recs.length, 5);
+    assert.ok(recs.every((r) => r.kind === "question" && r.would === "olaf" && r.applied === false && r.optOut));
+    assert.match(recs[0].optOut, /--human/);
+    assert.match(recs[1].optOut, /category copy/);
+    assert.match(recs[2].optOut, /merge approval/);
+    assert.match(recs[4].optOut, /asks for a merge/);
+    const raised = readEvents(repo).filter((e) => e.type === "ask.raised");
+    assert.ok(raised.every((e) => (e.data as any).optOut));
+    assert.ok(!readEvents(repo).some((e) => e.type === "decided.for.you"));
+    // defaults unchanged: an unmarked question, or another category, is still settled in live mode
+    assert.equal(await cli(["ask", "Which marker?", "--category", "naming", ...base]), 0);
+    assert.ok(modelCalls > 0, "the model is asked for it (and for the digest line)");
+    assert.ok(readEvents(repo).some((e) => e.type === "decided.for.you"));
+    assert.equal(toOlaf(), 5);
+  } finally {
+    globalThis.fetch = realFetch;
+    useRuntime(null);
+    rmSync(join(repo, "0xagent.json"));
+    setDecider(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+});
+
+test("tasks/0012: switches never take the next argument as a value; --name=value and valued flags still work", () => {
+  for (const k of SWITCHES) {
+    const a = parseArgs([`--${k}`, "free text", "--task", "tasks/0001"]);
+    assert.deepEqual(a.flags[k], ["true"], `--${k}`);
+    assert.deepEqual(a._, ["free text"], `--${k} leaves the text alone`);
+    assert.deepEqual(a.flags.task, ["tasks/0001"], "a valued flag still takes its value");
+  }
+  assert.deepEqual(parseArgs(["--human=true", "q"]).flags.human, ["true"]);
+  assert.deepEqual(parseArgs(["--human=false", "q"]).flags.human, ["false"]);
+  assert.deepEqual(parseArgs(["finish", "--failed", "gave up"])._, ["finish", "gave up"]);
+  assert.deepEqual(parseArgs(["--note", "--human"]).flags, { note: ["true"], human: ["true"] });
+});
+
+test("tasks/0012: cli ask: --human keeps its opt-out in every form of the command line", async () => {
+  const { repo, f, lead } = await setup();
+  const { setDecider } = await import("./decider.ts");
+  const { noteDoor } = await import("./delivery.ts");
+  mkdirSync(userConfigDir(), { recursive: true });
+  writeFileSync(join(userConfigDir(), "jev.key"), "sk-test\n");
+  const cfg = loadConfig(repo);
+  setDecider(cfg, { mode: "live" });
+  const realFetch = globalThis.fetch;
+  let modelCalls = 0;
+  globalThis.fetch = (async () => { modelCalls++; return { ok: true, status: 200, json: async () => ({ answers: { q: { type: "choice", choice: "lead", confidence: 0.99, probabilities: {} } } }), text: async () => "" }; }) as any;
+  useRuntime(f.rt);
+  const opts = ["--option", "a=yes", "--option", "b=no", "--recommend", "a"];
+  const tail = ["--run", lead.id, "--cwd", repo];
+  const forms: Record<string, string[]> = {
+    A: ["ask", "--human", "Drop the legacy API?", ...opts, ...tail],
+    B: ["ask", "Drop the legacy API?", ...opts, "--human", ...tail],
+    C: ["ask", ...opts, ...tail, "--human", "Drop the legacy API?"],
+    D: ["ask", "Drop the legacy API?", ...opts, "--human=true", ...tail],
+    E: ["ask", "Drop the legacy API?", "--human", ...opts, ...tail],
+    F: ["ask", "--human", "Should", "we", "drop", "the", "legacy", "API", ...opts, ...tail],
+    G: ["ask", "Drop the legacy API?", ...opts, ...tail, "--human", "only Olaf decides"],
+    H: ["ask", "--human", ...opts, ...tail, "--", "Drop the legacy API?"],
+  };
+  try {
+    noteDoor(repo, { kind: "t3", threadId: "olaf-thread" });
+    for (const [name, argv] of Object.entries(forms)) {
+      assert.equal(await cli(argv), 0, name);
+      const q = listAsks(repo).at(-1)!;
+      assert.equal(q.human, true, `${name}: marked human`);
+      assert.match(q.optOut ?? "", /--human/, name);
+      assert.match(q.question, /legacy API/, name);
+      assert.equal(q.status, "open", `${name}: not answered by the model`);
+    }
+    assert.equal(listAsks(repo).length, 8);
+    assert.equal(f.sent.filter((s) => s.threadId === "olaf-thread").length, 8, "every ask reached Olaf");
+    assert.equal(modelCalls, 0);
+    assert.ok(!readEvents(repo).some((e) => e.type === "decided.for.you"));
+  } finally {
+    globalThis.fetch = realFetch;
+    useRuntime(null);
+    setDecider(cfg, { mode: undefined });
+    writeFileSync(join(userConfigDir(), "jev.key"), "");
+  }
+});
+
+test("tasks/0012: a lead whose session errored is not failed when its last Worker's report brings its session back", async () => {
+  const { ctx, f, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1);
+  assert.ok(getRun(ctx.main, lead.id).held);
+  const send = f.rt.send;
+  f.rt.send = async (h, text, d) => { if (h.threadId === "t1") f.states.t1 = "working"; return send(h, text, d); }; // T3 takes the message as a new turn
+  await finish(ctx, b.id, "done", "built");
+  f.states.t2 = "settled";
+  for (let i = 0; i < 3; i++) await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+  assert.equal(getRun(ctx.main, lead.id).held, undefined);
+});
+
+test("tasks/0012: a held lead whose session errored gets its grace from the moment its last Worker rests", async () => {
+  const { ctx, f, lead } = await setup();
+  const w = { cursor: null, reconciled: true };
+  const b = await spawn(ctx, { template: "builder", handoff: "x", parentId: lead.id, claims: ["src/quiz/**"], startedBy: { kind: "run", name: lead.id } });
+  f.settle("t1", "failed");
+  f.states.t1 = "error";
+  await watchOnce(ctx, w, 1); // held: the Worker works
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).held?.idle, undefined, "no grace runs while a Worker works");
+  patchRun(ctx.main, lead.id, (x) => ({ held: { ...x.held!, idle: new Date(Date.now() - 61_000).toISOString() } })); // as if the clock had run all along
+  await finish(ctx, b.id, "done", "built"); // its report goes to the lead; T3 starts the lead's turn one tick later
+  f.states.t2 = "settled";
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working", "not failed in the tick the Worker rested");
+  assert.ok(getRun(ctx.main, lead.id).held?.idle, "its grace starts now");
+  f.states.t1 = "working"; // the turn the report started
+  await watchOnce(ctx, w, 1);
+  assert.equal(getRun(ctx.main, lead.id).state, "working");
+  assert.equal(getRun(ctx.main, lead.id).held, undefined);
+  assert.deepEqual(f.stops, []);
 });

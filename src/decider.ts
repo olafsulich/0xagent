@@ -39,6 +39,7 @@ export interface DecisionRecord {
   answer?: DecisionAnswer;
   would?: string; // the answer after the confidence threshold (the fallback below it)
   applied?: boolean; // live mode, and this answer changed what happened
+  optOut?: string; // the model was not asked: why only a human answers this (marker, category, merge approval)
   error?: string;
 }
 
@@ -157,10 +158,62 @@ async function consult(main: string, cfg: Config, rec: Omit<DecisionRecord, "ts"
 }
 const log = (main: string, rec: DecisionRecord): DecisionRecord => { appendJsonl(join(stateDir(main), "decisions.jsonl"), rec); return rec; };
 
+// Does a question ask about a merge? One rule, easy to audit, built to over-match: any word that starts
+// with "merg" (merge, merged, merging, mergeable, squash-merge, ...) and "approve the PR" make the ask
+// human-only, and so does a land/ship word (land, lands, landed, landing, ship, ships, shipped, shipping)
+// in approval position. A technical question that says "merge" goes to a person too; that is the accepted
+// cost, a false negative would let the model approve a merge. The bare words land and ship are also product
+// words ("landing page", "shipping cost"), so they count only in approval position: when the word ends the
+// question (at most one word and a filler like today/again after it), OR when a delivery cue comes anywhere
+// after it in the same sentence: it/this/that/now, my, PR/pull request, #<digits>, branch, main/master,
+// prod/production, release, fix/hotfix, patch, change(s), diff, commit, version, v<digit>, or a task ref
+// shaped tasks/NNNN or tasks-NNNN (by shape only, never a project name). "Land PR #42?", "Ship the fix?" and
+// "Ready to land?" go to a person; "Can we update the landing page copy?", "What shipping cost should the
+// test use?" and "Should I ship the feature flag default on?" go to the model.
+const MERGE_TERMS = /\b(merge[- ]conflicts?|deep[- ]?merge|three[- ]way merge|merge[- ](strateg(?:y|ies)|driver|tool|base))\b/gi;
+const MERGE_CHOICE = /\b(squash(?:[- ]and)?(?:[- ]?merge)?|merge commit|rebase(?:[- ]and[- ]merge)?)\b[^?.!]{0,40}\b(or|vs\.?|versus)\b[^?.!]{0,40}\b(squash|merge commit|rebase)/i;
+const MERGE_CHOSEN = /\b(squash(?:[- ]and)?[- ]?merge|merge commits?|rebase(?:[- ]and[- ]merge)?)\b/gi;
+const LAND_SHIP_WORD = /\b(?:land|lands|landed|landing|ship|ships|shipped|shipping)\b/gi;
+const LAND_SHIP_END = /^,?(?:\s+[\w'’-]+)?(?:,?\s+(?:today|tomorrow|soon|again|too|yet|already|please|then|later|anyway)){0,2}\s*\.*\s*(?:[?!]|$)/i;
+const DELIVERY_CUE = /\b(?:it|this|that|now|my|prs?|pull[ -]?requests?|branch(?:es)?|main|master|prod|production|release|fix(?:es)?|hotfix(?:es)?|patch(?:es)?|changes?|diff|commits?|versions?)\b|\bv\d|\btasks?[-/]\d|#\d/i;
+function landShipApproval(q: string): boolean {
+  for (const m of q.matchAll(LAND_SHIP_WORD)) {
+    const rest = q.slice(m.index + m[0].length);
+    if (LAND_SHIP_END.test(rest)) return true;
+    if (DELIVERY_CUE.test(rest.split(/[?!]/, 1)[0])) return true;
+  }
+  return false;
+}
+export function mergeApproval(question: string): boolean {
+  let q = question.replace(MERGE_TERMS, " ");
+  if (MERGE_CHOICE.test(q)) q = q.replace(MERGE_CHOSEN, " ");
+  return /\bmerg/i.test(q) || landShipApproval(q) || /\bapprove\b[^?.!]{0,20}\b(prs?|pull[ -]?requests?)\b/i.test(q);
+}
+
+// Why the decision model must not answer this ask, or null. Only a human answers: an ask the asker
+// marked `--human`, one in a category the repo lists in `humanCategories`, and every merge approval
+// (category "merge", or a question that asks to merge a PR). Over-matching is safe: it only sends the ask to a person.
+export function humanOptOut(cfg: Config, a: { human?: boolean; category?: string; question: string }): string | null {
+  if (a.human) return "marked human-only (--human)";
+  const category = a.category?.trim().toLowerCase();
+  if (category === "merge") return "merge approval (category merge)";
+  if (category && cfg.project.humanCategories.some((c) => c.toLowerCase() === category)) return `human-only category ${category}`;
+  if (mergeApproval(a.question)) return "merge approval (the question asks for a merge)";
+  return null;
+}
+
 // A question the agent raised. `open` means no rule settled it (the rules' last line sends it to Olaf).
 // Live: a confident "lead" settles it with the recommended option, so `decided`
 // is that option; otherwise the rules' route stands. Below the threshold the answer is "olaf".
 export async function consultQuestion(main: string, cfg: Config, ask: Ask, open: boolean, fetchImpl?: Fetch): Promise<{ decided?: string; rec: DecisionRecord | null }> {
+  // A human-only ask goes to the human door as the rules route it: the model is not called, and the
+  // record says so. With the decision model off there is no record to keep (the ask holds its optOut).
+  const optOut = ask.optOut ?? humanOptOut(cfg, ask);
+  if (optOut) {
+    const s = deciderSettings(cfg);
+    if (s.mode === "off") return { rec: null };
+    return { rec: log(main, { ts: now(), kind: "question", provider: s.provider, mode: s.mode, id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route, would: "olaf", applied: false, optOut }) };
+  }
   const state = { ...projectState(main, cfg, ask.taskRef), question: { text: ask.question, options: ask.options, recommended: ask.recommended ?? null, reason: ask.reason, reversible: ask.reversible } };
   const rec = await consult(main, cfg, { kind: "question", id: ask.id, taskRef: ask.taskRef, text: ask.question, rules: ask.route }, state, QUESTION, QUESTION_CRITERIA, "olaf", fetchImpl);
   if (!rec) return { rec };
@@ -202,7 +255,8 @@ export function shadowReport(main: string): string {
   const asks = new Map(listAsks(main, {}).map((q) => [q.id, q]));
   const lines: string[] = [];
   const events = recs.filter((r) => r.kind === "event" && r.would);
-  const questions = recs.filter((r) => r.kind === "question" && r.would);
+  const questions = recs.filter((r) => r.kind === "question" && r.would && !r.optOut);
+  const optedOut = recs.filter((r) => r.kind === "question" && r.optOut).length;
   const errors = recs.filter((r) => r.error).length;
   const wakeRules = events.filter((r) => r.rules === "now").length;
   const wakeModel = events.filter((r) => r.would === "now").length;
@@ -214,6 +268,7 @@ export function shadowReport(main: string): string {
   const settled = questions.filter((r) => r.would !== "olaf" && asks.get(r.id ?? "")?.status === "answered");
   const overruled = settled.filter((r) => { const q = asks.get(r.id ?? "")!; return q.recommended && !String(q.answer ?? "").trim().toLowerCase().startsWith(q.recommended.toLowerCase()); });
   if (settled.length) lines.push(`Of the ${settled.length} the model would have left to the lead, Olaf answered against the recommendation ${overruled.length} times${overruled.length ? `: ${overruled.map((r) => r.id).join(", ")}` : ""}.`);
+  if (optedOut) lines.push(`Human-only: ${optedOut} asks went to Olaf without the model being asked.`);
   const shapes = recs.filter((r) => r.kind === "shape" && r.would && r.would !== "-");
   if (shapes.length) lines.push(`Shape advice: ${shapes.length} (${[...new Set(shapes.map((r) => r.would))].map((w) => `${w} ${shapes.filter((r) => r.would === w).length}`).join(", ")}).`);
   const applied = recs.filter((r) => r.applied).length;

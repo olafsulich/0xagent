@@ -62,6 +62,12 @@ export interface ProjectConfig {
   // A run starts only while the CPU's "some" avg60 pressure (/proc/pressure/cpu, percent) is below this; otherwise it queues.
   // 0 or null turns the gate off. A machine without that file is never held back.
   maxCpuPressureSome60: number | null;
+  // Globs on repo paths whose claims never raise a cross-task collision warning (a file many tasks touch by
+  // design). Empty = every overlap is told, as before.
+  claimIgnorePaths: string[];
+  // Ask categories (`ask --category <name>`) only a human answers: the decision model is never asked.
+  // "merge" is always human, listed or not. Names are the repo's own; empty = none besides merge.
+  humanCategories: string[];
   maxLiveTasks?: number; // auto-start (a task's Depends header) starts no task while this many tasks have a live lead; unset = no limit
 }
 
@@ -98,6 +104,8 @@ export const DEFAULTS: ProjectConfig = {
   push: false,
   minFreeMb: 1500,
   maxCpuPressureSome60: 70,
+  claimIgnorePaths: [],
+  humanCategories: [],
 };
 
 export interface Config { repo: string; project: ProjectConfig; user: UserConfig; projectFile: string; userFile: string }
@@ -152,6 +160,8 @@ export function validate(p: ProjectConfig, file: string): void {
   if (!Number.isInteger(p.light.maxLines) || p.light.maxLines < 1) fail("light.maxLines must be a positive whole number");
   const cpu = p.maxCpuPressureSome60 as unknown;
   if (cpu !== null && (typeof cpu !== "number" || !Number.isFinite(cpu) || cpu < 0 || cpu > 100)) fail(`maxCpuPressureSome60 must be a number from 0 to 100 (0 or null turns the gate off), not ${JSON.stringify(cpu)}`);
+  if (!Array.isArray(p.claimIgnorePaths) || p.claimIgnorePaths.some((x) => typeof x !== "string" || !x.trim())) fail("claimIgnorePaths must be a list of path globs");
+  if (!Array.isArray(p.humanCategories) || p.humanCategories.some((x) => typeof x !== "string" || !/^[\w.-]+$/.test(x))) fail("humanCategories must be a list of category names (letters, digits, . _ -)");
   const cap = p.maxLiveTasks as unknown;
   if (cap !== undefined && cap !== null && (!Number.isInteger(cap) || (cap as number) < 1)) fail(`maxLiveTasks must be a positive whole number, not ${JSON.stringify(cap)}`);
   if (!Number.isInteger(p.maxDepth) || p.maxDepth < 1 || p.maxDepth > 3) fail("maxDepth must be 1, 2 or 3");

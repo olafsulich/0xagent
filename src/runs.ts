@@ -10,14 +10,14 @@ import type { Config, ModelClass, Runtime as RuntimeName } from "./config.ts";
 import { appendJsonl, readJson, writeJson } from "./fsx.ts";
 import { availableMb, cpuPressureSome60, kill, ownedBy, processes } from "./resources.ts";
 import type { Proc } from "./resources.ts";
-import type { InputKind, Runtime, SessionEvent } from "./runtime.ts";
+import type { InputKind, Runtime, SessionEvent, SessionStatus } from "./runtime.ts";
 import { emit, getRun, listAsks, listRuns, newId, now, patchRun, runsDir, saveRun, setRunState, stamp, stampWait, TERMINAL } from "./store.ts";
 import type { Run, Starter } from "./store.ts";
 import { assemble, loadTemplate, narrow, render } from "./templates.ts";
 import { getWorkspace, removeWorkspace } from "./workspace.ts";
 import type { Forge } from "./forge.ts";
 import { checkPrs, getPr, hasOpenPr } from "./pipeline.ts";
-import { taskSource } from "./tasks.ts";
+import { parseTaskPaths, taskSource } from "./tasks.ts";
 import { deliver, stall, warnCredential } from "./delivery.ts";
 import { swarmTick } from "./swarm.ts";
 import { autoStartTick } from "./autostart.ts";
@@ -68,11 +68,38 @@ export function globToRegExp(glob: string): RegExp {
 
 export const claimed = (claims: string[], relPath: string): boolean => claims.some((c) => globToRegExp(c).test(relPath));
 
+// The fixed part of a glob: what comes before its first wildcard.
+const fixedPart = (g: string): string => g.replace(/^\.\//, "").split(/[*?]/)[0];
+
 // Conservative: two claims overlap when the fixed part of one (before any wildcard) starts the other.
 export function claimsOverlap(a: string, b: string): boolean {
-  const fixed = (g: string): string => g.replace(/^\.\//, "").split(/[*?]/)[0];
-  const fa = fixed(a), fb = fixed(b);
+  const fa = fixedPart(a), fb = fixedPart(b);
   return fa.startsWith(fb) || fb.startsWith(fa);
+}
+
+// A claim wholly inside `claimIgnorePaths` is noise: whatever it overlaps lies inside it, so it is ignored too.
+// The claim is matched as written: a file claim by its path, a glob claim by its text.
+export const claimIgnored = (ignore: string[], claim: string): boolean => ignore.length > 0 && claimed(ignore, claim.replace(/^\.\//, ""));
+
+// What a claim means to collide on when its task declares `Paths:`: the part of the declared Paths it
+// covers (the narrower glob of each pair). A claim that touches none of them is out of declaration and
+// stays as written; so does every claim of a task that declares nothing.
+export function effectiveClaims(claim: string, declared: string[]): string[] {
+  const inside = declared.filter((p) => claimsOverlap(claim, p));
+  if (!inside.length) return [claim];
+  return inside.map((p) => (fixedPart(p).length >= fixedPart(claim).length ? p : claim));
+}
+
+// The claim pairs of two tasks that collide, after claimIgnorePaths and each task's declared Paths.
+export function crossTaskHits(a: { claims: string[]; declared: string[] }, b: { claims: string[]; declared: string[] }, ignore: string[] = []): string[] {
+  const hits: string[] = [];
+  for (const c of a.claims.filter((c) => !claimIgnored(ignore, c))) {
+    for (const x of b.claims.filter((x) => !claimIgnored(ignore, x))) {
+      if (!claimsOverlap(c, x)) continue;
+      if (effectiveClaims(c, a.declared).some((e) => effectiveClaims(x, b.declared).some((f) => claimsOverlap(e, f)))) hits.push(`${c} ~ ${x}`);
+    }
+  }
+  return hits;
 }
 
 // ---- pushed awareness (§3.5): what else is running, pushed at start and when claims collide ----
@@ -92,13 +119,26 @@ export function awareness(main: string, workspace: string, depth: number): strin
   return peers.length ? `Peers in this task: ${peers.map((r) => `${r.role} ${r.id} (${r.state}; claims ${claimsOf(r)})`).join("; ")}. A path outside your claims belongs to its holder: ask your lead.` : "Peers in this task: none yet.";
 }
 
-// A new claim that overlaps another task's live claim: both leads hear about it once, by message.
+// The Paths a task declares in its file; none when it declares none or its source cannot be read now.
+function declaredPaths(ctx: Ctx, taskRef: string | undefined): string[] {
+  if (!taskRef) return [];
+  try { return parseTaskPaths(taskSource(ctx.main, ctx.cfg.project).get(taskRef).body); } catch { return []; }
+}
+
+// A new claim that overlaps another task's live claim: both leads hear about it once, by message. Claims
+// inside claimIgnorePaths never count; a task that declares Paths collides only where its claims meet them.
 async function warnOverlaps(ctx: Ctx, run: Run): Promise<void> {
   const { main } = ctx;
   if (!run.claims.length) return;
+  const ignore = ctx.cfg.project.claimIgnorePaths;
   const leadOf = (ws?: string): Run | undefined => listRuns(main).find((r) => r.workspace === ws && r.depth === 1 && live(r));
+  const declared = new Map<string, string[]>();
+  const paths = (ref: string | undefined): string[] => { const k = ref ?? ""; if (!declared.has(k)) declared.set(k, declaredPaths(ctx, ref)); return declared.get(k)!; };
   for (const other of listRuns(main).filter((r) => live(r) && r.workspace !== run.workspace && r.claims.length)) {
-    const hit = run.claims.flatMap((c) => other.claims.filter((x) => claimsOverlap(c, x)).map((x) => `${c} ~ ${x}`));
+    // The task files are read only when a raw overlap needs judging.
+    const raw = crossTaskHits({ claims: run.claims, declared: [] }, { claims: other.claims, declared: [] }, ignore);
+    if (!raw.length) continue;
+    const hit = crossTaskHits({ claims: run.claims, declared: paths(run.taskRef) }, { claims: other.claims, declared: paths(other.taskRef) }, ignore);
     if (!hit.length) continue;
     emit(main, { type: "claims.overlap", runId: run.id, taskRef: run.taskRef, data: { other: other.id, otherTask: other.taskRef, hit } });
     const text = `[0xagent] Claims collide across tasks: ${run.taskRef}'s ${run.role} ${run.id} and ${other.taskRef}'s ${other.role} ${other.id} (${hit.join("; ")}). Agree who changes what before both edit those paths; the later PR merges the earlier one in.`;
@@ -386,7 +426,8 @@ export async function resume(ctx: Ctx, leadId: string, runId: string, handoff: s
   }
   const s = await ctx.runtime.status(run.handle).catch(() => null);
   if (!s) throw new Error(`run ${run.id}'s session cannot be read, so it may be gone; ${fresh}`);
-  if (s.state === "working" || s.state === "needs-input") throw new Error(`run ${run.id}'s session is still ${s.state}; wait for its turn to end`);
+  // A session that works on takes the fix as its next message; only one stopped at a question or prompt is refused.
+  if (s.state === "needs-input") throw new Error(`run ${run.id}'s session is waiting for input; wait for it to go on`);
   if ((s.items ?? 0) > MAX_RESUME_ITEMS) throw new Error(`run ${run.id}'s session has ${s.items} items, past the context limit; ${fresh}`);
   if (run.swept) await ctx.runtime.unarchive?.(run.handle).catch(() => {});
   const text = `[0xagent] Your lead ${lead.id} sends your change back for a fix (round ${rounds + 1}). Your claims are still ${claimsOf(run)}.\n${handoff.trim()}\nFix it, prove it with the project's tools, commit, then run \`${command(ctx)} finish\` with your result again.`;
@@ -402,28 +443,64 @@ export async function resume(ctx: Ctx, leadId: string, runId: string, handoff: s
 
 // ---- resources ----
 
-function freeResources(ctx: Ctx, runs: Run[]): number[] {
-  const procs = (ctx.procs ?? processes)();
-  const mine = ownedBy(procs, { threadIds: runs.map((r) => r.handle?.threadId).filter(Boolean) as string[], runIds: runs.map((r) => r.id) });
-  return kill(mine);
+// A session that is not at rest: a turn runs, it waits for input, or it ended its turn to await a command.
+const busy = (s: SessionStatus | null): boolean => Boolean(s && (s.state === "working" || s.state === "needs-input" || s.backgroundAwaited));
+
+const descendants = (main: string, id: string): Run[] => {
+  const all = listRuns(main);
+  const out: Run[] = [];
+  for (let frontier = [id]; frontier.length;) {
+    const kids = all.filter((r) => r.parentId && frontier.includes(r.parentId));
+    out.push(...kids);
+    frontier = kids.map((r) => r.id);
+  }
+  return out;
+};
+
+// Why a run's children keep it from ending or being cleaned up: one is live, or one that ended (with
+// `finish`) was taken up again by its session. Null when nothing below it works.
+async function workingBelow(ctx: Ctx, run: Run): Promise<string | null> {
+  for (const c of descendants(ctx.main, run.id)) {
+    if (live(c)) return `its ${c.role} ${c.id} is ${c.state}`;
+    if (!c.handle || c.swept) continue;
+    if (busy(await ctx.runtime.status(c.handle).catch(() => null))) return `the session of its ended ${c.role} ${c.id} is still working`;
+  }
+  return null;
 }
 
+// Kills the processes the runs started, and says whose they were and what they ran.
+function freeResources(ctx: Ctx, runs: Run[]): number[] {
+  const procs = (ctx.procs ?? processes)();
+  const freed: number[] = [];
+  for (const run of runs) {
+    const mine = ownedBy(procs, { threadIds: run.handle ? [run.handle.threadId] : [], runIds: [run.id] });
+    const killed = kill(mine);
+    const gone = mine.filter((p) => killed.includes(p.pid));
+    if (gone.length) emit(ctx.main, { type: "resources.freed", runId: run.id, taskRef: run.taskRef, data: { task: run.taskRef ?? null, pids: gone.length, commands: gone.map((p) => p.cmdline.slice(0, 200)) } });
+    freed.push(...killed);
+  }
+  return freed;
+}
+
+// A session that cannot be read this long after its run ended is treated as gone.
+const UNREADABLE_SWEEP_MS = 10 * 60 * 1000;
+
 // Frees what ended runs left running, and archives their sessions once they are idle. A lead's
-// session stays until its task closes, so Olaf can read it.
+// session stays until its task closes, so Olaf can read it. The session is read first: a run whose
+// session works (it took up more work after `finish`, or keeps testing), or whose Workers do, keeps
+// its processes and is looked at again on the next pass. `stop` frees at once and does not come here.
 export async function sweep(ctx: Ctx): Promise<{ runs: number; killed: number }> {
   const { main } = ctx;
   let n = 0, killed = 0;
   for (const run of listRuns(main).filter((r) => !live(r) && !r.swept)) {
+    const s = run.handle ? await ctx.runtime.status(run.handle).catch(() => null) : null;
+    if (run.handle && !s && Date.now() - Date.parse(run.updated) < UNREADABLE_SWEEP_MS) continue; // cannot tell: not now
+    if (busy(s) || await workingBelow(ctx, run)) continue;
     killed += freeResources(ctx, [run]).length;
-    if (run.handle && run.depth > 1) {
-      const s = await ctx.runtime.status(run.handle).catch(() => null);
-      if (s && (s.state === "working" || s.state === "needs-input")) continue; // still writing its last turn
-      await ctx.runtime.archive(run.handle).catch(() => {});
-    }
+    if (run.handle && run.depth > 1) await ctx.runtime.archive(run.handle).catch(() => {});
     saveRun(main, { ...getRun(main, run.id), swept: now() });
     n++;
   }
-  if (killed) emit(main, { type: "resources.freed", data: { pids: killed } });
   return { runs: n, killed };
 }
 
@@ -456,6 +533,14 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
     patchRun(main, run.id, (r) => ({ held: { ...r.held, since: r.held?.since ?? now(), idle: undefined }, ...(awaited ? { resting: undefined, nudged: false } : {}) }));
     return;
   }
+  // Work goes on below it: a live Worker, or an ended one whose session took up more. The run is not
+  // failed or nudged now, whatever its own turn did; it is judged again while the work lasts.
+  const below = await workingBelow(ctx, run);
+  if (below) {
+    if (!run.held && (outcome === "failed" || outcome === "interrupted")) emit(main, { type: "run.kept", runId: run.id, taskRef: run.taskRef, data: { outcome, why: below } });
+    patchRun(main, run.id, (r) => ({ held: { ...r.held, since: r.held?.since ?? now(), idle: undefined, below: true } }));
+    return;
+  }
   if (run.held) run = patchRun(main, run.id, () => ({ held: undefined }));
   if (outcome === "failed" || outcome === "interrupted") {
     const r = setRunState(main, run.id, "failed", { result: `session ${outcome} without finish` });
@@ -464,8 +549,7 @@ async function onSettled(ctx: Ctx, run: Run, outcome: string | null | undefined)
     await wakePeers(ctx, r);
     return;
   }
-  // A run waiting on its own children or on an open ask is allowed to rest.
-  if (listRuns(main).some((c) => c.parentId === run.id && live(c))) return;
+  // A run waiting on an open ask is allowed to rest.
   if (listAsks(main, { status: "open" }).some((q) => q.runId === run.id)) return;
   if (run.depth === 1 && hasOpenPr(main, run.workspace)) return; // a lead waits for CI and the merge
   if (run.waiting) return; // it waits on Olaf; checkWaiting reports a wait that goes on too long
@@ -598,6 +682,12 @@ async function checkHeld(ctx: Ctx): Promise<void> {
       const text = `${r.taskRef ?? r.id}: the ${r.role} ${r.id} ${what} ${Math.floor(waited / 60000)} minutes.${link ? ` Thread: ${link}` : ""}`;
       await stall(main, ctx.runtime, { taskRef: r.taskRef, runId: r.id, text }, { since: cur.held.since, kind: "background" });
     } else if (s.state === "working") patchRun(main, r.id, () => ({ held: undefined }));
+    else if (cur.held.below) {
+      // Held for work below it: the grace for its own session to wake starts when the last Worker rests,
+      // not while the Worker still works (a report sent at the Worker's end needs time to start a turn).
+      const still = await workingBelow(ctx, cur);
+      patchRun(main, r.id, (x) => (x.held ? { held: { ...x.held, ...(still ? { idle: undefined } : { below: undefined, idle: now() }) } } : {}));
+    }
     else if (!cur.held.idle) patchRun(main, r.id, (x) => ({ held: { ...x.held!, idle: now() } }));
     else if (Date.now() - Date.parse(cur.held.idle) >= WAKE_GRACE_MS) await onSettled(ctx, cur, OUTCOME[s.state]);
   }

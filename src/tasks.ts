@@ -340,7 +340,10 @@ export class LocalTasks implements TaskSource {
     return withLock(join(stateDir(this.main), "locks", "main"), () => {
       const id = this.claimNumber();
       const slug = draft.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").split("-").slice(0, 6).join("-");
-      const text = `# ${draft.title}\n\nStatus: draft\nCreated: ${today()}\nUpdated: ${today()}\n\n${draft.body.trim()}\n`;
+      const body = draft.body.trim();
+      // A body that opens with its own header lines (Kind:, Paths:) continues the header: one block, no blank line.
+      const gap = /^[A-Z][A-Za-z-]*: \S/.test(body) ? "\n" : "\n\n";
+      const text = `# ${draft.title}\n\nStatus: draft\nCreated: ${today()}\nUpdated: ${today()}${gap}${body}\n`;
       const file = join(this.writes === "branch" ? this.drafts() : this.abs(), `${id}-${slug}.md`);
       mkdirSync(dirname(file), { recursive: true });
       if (this.writes === "branch") writeFileSync(file, text, { flag: "wx" });

@@ -43,8 +43,17 @@ export interface Hold { reason: string; by: Starter; at: string }
 // One reviewer run per head commit. A push makes earlier reviews stale.
 export interface Review { runId: string; sha: string; posted?: boolean }
 
-// One repair and one re-review settle a PR; past that, Olaf decides (§5 step 6).
+// One repair and one re-review settle a PR; past that, Olaf decides (§5 step 6). Only FAIL verdicts count here:
+// a PASS on an earlier head does not use up the budget for repairs.
 export const MAX_REVIEWS = 2;
+
+// A hard cap on all finished verdicts (PASS and FAIL) per PR, so passes that are not counted above cannot loop forever.
+export const MAX_TOTAL_REVIEWS = 5;
+
+// A review and its coverage are bound to a full commit sha, compared exactly (a short sha can be ambiguous).
+// `fullSha` gives the lowercase form, or null for anything else.
+export const isFullSha = (s?: string | null): s is string => typeof s === "string" && /^[0-9a-f]{40}$/i.test(s);
+export const fullSha = (s?: string | null): string | null => (isFullSha(s) ? s.toLowerCase() : null);
 
 // A separate reviewer runs on extends and one-way-door PRs, and on any tier whose merge rule asks for it.
 export const needsReview = (tier: Tier, rule: MergeRule): boolean => tier !== "composes" || rule === "auto-after-review";
@@ -159,8 +168,13 @@ export async function openPr(ctx: Ctx, forge: Forge, leadId: string, o: PrAsk): 
   savePr(main, ws.key, rec);
   emit(main, { type: "pr.opened", runId: leadId, taskRef: ws.taskRef, data: { url: pr.url, tier, floor, head } });
   if (!src.needsResult) src.comment(ws.taskRef, `PR ${pr.url} (tier ${tier}: ${why}).`); // a branch-mode PR links itself
-  if (needsReview(tier, rule)) await startReview(ctx, ws, rec);
-  else if (rule === "human") await tellOnce(ctx, ws, rec, `ready:${head}`, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
+  if (needsReview(tier, rule)) {
+    // Review runs beside pending CI, but never starts on red CI: checkPrs starts it once CI is no longer red.
+    // A forge that cannot be read does not count as red.
+    let red = false;
+    try { red = forge.pr(forgeCwd(main, ws), pr.number).ci === "red"; } catch { /* not red: the parallel default */ }
+    if (!red) await startReview(ctx, ws, rec);
+  } else if (rule === "human") await tellOnce(ctx, ws, rec, `ready:${head}`, `PR for ${ws.taskRef} is ready for your merge (tier ${tier}): ${pr.url}`);
   return rec;
 }
 
@@ -241,18 +255,30 @@ async function tellOnce(ctx: Ctx, ws: Workspace, pr: PrRecord, key: string, text
   await push(ctx.main, ctx.runtime, { kind: "tell", taskRef: ws.taskRef, pageId: page.id, text: renderPage(ctx.main, page, ctx.cfg.user.command ?? "0xagent") });
 }
 
-// Starts a fresh reviewer on the PR's head, as a child of the lead so the lead hears its verdict.
-// Reviews of an older head are stopped; after MAX_REVIEWS verdicts the PR goes to Olaf instead.
-export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promise<Run | null> {
+// Starts a fresh reviewer on a head (the PR's own by default), as a child of the lead so the lead hears its verdict.
+// A review that is still running is never stopped, whatever happened since (a push, red CI): while one is live
+// nothing starts, and checkPrs starts the follow-up for the new head once it settles. Only FAIL verdicts count
+// against MAX_REVIEWS; MAX_TOTAL_REVIEWS bounds all verdicts. At either limit the PR goes to Olaf instead.
+export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord, at: string | undefined = pr.head): Promise<Run | null> {
   const { main } = ctx;
+  const head = fullSha(at);
+  if (!head) {
+    emit(main, { type: "review.error", taskRef: ws.taskRef, data: { error: `no review was started: "${at ?? ""}" is not a full 40-character commit sha` } });
+    return null;
+  }
   const reviews = pr.reviews ?? (pr.reviews = []);
   const runOf = (r: Review): Run => getRun(main, r.runId);
-  if (reviews.some((r) => r.sha === pr.head && (live(runOf(r)) || runOf(r).verdict))) return null; // this head is reviewed or under review
-  for (const r of reviews.filter((r) => live(runOf(r)))) await stop(ctx, r.runId, `stale: PR #${pr.number} moved to ${short(pr.head)}`);
-  if (ensureCoverage(ctx, ws, pr, pr.head, pr.base ?? defaultBranch(main))) return null; // a PASS already covers this head
+  if (reviews.some((r) => r.sha === head && (live(runOf(r)) || runOf(r).verdict))) return null; // this head is reviewed or under review
+  if (reviews.some((r) => live(runOf(r)))) return null; // an earlier review is in flight: it finishes first
+  if (ensureCoverage(ctx, ws, pr, head, pr.base ?? defaultBranch(main))) return null; // a PASS already covers this head
   const verdicts = reviews.filter((r) => runOf(r).verdict);
-  if (verdicts.length >= MAX_REVIEWS) {
-    await tellOnce(ctx, ws, pr, `review-limit:${pr.head}`, `PR for ${ws.taskRef} changed after its ${MAX_REVIEWS} reviews, so it needs your review and merge (tier ${pr.tier}): ${pr.url}`);
+  const fails = verdicts.filter((r) => runOf(r).verdict === "fail").length;
+  if (fails >= MAX_REVIEWS) {
+    await tellOnce(ctx, ws, pr, `review-limit:${head}`, `PR for ${ws.taskRef} changed after its ${MAX_REVIEWS} failed reviews, so it needs your review and merge (tier ${pr.tier}): ${pr.url}`);
+    return null;
+  }
+  if (verdicts.length >= MAX_TOTAL_REVIEWS) {
+    await tellOnce(ctx, ws, pr, `review-total-limit:${head}`, `PR for ${ws.taskRef} changed after ${MAX_TOTAL_REVIEWS} finished reviews (PASS and FAIL together, the most one PR gets), so it needs your review and merge (tier ${pr.tier}): ${pr.url}`);
     return null;
   }
   let lead = getRun(main, pr.leadId);
@@ -260,20 +286,20 @@ export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promis
   const last = verdicts.at(-1);
   const round = verdicts.length + 1;
   const handoff = [
-    `Review PR #${pr.number} (${pr.url}) for task ${ws.taskRef}, tier ${pr.tier}, at head ${pr.head}. Round ${round} of ${MAX_REVIEWS}.`,
-    `The change is \`git diff ${diffBase(ws)}...${pr.head}\` in your worktree. Read the task file, AGENTS.md, the ADRs and principles it points to, and the PR body (\`gh pr view ${pr.number}\`).`,
+    `Review PR #${pr.number} (${pr.url}) for task ${ws.taskRef}, tier ${pr.tier}, at head ${head}. Round ${round}: FAIL ${fails} of ${MAX_REVIEWS} allowed so far, review ${round} of at most ${MAX_TOTAL_REVIEWS}.`,
+    `The change is \`git diff ${diffBase(ws)}...${head}\` in your worktree. Read the task file, AGENTS.md, the ADRs and principles it points to, and the PR body (\`gh pr view ${pr.number}\`).`,
     last ? `Round ${round - 1} said ${runOf(last).verdict} at ${short(last.sha)}: ${runOf(last).result ?? "no result file"}. Check that its blocking findings are fixed; raise new ones only for proven breaks.` : "",
-    `Finish with \`--verdict pass\` or \`--verdict fail\`. Start the result with \`PASS ${short(pr.head)}\` or \`FAIL ${short(pr.head)}\`, then the findings, each marked blocking or not. 0xagent posts your result on the PR; do not comment yourself.`,
+    `Finish with \`--verdict pass\` or \`--verdict fail\`. Start the result with \`PASS ${short(head)}\` or \`FAIL ${short(head)}\`, then the findings, each marked blocking or not. 0xagent posts your result on the PR; do not comment yourself.`,
   ].filter(Boolean).join("\n\n");
   try {
     const run = await spawn(ctx, { template: "reviewer", handoff, parentId: lead.id, byKernel: true, startedBy: { kind: "run", name: lead.id } });
-    reviews.push({ runId: run.id, sha: pr.head ?? "" });
+    reviews.push({ runId: run.id, sha: head });
     savePr(main, ws.key, pr);
-    emit(main, { type: "review.started", runId: run.id, taskRef: ws.taskRef, data: { pr: pr.url, sha: pr.head, round } });
+    emit(main, { type: "review.started", runId: run.id, taskRef: ws.taskRef, data: { pr: pr.url, sha: head, round } });
     return run;
   } catch (e) {
     emit(main, { type: "review.error", taskRef: ws.taskRef, data: { error: (e as Error).message } });
-    await tellOnce(ctx, ws, pr, `review-error:${pr.head}`, `The reviewer for ${ws.taskRef} could not start (${(e as Error).message.split("\n")[0]}), so the PR needs your review: ${pr.url}`);
+    await tellOnce(ctx, ws, pr, `review-error:${head}`, `The reviewer for ${ws.taskRef} could not start (${(e as Error).message.split("\n")[0]}), so the PR needs your review: ${pr.url}`);
     return null;
   }
 }
@@ -281,19 +307,23 @@ export async function startReview(ctx: Ctx, ws: Workspace, pr: PrRecord): Promis
 // The verdict of the review at this head: pass, fail, or none yet.
 // A head that is an earlier PASS plus a clean merge-in of the target counts as passed (ensureCoverage).
 export function reviewAt(main: string, pr: PrRecord, head?: string): "pass" | "fail" | null {
-  const r = (pr.reviews ?? []).filter((r) => r.sha === head).map((r) => getRun(main, r.runId)).find((run) => run.verdict);
-  return r?.verdict ?? (head && pr.covered?.head === head ? "pass" : null);
+  const h = fullSha(head); // exact, full shas only: a prefix never matches
+  if (!h) return null;
+  const r = (pr.reviews ?? []).filter((r) => r.sha === h).map((r) => getRun(main, r.runId)).find((run) => run.verdict);
+  return r?.verdict ?? (pr.covered?.head === h ? "pass" : null);
 }
 
 // Looks for a PASS on an older head that still covers this one (src/coverage.ts) and records it on the PR.
 // Not when this head has a review of its own, running or finished. Git is touched only when an older PASS exists.
 export function ensureCoverage(ctx: Ctx, ws: Workspace, pr: PrRecord, head: string | undefined, base: string): boolean {
-  if (!head) return false;
+  const h = fullSha(head);
+  if (!h) return false; // coverage binds to a full sha only
+  head = h;
   if (pr.covered?.head === head) return true;
   const { main } = ctx;
   const reviews = pr.reviews ?? [];
   if (reviews.some((r) => r.sha === head)) return false;
-  const passes = reviews.filter((r) => r.sha && getRun(main, r.runId).verdict === "pass").reverse();
+  const passes = reviews.filter((r) => isFullSha(r.sha) && getRun(main, r.runId).verdict === "pass").reverse();
   for (const r of passes) {
     let c;
     try { c = coveredBy(forgeCwd(main, ws), r.sha, head, base); } catch (e) { emit(main, { type: "review.coverage.error", taskRef: ws.taskRef, data: { error: (e as Error).message.split("\n")[0] } }); continue; }
@@ -325,7 +355,7 @@ async function settleReviews(ctx: Ctx, forge: Forge, ws: Workspace, pr: PrRecord
   const fails = reviews.filter((r) => getRun(main, r.runId).verdict === "fail").length;
   const now_ = reviewAt(main, pr, head);
   if (now_ === "fail" && fails >= MAX_REVIEWS) {
-    emit(main, { type: "review.failed.twice", taskRef: ws.taskRef, data: { pr: pr.url } });
+    if (!pr.notes[`review-failed:${head}`]) emit(main, { type: "review.failed.twice", taskRef: ws.taskRef, data: { pr: pr.url, sha: head } }); // once per head, like the page
     await tellOnce(ctx, ws, pr, `review-failed:${head}`, `PR for ${ws.taskRef} failed review ${fails} times; you decide (merge, steer the lead, or close it). The findings are on the PR: ${pr.url}`);
   }
   if (now_ === "pass" && rule === "human") {
@@ -418,8 +448,19 @@ export async function checkPrs(ctx: Ctx, forge: Forge): Promise<number> {
     const head = s.head ?? pr.head;
     const base = s.base ?? pr.base ?? defaultBranch(main);
     const rule = ruleOf(cfg.project, pr.tier, base, s);
-    if (needsReview(pr.tier, rule)) ensureCoverage(ctx, ws, pr, head, base);
+    const full = fullSha(head);
+    const reviewed = needsReview(pr.tier, rule);
+    if (reviewed && head && !full && !pr.notes[`review-skipped:${head}`]) { // said once per head, not on every pass
+      pr.notes[`review-skipped:${head}`] = now();
+      savePr(main, ws.key, pr);
+      emit(main, { type: "review.error", taskRef: ws.taskRef, data: { error: `the forge's head "${head}" is not a full 40-character commit sha, so no review or coverage is bound to it` } });
+    }
+    if (reviewed) ensureCoverage(ctx, ws, pr, head, base);
     await settleReviews(ctx, forge, ws, pr, head, rule);
+    // A head that has no review yet (it moved while one ran, or it was deferred while CI was red) gets one now:
+    // not on red CI, not while any review is still running, not for a head that has a review entry (a failed
+    // run is not retried on every pass) or an earlier start error.
+    if (reviewed && full && s.ci !== "red" && pr.covered?.head !== full && !(pr.reviews ?? []).some((r) => r.sha === full) && !pr.notes[`review-error:${full}`]) await startReview(ctx, ws, pr, full);
     // A note is sent once per occurrence: clear it once its condition is gone, so a second red CI or
     // a second conflict is reported again.
     const clear = (key: string): void => { if (pr.notes[key]) { delete pr.notes[key]; savePr(main, ws.key, pr); } };

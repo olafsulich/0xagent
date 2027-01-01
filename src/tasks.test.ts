@@ -24,6 +24,15 @@ test("text edits: set and add header keys, append to a section or create it", ()
   assert.match(appendToSection(TASK, "What", "More."), /Show the quiz\.\nMore\.\n\n## Done when/);
 });
 
+test("create: a body that opens with header lines joins the header block, any other body starts after a blank line", () => {
+  const repo = scratchRepo({ "other.txt": "x" });
+  const src = new LocalTasks(repo, "tasks");
+  src.create({ title: "With header", body: "Kind: feature\nRisk: low\n\n## What\n\nx" });
+  assert.match(readFileSync(join(repo, "tasks/0001-with-header.md"), "utf8"), /^Updated: \S+\nKind: feature\nRisk: low\n\n## What$/m);
+  src.create({ title: "Without header", body: "## What\n\nx" });
+  assert.match(readFileSync(join(repo, "tasks/0002-without-header.md"), "utf8"), /^Updated: \S+\n\n## What$/m);
+});
+
 test("local tasks: get, list, start, comment and finish are committed straight to main, one file per commit", () => {
   const repo = scratchRepo({ "tasks/0001-quiz.md": TASK, "other.txt": "x" });
   writeFileSync(join(repo, "other.txt"), "staged change");
